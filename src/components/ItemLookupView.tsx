@@ -9,6 +9,7 @@ import {
   AlertTriangle,
   QrCode,
   Layers,
+  Sparkles,
 } from 'lucide-react';
 import type { CycleInfo, ItemLookupGroup, ItemLookupResult } from '../shared/types.ts';
 import { apiFetch, formatNum } from '../lib/api.ts';
@@ -21,6 +22,7 @@ interface ItemLookupViewProps {
   onNotice: (n: Notice) => void;
   onGoToLocation?: (loc: string) => void;
   onOpenBarcodes?: () => void;
+  onOpenDrugAI?: (query: string, code?: string) => void;
 }
 
 export function ItemLookupView({
@@ -30,6 +32,7 @@ export function ItemLookupView({
   onNotice,
   onGoToLocation,
   onOpenBarcodes,
+  onOpenDrugAI,
 }: ItemLookupViewProps) {
   const [query, setQuery] = useState(initialQuery);
   const [loading, setLoading] = useState(false);
@@ -198,6 +201,17 @@ export function ItemLookupView({
                     </div>
                   </div>
                 </div>
+
+                {onOpenDrugAI && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenDrugAI(grp.name, grp.code)}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#2E3A87]/30 bg-[#E8EBF7]/70 hover:bg-[#DDE3F5] text-[#1E2761] text-[11px] font-bold cursor-pointer transition-colors"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-[#2E3A87]" />
+                    <span>السعر الحديث في مصر · الصورة · المادة الفعالة · البدائل (AI)</span>
+                  </button>
+                )}
 
                 {/* Reconciliation Warning when Stock > 1 */}
                 {grp.needsReconciliation && (

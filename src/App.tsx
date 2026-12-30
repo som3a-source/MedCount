@@ -23,6 +23,8 @@ import {
   FolderUp,
   ShieldCheck,
   Tag,
+  LayoutGrid,
+  Sparkles,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -49,6 +51,8 @@ import { PaperManualView } from './components/PaperManualView.tsx';
 import { ItemLookupView } from './components/ItemLookupView.tsx';
 import { ItemBarcodesView } from './components/ItemBarcodesView.tsx';
 import { ItemLabelsView } from './components/ItemLabelsView.tsx';
+import { MoreMenuView, type MoreMenuItem } from './components/MoreMenuView.tsx';
+import { DrugPriceAIView } from './components/DrugPriceAIView.tsx';
 import { LocationsView } from './components/LocationsView.tsx';
 import { ManualCountView } from './components/ManualCountView.tsx';
 import { VarianceReviewView } from './components/VarianceReviewView.tsx';
@@ -68,6 +72,8 @@ type ViewId =
   | 'lookup'
   | 'barcodes'
   | 'labels'
+  | 'drug-ai'
+  | 'more'
   | 'variance'
   | 'locations'
   | 'manual'
@@ -143,6 +149,7 @@ export default function App() {
   const [selectedLocations, setSelectedLocations] = useState<string[]>([]);
   const [selectedPrefixes, setSelectedPrefixes] = useState<string[]>([]);
   const [lookupSeed] = useState('');
+  const [drugAISeed, setDrugAISeed] = useState<{ query: string; code?: string }>({ query: '' });
   const [manualInitLoc, setManualInitLoc] = useState('');
   const selectionSyncTimer = useRef<number | null>(null);
 
@@ -407,71 +414,104 @@ export default function App() {
   const { features } = settings;
 
   // 7 Collapsible Sidebar Groups (Compare & Copy completely removed!)
+  // Compact primary sidebar (no tedious right-side scrolling!) — secondary pages live in "المزيد"
   const navGroups: NavGroupDef[] = [
     {
-      key: 'dashboard',
-      label: 'لوحة التحكم',
+      key: 'main',
+      label: 'القائمة الرئيسية',
       icon: LayoutDashboard,
       items: [
         { id: 'overview', label: 'الرئيسية والتنبيهات', shortLabel: 'الرئيسية', icon: LayoutDashboard, screen: 'overview', show: can('overview', 'view') },
-      ],
-    },
-    {
-      key: 'inventory',
-      label: 'إدارة الجرد',
-      icon: ClipboardList,
-      items: [
         { id: 'method', label: 'اختيار نطاق الجرد', shortLabel: 'الجرد', icon: Compass, screen: 'inventory', show: can('inventory', 'view'), needsCycle: true },
         { id: 'honeywell', label: 'جرد الهاند هيلد', shortLabel: 'هاند هيلد', icon: ScanBarcode, screen: 'inventory', show: features.handheld && can('inventory', 'view'), needsCycle: true },
         { id: 'paper', label: 'كشوف الجرد والطباعة', shortLabel: 'ورقي', icon: Printer, screen: 'paper', show: features.paper && can('paper', 'view'), needsCycle: true },
         { id: 'lookup', label: 'بحث الصنف والموقع', shortLabel: 'بحث', icon: Search, screen: 'lookup', show: features.lookup && can('lookup', 'view'), needsCycle: true },
-        { id: 'locations', label: 'إدارة اللوكيشنات', shortLabel: 'مواقع', icon: MapPin, screen: 'locations', show: can('locations', 'view'), needsCycle: true },
-        { id: 'barcodes', label: 'إدارة الباركود', shortLabel: 'باركود', icon: QrCode, screen: 'barcodes', show: can('barcodes', 'view') },
-        { id: 'labels', label: 'ليبل وكروت الأصناف', shortLabel: 'ليبل', icon: Tag, screen: 'barcodes', show: can('barcodes', 'view') || can('paper', 'view') || can('lookup', 'view') },
-      ],
-    },
-    {
-      key: 'files',
-      label: 'الملفات والبيانات',
-      icon: FolderUp,
-      items: [
-        { id: 'import', label: 'رفع وإدارة الملفات', shortLabel: 'رفع', icon: UploadCloud, screen: 'import', show: can('import', 'view') },
-      ],
-    },
-    {
-      key: 'results',
-      label: 'نتائج الجرد',
-      icon: Scale,
-      items: [
-        { id: 'variance', label: 'نتائج الجرد والتسويات', shortLabel: 'تسويات', icon: Scale, screen: 'results', show: can('results', 'view'), needsCycle: true },
-      ],
-    },
-    {
-      key: 'reports',
-      label: 'التقارير',
-      icon: FileText,
-      items: [
-        { id: 'reports', label: 'التقارير والتصدير', shortLabel: 'تقارير', icon: FileText, screen: 'reports', show: can('reports', 'view'), needsCycle: true },
-      ],
-    },
-    {
-      key: 'preparers',
-      label: 'إدارة المحضرين',
-      icon: UserCog,
-      items: [
-        { id: 'preparers', label: 'المحضرين والحوافز', shortLabel: 'المحضرين', icon: UserCog, screen: 'preparers', show: can('preparers', 'view') },
-      ],
-    },
-    {
-      key: 'settings',
-      label: 'الإعدادات والصلاحيات',
-      icon: ShieldCheck,
-      items: [
-        { id: 'users', label: 'المستخدمون والصلاحيات', shortLabel: 'صلاحيات', icon: Users, screen: 'users', show: can('users', 'view') || can('permissions', 'view') },
-        { id: 'owner', label: 'إعدادات المالك والنسخ', shortLabel: 'المالك', icon: Settings, screen: 'owner', show: isOwner || can('owner', 'view') },
+        { id: 'drug-ai', label: 'السعر والبدائل (AI)', shortLabel: 'أسعار AI', icon: Sparkles, screen: 'lookup', show: features.lookup || can('lookup', 'view') || can('overview', 'view') },
+        { id: 'more', label: 'المزيد', shortLabel: 'المزيد', icon: LayoutGrid, screen: 'overview', show: true },
       ],
     },
   ];
+
+  // Secondary/management pages organized cleanly inside the "المزيد" card hub
+  const moreMenuItems: MoreMenuItem[] = [
+    {
+      id: 'import',
+      label: 'رفع وإدارة الملفات',
+      description: 'رفع ملف Excel وبدء جرد جديد أو تحديث الأرصدة',
+      icon: UploadCloud,
+      accent: 'bg-sky-50 text-sky-700',
+    },
+    {
+      id: 'locations',
+      label: 'إدارة اللوكيشنات',
+      description: 'توزيع ومتابعة حالة كل موقع داخل المخزن',
+      icon: MapPin,
+      disabled: !cycleInfo,
+      accent: 'bg-teal-50 text-teal-700',
+    },
+    {
+      id: 'barcodes',
+      label: 'إدارة الباركود',
+      description: 'ربط الباركود و QR بالأصناف الدائمة',
+      icon: QrCode,
+      accent: 'bg-indigo-50 text-[#2E3A87]',
+    },
+    {
+      id: 'labels',
+      label: 'ليبل وكروت الأصناف',
+      description: 'طباعة 14 ليبل بالصفحة (باركود الكود واللوكيشن)',
+      icon: Tag,
+      accent: 'bg-violet-50 text-violet-700',
+    },
+    {
+      id: 'variance',
+      label: 'نتائج الجرد والتسويات',
+      description: 'مراجعة الفروقات واعتماد التسويات النهائية',
+      icon: Scale,
+      disabled: !cycleInfo,
+      accent: 'bg-amber-50 text-amber-700',
+    },
+    {
+      id: 'reports',
+      label: 'التقارير والتصدير',
+      description: 'تصدير التقارير الرسمية وملفات Excel',
+      icon: FileText,
+      disabled: !cycleInfo,
+      accent: 'bg-emerald-50 text-emerald-700',
+    },
+    {
+      id: 'preparers',
+      label: 'المحضرين والحوافز',
+      description: 'متابعة أداء المحضرين وحساب الحوافز',
+      icon: UserCog,
+      accent: 'bg-cyan-50 text-cyan-700',
+    },
+    {
+      id: 'users',
+      label: 'المستخدمون والصلاحيات',
+      description: 'إدارة الحسابات والصلاحيات وسجل التدقيق',
+      icon: Users,
+      accent: 'bg-slate-100 text-slate-700',
+    },
+    {
+      id: 'owner',
+      label: 'إعدادات المالك والنسخ',
+      description: 'الشعار، نموذج الطباعة، كارت الليبل، والنسخ الاحتياطي',
+      icon: Settings,
+      accent: 'bg-[#E8EBF7] text-[#2E3A87]',
+    },
+  ].filter((it) => {
+    if (it.id === 'import') return can('import', 'view');
+    if (it.id === 'locations') return can('locations', 'view');
+    if (it.id === 'barcodes') return can('barcodes', 'view');
+    if (it.id === 'labels') return can('barcodes', 'view') || can('paper', 'view') || can('lookup', 'view');
+    if (it.id === 'variance') return can('results', 'view');
+    if (it.id === 'reports') return can('reports', 'view');
+    if (it.id === 'preparers') return can('preparers', 'view');
+    if (it.id === 'users') return can('users', 'view') || can('permissions', 'view');
+    if (it.id === 'owner') return isOwner || can('owner', 'view');
+    return false;
+  });
 
   const visibleGroups = navGroups
     .map((g) => ({ ...g, items: g.items.filter((it) => it.show) }))
@@ -480,8 +520,8 @@ export default function App() {
   const flatVisibleItems = visibleGroups.flatMap((g) => g.items);
 
   const bottomNavItems = isPreparerOnly
-    ? flatVisibleItems.filter((n) => ['honeywell', 'lookup', 'barcodes', 'method', 'paper'].includes(n.id)).slice(0, 4)
-    : flatVisibleItems.filter((n) => ['overview', 'method', 'variance', 'lookup'].includes(n.id));
+    ? flatVisibleItems.filter((n) => ['honeywell', 'lookup', 'drug-ai', 'more'].includes(n.id))
+    : flatVisibleItems.filter((n) => ['overview', 'method', 'drug-ai', 'more'].includes(n.id));
 
   // Dedicated Full-Screen Views
   if (view === 'method' && cycleInfo && can('inventory', 'view')) {
@@ -716,6 +756,17 @@ export default function App() {
                 <span>جرد جديد</span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              title="تسجيل الخروج"
+              aria-label="تسجيل الخروج"
+              className="inline-flex items-center gap-1.5 h-10 px-2.5 sm:px-3 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            >
+              <LogOut className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">خروج</span>
+            </button>
           </div>
         </header>
 
@@ -797,11 +848,30 @@ export default function App() {
               showPrices={features.prices && !isPreparerOnly}
               onNotice={showNotice}
               onOpenBarcodes={() => goTo('barcodes')}
+              onOpenDrugAI={(q, code) => {
+                setDrugAISeed({ query: q, code });
+                goTo('drug-ai');
+              }}
               onGoToLocation={(loc) => {
                 handleSelectedPrefixesChange([]);
                 handleSelectedLocationsChange([loc]);
                 goTo('honeywell');
               }}
+            />
+          )}
+
+          {view === 'drug-ai' && (
+            <DrugPriceAIView
+              initialQuery={drugAISeed.query}
+              initialCode={drugAISeed.code}
+              onNotice={showNotice}
+            />
+          )}
+
+          {view === 'more' && (
+            <MoreMenuView
+              items={moreMenuItems}
+              onOpen={(id) => goTo(id as ViewId)}
             />
           )}
 
@@ -818,6 +888,9 @@ export default function App() {
               cycleInfo={cycleInfo}
               zones={settings.zones}
               companyLogo={activeLogo}
+              labelTemplate={settings.labelTemplate}
+              isOwner={isOwner}
+              onSettingsUpdated={(next) => setSettings(next)}
               onNotice={showNotice}
             />
           )}

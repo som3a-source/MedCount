@@ -1,5 +1,5 @@
 import { useRef, useState, type KeyboardEvent } from 'react';
-import { Delete, ShieldCheck, UserCheck, KeyRound, Lock, ArrowRight } from 'lucide-react';
+import { Delete, ShieldCheck, UserCheck } from 'lucide-react';
 import { OFFICIAL_LOGO_PATH, type AuthUser } from '../shared/types.ts';
 import { apiPost, setAuthToken } from '../lib/api.ts';
 
@@ -10,7 +10,7 @@ interface AuthScreenProps {
   onAuthenticated: (user: AuthUser) => void;
 }
 
-type LoginMode = 'pin' | 'owner';
+type LoginTarget = 'admin' | 'prep' | 'owner';
 
 export function AuthScreen({
   needsSetup: _needsSetup,
@@ -18,18 +18,15 @@ export function AuthScreen({
   brandName,
   onAuthenticated,
 }: AuthScreenProps) {
-  const [mode, setMode] = useState<LoginMode>('pin');
-  const [roleTab, setRoleTab] = useState<'admin' | 'prep'>('admin');
+  const [roleTab, setRoleTab] = useState<LoginTarget>('admin');
   const [pin, setPin] = useState('');
-  const [ownerUsername, setOwnerUsername] = useState('owner');
-  const [ownerCode, setOwnerCode] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const lockTapRef = useRef<{ count: number; timer: number | null }>({ count: 0, timer: null });
+  const logoTapRef = useRef<{ count: number; timer: number | null }>({ count: 0, timer: null });
 
-  function handleSecretLockTap() {
-    const state = lockTapRef.current;
+  function handleSecretLogoTap() {
+    const state = logoTapRef.current;
     if (state.timer !== null) {
       window.clearTimeout(state.timer);
     }
@@ -37,10 +34,10 @@ export function AuthScreen({
     if (state.count >= 5) {
       state.count = 0;
       state.timer = null;
-      setMode('owner');
+      // Stay on the exact same password screen and just switch target to owner
+      setRoleTab('owner');
       setError('');
       setPin('');
-      setOwnerCode('');
       return;
     }
     state.timer = window.setTimeout(() => {
@@ -69,11 +66,13 @@ export function AuthScreen({
   }
 
   function pressDigit(d: string) {
-    if (loading || pin.length >= 6) return;
+    const maxLen = roleTab === 'owner' ? 16 : 6;
+    if (loading || pin.length >= maxLen) return;
     const next = pin + d;
     setPin(next);
     setError('');
-    if (next.length === 4) {
+    // Auto-submit on 4 digits only for admin/prep PINs (owner uses longer password + Enter/button)
+    if (roleTab !== 'owner' && next.length === 4) {
       void submitLogin(roleTab, next);
     }
   }
@@ -81,194 +80,78 @@ export function AuthScreen({
   function handleKeyDown(e: KeyboardEvent<HTMLInputElement>) {
     if (e.key === 'Enter') {
       e.preventDefault();
-      if (mode === 'owner') {
-        void submitLogin(ownerUsername.trim(), ownerCode);
-      } else {
-        void submitLogin(roleTab, pin);
-      }
+      void submitLogin(roleTab, pin);
     }
   }
 
   const resolvedLogo = logoUrl && logoUrl.trim() ? logoUrl : OFFICIAL_LOGO_PATH;
   const resolvedBrand = brandName && brandName.trim() ? brandName : 'ibnsina pharma';
+  const isOwnerMode = roleTab === 'owner';
 
   return (
     <div className="min-h-screen bg-[#F4F6FA] flex flex-col items-center justify-center p-4">
       <div className="w-full max-w-sm bg-white border border-slate-200 rounded-2xl p-6 space-y-5 shadow-sm">
         <div className="flex flex-col items-center gap-2 text-center">
-          <div className="w-full max-w-[270px] h-22 flex items-center justify-center bg-white rounded-xl px-2">
+          <div
+            onClick={handleSecretLogoTap}
+            role="presentation"
+            className="w-full max-w-[270px] h-24 flex items-center justify-center bg-white rounded-xl px-2 select-none cursor-default"
+          >
             <img
               src={resolvedLogo}
               alt={resolvedBrand}
-              className="max-h-20 w-auto object-contain"
+              draggable={false}
+              className="max-h-20 w-auto object-contain select-none"
             />
           </div>
           <h1 className="text-base font-bold text-[#2E3A87] tracking-tight">
-            نظام إدارة وجرد المخازن
+            {isOwnerMode ? 'مدير النظام' : 'نظام إدارة وجرد المخازن'}
           </h1>
         </div>
 
-        {mode === 'pin' ? (
-          <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl">
-              <button
-                type="button"
-                onClick={() => {
-                  setRoleTab('admin');
-                  setPin('');
-                  setError('');
-                }}
-                className={`h-11 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-                  roleTab === 'admin' ? 'bg-[#2E3A87] text-white shadow-xs' : 'text-slate-700 hover:text-slate-900'
-                }`}
-              >
-                <ShieldCheck className="w-4 h-4 shrink-0" />
-                <span>الأدمن</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setRoleTab('prep');
-                  setPin('');
-                  setError('');
-                }}
-                className={`h-11 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-                  roleTab === 'prep' ? 'bg-[#2E3A87] text-white shadow-xs' : 'text-slate-700 hover:text-slate-900'
-                }`}
-              >
-                <UserCheck className="w-4 h-4 shrink-0" />
-                <span>المحضر</span>
-              </button>
-            </div>
-
-            {error && (
-              <div className="px-3 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold text-center">
-                {error}
-              </div>
-            )}
-
-            <div className="space-y-2">
-              <input
-                type="text"
-                name="mc_access_code_pin"
-                inputMode="numeric"
-                autoComplete="off"
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                data-lpignore="true"
-                data-1p-ignore="true"
-                data-form-type="other"
-                aria-label="رمز الدخول"
-                value={pin}
-                onKeyDown={handleKeyDown}
-                onChange={(e) => {
-                  const clean = e.target.value.replace(/\D/g, '').slice(0, 6);
-                  setPin(clean);
-                  setError('');
-                  if (clean.length === 4) {
-                    void submitLogin(roleTab, clean);
-                  }
-                }}
-                placeholder="أدخل رمز الدخول"
-                className="masked-pin-input w-full h-14 px-4 rounded-xl border-2 border-slate-200 focus:border-[#2E3A87] bg-slate-50 focus:bg-white text-center text-2xl font-mono tracking-[0.5em] font-bold text-slate-900 focus:outline-none tabular-nums"
-              />
-            </div>
-
-            <div className="grid grid-cols-3 gap-2.5" dir="ltr">
-              {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
-                <button
-                  key={digit}
-                  type="button"
-                  disabled={loading}
-                  onClick={() => pressDigit(digit)}
-                  className="h-14 rounded-xl bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-xl font-mono font-bold text-slate-900 cursor-pointer transition-colors tabular-nums"
-                >
-                  {digit}
-                </button>
-              ))}
-              <button
-                type="button"
-                onClick={() => {
-                  setPin('');
-                  setError('');
-                }}
-                className="h-14 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 cursor-pointer whitespace-nowrap"
-              >
-                مسح
-              </button>
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => pressDigit('0')}
-                className="h-14 rounded-xl bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-xl font-mono font-bold text-slate-900 cursor-pointer transition-colors tabular-nums"
-              >
-                0
-              </button>
-              <button
-                type="button"
-                onClick={() => setPin((p) => p.slice(0, -1))}
-                aria-label="حذف"
-                className="h-14 rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-700 cursor-pointer"
-              >
-                <Delete className="w-5 h-5" />
-              </button>
-            </div>
-
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl">
             <button
               type="button"
-              disabled={loading || pin.length === 0}
-              onClick={() => void submitLogin(roleTab, pin)}
-              className="w-full h-12 rounded-xl bg-[#2E3A87] hover:bg-[#222C6B] text-white text-base font-bold disabled:opacity-50 cursor-pointer transition-colors"
+              onClick={() => {
+                setRoleTab('admin');
+                setPin('');
+                setError('');
+              }}
+              className={`h-11 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                roleTab === 'admin' ? 'bg-[#2E3A87] text-white shadow-xs' : 'text-slate-700 hover:text-slate-900'
+              }`}
             >
-              {loading ? 'جارٍ الدخول...' : 'دخول'}
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <span>الأدمن</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRoleTab('prep');
+                setPin('');
+                setError('');
+              }}
+              className={`h-11 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                roleTab === 'prep' ? 'bg-[#2E3A87] text-white shadow-xs' : 'text-slate-700 hover:text-slate-900'
+              }`}
+            >
+              <UserCheck className="w-4 h-4 shrink-0" />
+              <span>المحضر</span>
             </button>
           </div>
-        ) : (
-          <div className="space-y-3.5">
-            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#2E3A87] text-white text-sm font-bold">
-              <div className="flex items-center gap-2">
-                <KeyRound className="w-4 h-4 shrink-0" />
-                <span>دخول مدير النظام</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('pin');
-                  setError('');
-                  setOwnerCode('');
-                }}
-                className="inline-flex items-center gap-1 rounded-lg bg-white/15 hover:bg-white/25 px-2.5 py-1 text-xs cursor-pointer whitespace-nowrap"
-              >
-                <ArrowRight className="w-3.5 h-3.5" />
-                <span>رجوع</span>
-              </button>
+
+          {error && (
+            <div className="px-3 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold text-center">
+              {error}
             </div>
+          )}
 
-            {error && (
-              <div className="px-3 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold text-center">
-                {error}
-              </div>
-            )}
-
+          <div className="space-y-2">
             <input
               type="text"
-              name="mc_owner_id"
-              autoComplete="off"
-              autoCorrect="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              data-lpignore="true"
-              data-form-type="other"
-              value={ownerUsername}
-              onChange={(e) => setOwnerUsername(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder="اسم المستخدم"
-              className="w-full h-12 px-4 rounded-xl border-2 border-slate-200 focus:border-[#2E3A87] text-sm bg-white focus:outline-none"
-            />
-            <input
-              type="text"
-              name="mc_owner_code_x"
+              name={isOwnerMode ? 'mc_access_owner_code' : 'mc_access_code_pin'}
+              inputMode={isOwnerMode ? 'text' : 'numeric'}
               autoComplete="off"
               autoCorrect="off"
               autoCapitalize="none"
@@ -276,32 +159,76 @@ export function AuthScreen({
               data-lpignore="true"
               data-1p-ignore="true"
               data-form-type="other"
-              autoFocus
-              value={ownerCode}
-              onChange={(e) => setOwnerCode(e.target.value)}
+              aria-label={isOwnerMode ? 'كلمة مرور مدير النظام' : 'رمز الدخول'}
+              value={pin}
               onKeyDown={handleKeyDown}
-              placeholder="رمز الدخول السري"
-              className="masked-pin-input w-full h-12 px-4 rounded-xl border-2 border-slate-200 focus:border-[#2E3A87] text-sm bg-white focus:outline-none"
+              onChange={(e) => {
+                if (isOwnerMode) {
+                  setPin(e.target.value.slice(0, 32));
+                  setError('');
+                } else {
+                  const clean = e.target.value.replace(/\D/g, '').slice(0, 6);
+                  setPin(clean);
+                  setError('');
+                  if (clean.length === 4) {
+                    void submitLogin(roleTab, clean);
+                  }
+                }
+              }}
+              placeholder={isOwnerMode ? 'أدخل كلمة المرور' : 'أدخل رمز الدخول'}
+              className={`masked-pin-input w-full h-14 px-4 rounded-xl border-2 ${
+                isOwnerMode ? 'border-[#2E3A87]' : 'border-slate-200 focus:border-[#2E3A87]'
+              } bg-slate-50 focus:bg-white text-center text-2xl font-mono tracking-[0.4em] font-bold text-slate-900 focus:outline-none tabular-nums`}
             />
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5" dir="ltr">
+            {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
+              <button
+                key={digit}
+                type="button"
+                disabled={loading}
+                onClick={() => pressDigit(digit)}
+                className="h-14 rounded-xl bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-xl font-mono font-bold text-slate-900 cursor-pointer transition-colors tabular-nums"
+              >
+                {digit}
+              </button>
+            ))}
             <button
               type="button"
-              disabled={loading || !ownerUsername.trim() || !ownerCode}
-              onClick={() => void submitLogin(ownerUsername.trim(), ownerCode)}
-              className="w-full h-12 rounded-xl bg-[#2E3A87] hover:bg-[#222C6B] text-white text-sm font-bold disabled:opacity-50 cursor-pointer transition-colors"
+              onClick={() => {
+                setPin('');
+                setError('');
+              }}
+              className="h-14 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 cursor-pointer whitespace-nowrap"
             >
-              {loading ? 'جارٍ الدخول...' : 'دخول مدير النظام'}
+              مسح
+            </button>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => pressDigit('0')}
+              className="h-14 rounded-xl bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-xl font-mono font-bold text-slate-900 cursor-pointer transition-colors tabular-nums"
+            >
+              0
+            </button>
+            <button
+              type="button"
+              onClick={() => setPin((p) => p.slice(0, -1))}
+              aria-label="حذف"
+              className="h-14 rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-700 cursor-pointer"
+            >
+              <Delete className="w-5 h-5" />
             </button>
           </div>
-        )}
 
-        <div className="flex items-center justify-center pt-1">
           <button
             type="button"
-            onClick={handleSecretLockTap}
-            aria-label="قفل"
-            className="p-2 rounded-full text-slate-300 hover:text-[#2E3A87] active:scale-95 transition cursor-pointer"
+            disabled={loading || pin.length === 0}
+            onClick={() => void submitLogin(roleTab, pin)}
+            className="w-full h-12 rounded-xl bg-[#2E3A87] hover:bg-[#222C6B] text-white text-base font-bold disabled:opacity-50 cursor-pointer transition-colors"
           >
-            <Lock className="w-4 h-4" />
+            {loading ? 'جارٍ الدخول...' : 'دخول'}
           </button>
         </div>
       </div>

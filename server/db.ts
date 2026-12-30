@@ -477,8 +477,13 @@ export function resolveSafeFile(fileId: string): string {
   return resolved;
 }
 
-import type { AppSettings, PrintTemplateConfig, ZoneDefinition } from '../src/shared/types.ts';
-import { DEFAULT_APP_SETTINGS, DEFAULT_PRINT_TEMPLATE, DEFAULT_ZONE_DEFINITIONS } from '../src/shared/types.ts';
+import type { AppSettings, LabelTemplateConfig, PrintTemplateConfig, ZoneDefinition } from '../src/shared/types.ts';
+import {
+  DEFAULT_APP_SETTINGS,
+  DEFAULT_LABEL_TEMPLATE,
+  DEFAULT_PRINT_TEMPLATE,
+  DEFAULT_ZONE_DEFINITIONS,
+} from '../src/shared/types.ts';
 
 function sanitizeLogoDataUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -594,6 +599,58 @@ function sanitizePrintTemplate(raw: unknown, fallback: PrintTemplateConfig): Pri
   };
 }
 
+function sanitizeLabelTemplate(raw: unknown, fallback: LabelTemplateConfig): LabelTemplateConfig {
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const bool = (v: unknown, fb: boolean) => (typeof v === 'boolean' ? v : fb);
+  const clampNum = (v: unknown, fb: number, min: number, max: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= min && n <= max ? Math.round(n * 100) / 100 : fb;
+  };
+  const borderStyle = ['solid', 'dashed', 'dotted', 'none'].includes(String(src.borderStyle ?? fallback.borderStyle))
+    ? (String(src.borderStyle ?? fallback.borderStyle) as LabelTemplateConfig['borderStyle'])
+    : fallback.borderStyle;
+  const pickZone = (v: unknown, fb: LabelTemplateConfig['nameZone']): LabelTemplateConfig['nameZone'] =>
+    ['top', 'middle', 'bottom', 'left', 'right'].includes(String(v ?? fb))
+      ? (String(v ?? fb) as LabelTemplateConfig['nameZone'])
+      : fb;
+  const pickAlign = (v: unknown, fb: LabelTemplateConfig['nameAlign']): LabelTemplateConfig['nameAlign'] =>
+    ['left', 'center', 'right'].includes(String(v ?? fb))
+      ? (String(v ?? fb) as LabelTemplateConfig['nameAlign'])
+      : fb;
+  const colorRaw = String(src.borderColor ?? fallback.borderColor).trim();
+  const borderColor = /^#[0-9a-fA-F]{3,8}$/.test(colorRaw) ? colorRaw : fallback.borderColor;
+
+  return {
+    borderStyle,
+    borderWidth: clampNum(src.borderWidth, fallback.borderWidth, 0.5, 5),
+    borderColor,
+    innerDividers: bool(src.innerDividers, fallback.innerDividers),
+    gapMm: clampNum(src.gapMm, fallback.gapMm, 0, 6),
+    paddingMm: clampNum(src.paddingMm, fallback.paddingMm, 0.5, 8),
+    nameZone: pickZone(src.nameZone, fallback.nameZone),
+    codeZone: pickZone(src.codeZone, fallback.codeZone),
+    locationZone: pickZone(src.locationZone, fallback.locationZone),
+    nameAlign: pickAlign(src.nameAlign, fallback.nameAlign),
+    codeAlign: pickAlign(src.codeAlign, fallback.codeAlign),
+    locationAlign: pickAlign(src.locationAlign, fallback.locationAlign),
+    showName: bool(src.showName, fallback.showName),
+    showCode: bool(src.showCode, fallback.showCode),
+    showLocation: bool(src.showLocation, fallback.showLocation),
+    showCodeText: bool(src.showCodeText, fallback.showCodeText),
+    showLocationText: bool(src.showLocationText, fallback.showLocationText),
+    showLogo: bool(src.showLogo, fallback.showLogo),
+    logoHeightPx: Math.round(clampNum(src.logoHeightPx, fallback.logoHeightPx, 10, 48)),
+    nameFontSizePx: Math.round(clampNum(src.nameFontSizePx, fallback.nameFontSizePx, 7, 24)),
+    codeTextSizePx: Math.round(clampNum(src.codeTextSizePx, fallback.codeTextSizePx, 6, 18)),
+    locationTextSizePx: Math.round(clampNum(src.locationTextSizePx, fallback.locationTextSizePx, 6, 18)),
+    codeBarcodeHeightPx: Math.round(clampNum(src.codeBarcodeHeightPx, fallback.codeBarcodeHeightPx, 12, 65)),
+    codeBarcodeWidth: clampNum(src.codeBarcodeWidth, fallback.codeBarcodeWidth, 0.8, 2.8),
+    locBarcodeHeightPx: Math.round(clampNum(src.locBarcodeHeightPx, fallback.locBarcodeHeightPx, 12, 65)),
+    locBarcodeWidth: clampNum(src.locBarcodeWidth, fallback.locBarcodeWidth, 0.8, 2.8),
+    singleLineName: bool(src.singleLineName, fallback.singleLineName),
+  };
+}
+
 export function getAppSettings(): AppSettings {
   try {
     const row = db.prepare("SELECT value FROM app_settings WHERE key = 'owner_settings'").get();
@@ -602,6 +659,7 @@ export function getAppSettings(): AppSettings {
         ...DEFAULT_APP_SETTINGS,
         zones: DEFAULT_ZONE_DEFINITIONS,
         printTemplate: { ...DEFAULT_PRINT_TEMPLATE },
+        labelTemplate: { ...DEFAULT_LABEL_TEMPLATE },
       };
     }
     const parsed = JSON.parse(String(row.value)) as Partial<AppSettings>;
@@ -624,12 +682,14 @@ export function getAppSettings(): AppSettings {
           ? sanitizeZones(parsed.zones, DEFAULT_ZONE_DEFINITIONS)
           : DEFAULT_ZONE_DEFINITIONS,
       printTemplate: sanitizePrintTemplate(parsed.printTemplate, DEFAULT_PRINT_TEMPLATE),
+      labelTemplate: sanitizeLabelTemplate(parsed.labelTemplate, DEFAULT_LABEL_TEMPLATE),
     };
   } catch {
     return {
       ...DEFAULT_APP_SETTINGS,
       zones: DEFAULT_ZONE_DEFINITIONS,
       printTemplate: { ...DEFAULT_PRINT_TEMPLATE },
+      labelTemplate: { ...DEFAULT_LABEL_TEMPLATE },
     };
   }
 }
@@ -658,6 +718,10 @@ export function saveAppSettings(next: Partial<AppSettings>): AppSettings {
       next.printTemplate !== undefined
         ? sanitizePrintTemplate(next.printTemplate, cur.printTemplate || DEFAULT_PRINT_TEMPLATE)
         : cur.printTemplate || { ...DEFAULT_PRINT_TEMPLATE },
+    labelTemplate:
+      next.labelTemplate !== undefined
+        ? sanitizeLabelTemplate(next.labelTemplate, cur.labelTemplate || DEFAULT_LABEL_TEMPLATE)
+        : cur.labelTemplate || { ...DEFAULT_LABEL_TEMPLATE },
   };
   db.prepare(`
     INSERT INTO app_settings(key, value) VALUES('owner_settings', ?)

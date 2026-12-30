@@ -14,9 +14,26 @@ import {
   Download,
   Upload,
   Printer,
+  Tag,
 } from 'lucide-react';
-import type { AccentTheme, AppSettings, FieldMapping, PrintTemplateConfig, ZoneDefinition } from '../shared/types.ts';
-import { DEFAULT_PRINT_TEMPLATE, DEFAULT_ZONE_DEFINITIONS, FIELD_LABELS, OFFICIAL_LOGO_PATH } from '../shared/types.ts';
+import type {
+  AccentTheme,
+  AppSettings,
+  FieldMapping,
+  LabelBorderStyle,
+  LabelFieldAlign,
+  LabelTemplateConfig,
+  LabelZone,
+  PrintTemplateConfig,
+  ZoneDefinition,
+} from '../shared/types.ts';
+import {
+  DEFAULT_LABEL_TEMPLATE,
+  DEFAULT_PRINT_TEMPLATE,
+  DEFAULT_ZONE_DEFINITIONS,
+  FIELD_LABELS,
+  OFFICIAL_LOGO_PATH,
+} from '../shared/types.ts';
 import { apiDelete, apiPost, apiPut, apiUploadField, downloadWithAuth } from '../lib/api.ts';
 import type { Notice } from './Banner.tsx';
 
@@ -41,11 +58,17 @@ export function OwnerStudioView({ settings, onSaved, onNotice, onRestored }: Own
     ...settings,
     zones: settings.zones?.length ? settings.zones : DEFAULT_ZONE_DEFINITIONS,
     printTemplate: { ...DEFAULT_PRINT_TEMPLATE, ...(settings.printTemplate || {}) },
+    labelTemplate: { ...DEFAULT_LABEL_TEMPLATE, ...(settings.labelTemplate || {}) },
   });
 
   const pt: PrintTemplateConfig = {
     ...DEFAULT_PRINT_TEMPLATE,
     ...(draft.printTemplate || {}),
+  };
+
+  const lt: LabelTemplateConfig = {
+    ...DEFAULT_LABEL_TEMPLATE,
+    ...(draft.labelTemplate || {}),
   };
 
   function updatePrintTemplate(patch: Partial<PrintTemplateConfig>) {
@@ -54,6 +77,17 @@ export function OwnerStudioView({ settings, onSaved, onNotice, onRestored }: Own
       printTemplate: {
         ...DEFAULT_PRINT_TEMPLATE,
         ...(prev.printTemplate || {}),
+        ...patch,
+      },
+    }));
+  }
+
+  function updateLabelTemplate(patch: Partial<LabelTemplateConfig>) {
+    setDraft((prev) => ({
+      ...prev,
+      labelTemplate: {
+        ...DEFAULT_LABEL_TEMPLATE,
+        ...(prev.labelTemplate || {}),
         ...patch,
       },
     }));
@@ -793,6 +827,242 @@ export function OwnerStudioView({ settings, onSaved, onNotice, onRestored }: Own
                 </div>
               </div>
             ))}
+          </div>
+        </div>
+      </section>
+
+      {/* 2B. Owner Label Card Designer (14 Labels / A4) */}
+      <section className="bg-white border border-[#E5E9F0] rounded-2xl p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+            <Tag className="w-4 h-4 text-brand" />
+            <span>تخصيص كارت الليبل والباركود (14 ليبل / صفحة A4)</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => updateLabelTemplate({ ...DEFAULT_LABEL_TEMPLATE })}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>استعادة الافتراضي</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">نوع التسطير</span>
+            <select
+              value={lt.borderStyle}
+              onChange={(e) => updateLabelTemplate({ borderStyle: e.target.value as LabelBorderStyle })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+            >
+              <option value="solid">خط متصل</option>
+              <option value="dashed">متقطع للقص</option>
+              <option value="dotted">منقط</option>
+              <option value="none">بدون إطار</option>
+            </select>
+          </label>
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">سُمك الخط (px)</span>
+            <input
+              type="number"
+              min={0.5}
+              max={5}
+              step={0.5}
+              value={lt.borderWidth}
+              onChange={(e) => updateLabelTemplate({ borderWidth: Math.max(0.5, Math.min(5, Number(e.target.value) || 1.5)) })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
+            />
+          </label>
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">خط اسم الصنف (px)</span>
+            <input
+              type="number"
+              min={7}
+              max={24}
+              value={lt.nameFontSizePx}
+              onChange={(e) => updateLabelTemplate({ nameFontSizePx: Math.max(7, Math.min(24, Number(e.target.value) || 11)) })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
+            />
+          </label>
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">حجم الشعار (px)</span>
+            <input
+              type="number"
+              min={10}
+              max={48}
+              value={lt.logoHeightPx}
+              onChange={(e) => updateLabelTemplate({ logoHeightPx: Math.max(10, Math.min(48, Number(e.target.value) || 18)) })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
+            />
+          </label>
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">ارتفاع باركود الكود</span>
+            <input
+              type="number"
+              min={12}
+              max={65}
+              value={lt.codeBarcodeHeightPx}
+              onChange={(e) => updateLabelTemplate({ codeBarcodeHeightPx: Math.max(12, Math.min(65, Number(e.target.value) || 24)) })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
+            />
+          </label>
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">عرض باركود الكود</span>
+            <input
+              type="number"
+              min={0.8}
+              max={2.8}
+              step={0.1}
+              value={lt.codeBarcodeWidth}
+              onChange={(e) => updateLabelTemplate({ codeBarcodeWidth: Math.max(0.8, Math.min(2.8, Number(e.target.value) || 1.25)) })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
+            />
+          </label>
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">ارتفاع باركود اللوكيشن</span>
+            <input
+              type="number"
+              min={12}
+              max={65}
+              value={lt.locBarcodeHeightPx}
+              onChange={(e) => updateLabelTemplate({ locBarcodeHeightPx: Math.max(12, Math.min(65, Number(e.target.value) || 24)) })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
+            />
+          </label>
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">عرض باركود اللوكيشن</span>
+            <input
+              type="number"
+              min={0.8}
+              max={2.8}
+              step={0.1}
+              value={lt.locBarcodeWidth}
+              onChange={(e) => updateLabelTemplate({ locBarcodeWidth: Math.max(0.8, Math.min(2.8, Number(e.target.value) || 1.25)) })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
+            />
+          </label>
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">حجم رقم الكود (px)</span>
+            <input
+              type="number"
+              min={6}
+              max={18}
+              value={lt.codeTextSizePx}
+              onChange={(e) => updateLabelTemplate({ codeTextSizePx: Math.max(6, Math.min(18, Number(e.target.value) || 9)) })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
+            />
+          </label>
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">حجم نص اللوكيشن</span>
+            <input
+              type="number"
+              min={6}
+              max={18}
+              value={lt.locationTextSizePx}
+              onChange={(e) => updateLabelTemplate({ locationTextSizePx: Math.max(6, Math.min(18, Number(e.target.value) || 9)) })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
+            />
+          </label>
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">الحشوة الداخلية (mm)</span>
+            <input
+              type="number"
+              min={0.5}
+              max={8}
+              step={0.5}
+              value={lt.paddingMm}
+              onChange={(e) => updateLabelTemplate({ paddingMm: Math.max(0.5, Math.min(8, Number(e.target.value) || 2)) })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
+            />
+          </label>
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">المسافة بين الكروت</span>
+            <input
+              type="number"
+              min={0}
+              max={6}
+              step={0.5}
+              value={lt.gapMm}
+              onChange={(e) => updateLabelTemplate({ gapMm: Math.max(0, Math.min(6, Number(e.target.value) || 0)) })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
+            />
+          </label>
+        </div>
+
+        <div className="pt-3 border-t border-slate-100 space-y-2 text-xs">
+          <div className="font-bold text-slate-800">مكان كل عنصر داخل الكارت (أعلى / وسط / أسفل / يسار / يمين)</div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            {(
+              [
+                ['اسم الصنف', 'showName', 'nameZone', 'nameAlign'],
+                ['باركود الكود', 'showCode', 'codeZone', 'codeAlign'],
+                ['باركود اللوكيشن', 'showLocation', 'locationZone', 'locationAlign'],
+              ] as const
+            ).map(([label, showKey, zoneKey, alignKey]) => (
+              <div key={zoneKey} className="p-3 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
+                <label className="flex items-center gap-2 font-bold text-slate-900 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={lt[showKey]}
+                    onChange={(e) => updateLabelTemplate({ [showKey]: e.target.checked })}
+                    className="w-4 h-4 accent-[#2E3A87]"
+                  />
+                  <span>{label}</span>
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <select
+                    value={lt[zoneKey]}
+                    onChange={(e) => updateLabelTemplate({ [zoneKey]: e.target.value as LabelZone })}
+                    className="px-2 py-1.5 rounded-lg border border-[#2E3A87]/40 bg-white font-bold text-[#1E2761]"
+                  >
+                    <option value="top">أعلى</option>
+                    <option value="middle">وسط</option>
+                    <option value="bottom">أسفل</option>
+                    <option value="left">يسار</option>
+                    <option value="right">يمين</option>
+                  </select>
+                  <select
+                    value={lt[alignKey]}
+                    onChange={(e) => updateLabelTemplate({ [alignKey]: e.target.value as LabelFieldAlign })}
+                    className="px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-bold"
+                  >
+                    <option value="left">محاذاة يسار</option>
+                    <option value="center">محاذاة وسط</option>
+                    <option value="right">محاذاة يمين</option>
+                  </select>
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-2 pt-2">
+            <label className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={lt.innerDividers}
+                onChange={(e) => updateLabelTemplate({ innerDividers: e.target.checked })}
+                className="w-4 h-4 accent-[#2E3A87]"
+              />
+              <span className="font-bold text-slate-800">خطوط فصل داخلية</span>
+            </label>
+            <label className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={lt.showLogo}
+                onChange={(e) => updateLabelTemplate({ showLogo: e.target.checked })}
+                className="w-4 h-4 accent-[#2E3A87]"
+              />
+              <span className="font-bold text-slate-800">إظهار شعار الشركة</span>
+            </label>
+            <label className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={lt.singleLineName}
+                onChange={(e) => updateLabelTemplate({ singleLineName: e.target.checked })}
+                className="w-4 h-4 accent-[#2E3A87]"
+              />
+              <span className="font-bold text-slate-800">الاسم في سطر واحد</span>
+            </label>
           </div>
         </div>
       </section>

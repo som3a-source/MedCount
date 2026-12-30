@@ -53,6 +53,7 @@ import {
   REQUIRED_FIELDS,
   validateRow,
 } from './server/excel.ts';
+import { lookupEgyptDrugWithAI } from './server/ai.ts';
 import {
   addExtraItemInternal,
   buildCycleAnalysis,
@@ -898,6 +899,21 @@ app.get('/api/item/lookup', requireAuth, (req: AuthedRequest, res) => {
     res.json(lookupItemsForScanner(cid, req.user!, q));
   } catch (err) {
     handleErr(res, err, 400);
+  }
+});
+
+app.post('/api/ai/drug-info', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const query = String(req.body?.query || '').trim();
+    const code = String(req.body?.code || '').trim();
+    if (!query) {
+      res.status(400).json({ error: 'يرجى إدخال اسم الدواء أو الصنف' });
+      return;
+    }
+    const info = await lookupEgyptDrugWithAI(query, code || undefined);
+    res.json(info);
+  } catch (err) {
+    handleErr(res, err, 500);
   }
 });
 

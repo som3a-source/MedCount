@@ -485,6 +485,96 @@ export const DEFAULT_PRINT_TEMPLATE: PrintTemplateConfig = {
   sigLeftLabel: 'توقيع المراجع',
 };
 
+export type LabelBorderStyle = 'solid' | 'dashed' | 'dotted' | 'none';
+export type LabelFieldAlign = 'left' | 'center' | 'right';
+export type LabelZone = 'top' | 'middle' | 'bottom' | 'left' | 'right';
+
+export interface LabelTemplateConfig {
+  borderStyle: LabelBorderStyle;
+  borderWidth: number;
+  borderColor: string;
+  innerDividers: boolean;
+  gapMm: number;
+  paddingMm: number;
+  nameZone: LabelZone;
+  codeZone: LabelZone;
+  locationZone: LabelZone;
+  nameAlign: LabelFieldAlign;
+  codeAlign: LabelFieldAlign;
+  locationAlign: LabelFieldAlign;
+  showName: boolean;
+  showCode: boolean;
+  showLocation: boolean;
+  showCodeText: boolean;
+  showLocationText: boolean;
+  showLogo: boolean;
+  logoHeightPx: number;
+  nameFontSizePx: number;
+  codeTextSizePx: number;
+  locationTextSizePx: number;
+  codeBarcodeHeightPx: number;
+  codeBarcodeWidth: number;
+  locBarcodeHeightPx: number;
+  locBarcodeWidth: number;
+  singleLineName: boolean;
+}
+
+export const DEFAULT_LABEL_TEMPLATE: LabelTemplateConfig = {
+  borderStyle: 'solid',
+  borderWidth: 1.5,
+  borderColor: '#0f172a',
+  innerDividers: true,
+  gapMm: 0,
+  paddingMm: 2,
+  nameZone: 'top',
+  codeZone: 'middle',
+  locationZone: 'bottom',
+  nameAlign: 'center',
+  codeAlign: 'center',
+  locationAlign: 'center',
+  showName: true,
+  showCode: true,
+  showLocation: true,
+  showCodeText: true,
+  showLocationText: true,
+  showLogo: false,
+  logoHeightPx: 18,
+  nameFontSizePx: 11,
+  codeTextSizePx: 9,
+  locationTextSizePx: 9,
+  codeBarcodeHeightPx: 24,
+  codeBarcodeWidth: 1.25,
+  locBarcodeHeightPx: 24,
+  locBarcodeWidth: 1.25,
+  singleLineName: true,
+};
+
+export interface DrugAIAlternative {
+  name: string;
+  activeIngredient: string;
+  priceEgp: string;
+  form: string;
+  manufacturer: string;
+  note: string;
+}
+
+export interface DrugAIInfo {
+  query: string;
+  found: boolean;
+  tradeName: string;
+  arabicName: string;
+  activeIngredient: string;
+  dosageForm: string;
+  manufacturer: string;
+  priceEgp: string;
+  priceUpdatedNote: string;
+  indications: string;
+  imageUrl: string;
+  alternatives: DrugAIAlternative[];
+  sources: { url: string; title?: string }[];
+  checkedAt: string;
+}
+
 export interface AppSettings {
   brandName: string;
   companyName: string;
@@ -498,6 +588,7 @@ export interface AppSettings {
   zones: ZoneDefinition[];
   features: AppFeatures;
   printTemplate?: PrintTemplateConfig;
+  labelTemplate?: LabelTemplateConfig;
 }
 
 export const OFFICIAL_LOGO_PATH = '/ibn-sina-logo.jpg';
@@ -531,6 +622,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     consolidateShelfStockDefault: false,
   },
   printTemplate: DEFAULT_PRINT_TEMPLATE,
+  labelTemplate: DEFAULT_LABEL_TEMPLATE,
 };
 
 // --- Granular RBAC Permissions ---

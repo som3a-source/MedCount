@@ -17,23 +17,25 @@ import {
   Copy,
   Layers,
   X,
-  ArrowUp,
-  ArrowDown,
+  Save,
 } from 'lucide-react';
 import {
+  DEFAULT_LABEL_TEMPLATE,
   OFFICIAL_LOGO_PATH,
+  type AppSettings,
   type CycleInfo,
   type InventoryItem,
+  type LabelBorderStyle,
+  type LabelFieldAlign,
+  type LabelTemplateConfig,
+  type LabelZone,
   type ZoneDefinition,
 } from '../shared/types.ts';
-import { apiPost } from '../lib/api.ts';
+import { apiPost, apiPut } from '../lib/api.ts';
 import { BarcodeSvg } from './BarcodeSvg.tsx';
 import type { Notice } from './Banner.tsx';
 
 type LabelFieldKey = 'name' | 'code' | 'location';
-type FieldAlign = 'left' | 'center' | 'right';
-type BorderStyleMode = 'solid' | 'dashed' | 'dotted' | 'none';
-type LayoutMode = 'stacked' | 'side_by_side';
 
 interface LabelItem {
   id: string;
@@ -43,55 +45,6 @@ interface LabelItem {
   copies: number;
 }
 
-interface LabelTemplate {
-  borderStyle: BorderStyleMode;
-  borderWidth: number;
-  borderColor: string;
-  innerDividers: boolean;
-  gapMm: number;
-  paddingMm: number;
-  layoutMode: LayoutMode;
-  fieldOrder: LabelFieldKey[];
-  nameAlign: FieldAlign;
-  codeAlign: FieldAlign;
-  locationAlign: FieldAlign;
-  showName: boolean;
-  showCode: boolean;
-  showLocation: boolean;
-  showCodeText: boolean;
-  showLocationText: boolean;
-  showLogo: boolean;
-  nameFontSizePx: number;
-  barcodeHeightPx: number;
-  barcodeWidth: number;
-  singleLineName: boolean;
-}
-
-const DEFAULT_LABEL_TEMPLATE: LabelTemplate = {
-  borderStyle: 'solid',
-  borderWidth: 1.5,
-  borderColor: '#0f172a',
-  innerDividers: true,
-  gapMm: 0,
-  paddingMm: 2,
-  layoutMode: 'stacked',
-  fieldOrder: ['name', 'code', 'location'],
-  nameAlign: 'center',
-  codeAlign: 'center',
-  locationAlign: 'center',
-  showName: true,
-  showCode: true,
-  showLocation: true,
-  showCodeText: true,
-  showLocationText: true,
-  showLogo: false,
-  nameFontSizePx: 10,
-  barcodeHeightPx: 24,
-  barcodeWidth: 1.25,
-  singleLineName: true,
-};
-
-const STORAGE_KEY_TEMPLATE = 'ibnsina_label_template_v1';
 const STORAGE_KEY_ITEMS = 'ibnsina_label_items_v1';
 
 const LABELS_PER_PAGE = 14; // 2 columns x 7 rows = 7 left + 7 right
@@ -104,23 +57,13 @@ const FIELD_LABELS_AR: Record<LabelFieldKey, string> = {
   location: 'اللوكيشن (باركود)',
 };
 
-function loadTemplate(): LabelTemplate {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY_TEMPLATE);
-    if (!raw) return DEFAULT_LABEL_TEMPLATE;
-    const parsed = JSON.parse(raw) as Partial<LabelTemplate>;
-    const validOrder: LabelFieldKey[] = Array.isArray(parsed.fieldOrder) && parsed.fieldOrder.length === 3
-      ? (parsed.fieldOrder.filter((k): k is LabelFieldKey => ['name', 'code', 'location'].includes(String(k))))
-      : DEFAULT_LABEL_TEMPLATE.fieldOrder;
-    return {
-      ...DEFAULT_LABEL_TEMPLATE,
-      ...parsed,
-      fieldOrder: validOrder.length === 3 ? validOrder : DEFAULT_LABEL_TEMPLATE.fieldOrder,
-    };
-  } catch {
-    return DEFAULT_LABEL_TEMPLATE;
-  }
-}
+const ZONE_OPTIONS: { value: LabelZone; label: string }[] = [
+  { value: 'top', label: 'أعلى (Top)' },
+  { value: 'middle', label: 'وسط (Middle)' },
+  { value: 'bottom', label: 'أسفل (Bottom)' },
+  { value: 'left', label: 'يسار (Left)' },
+  { value: 'right', label: 'يمين (Right)' },
+];
 
 function loadSavedLabels(): LabelItem[] {
   try {
@@ -140,7 +83,7 @@ function loadSavedLabels(): LabelItem[] {
   }
 }
 
-function alignClass(align: FieldAlign): string {
+function alignClass(align: LabelFieldAlign): string {
   if (align === 'left') return 'items-start text-left';
   if (align === 'right') return 'items-end text-right';
   return 'items-center text-center';
@@ -150,16 +93,30 @@ interface ItemLabelsViewProps {
   cycleInfo: CycleInfo | null;
   zones?: ZoneDefinition[];
   companyLogo?: string;
+  labelTemplate?: LabelTemplateConfig;
+  isOwner?: boolean;
+  onSettingsUpdated?: (next: AppSettings) => void;
   onNotice: (n: Notice) => void;
 }
 
 export function ItemLabelsView({
   cycleInfo,
   companyLogo,
+  labelTemplate,
+  isOwner = false,
+  onSettingsUpdated,
   onNotice,
 }: ItemLabelsViewProps) {
-  const [tpl, setTpl] = useState<LabelTemplate>(() => loadTemplate());
+  const [tpl, setTpl] = useState<LabelTemplateConfig>(() => ({
+    ...DEFAULT_LABEL_TEMPLATE,
+    ...(labelTemplate || {}),
+  }));
+  const [savingTpl, setSavingTpl] = useState(false);
   const [labels, setLabels] = useState<LabelItem[]>(() => loadSavedLabels());
+
+  useEffect(() => {
+    setTpl({ ...DEFAULT_LABEL_TEMPLATE, ...(labelTemplate || {}) });
+  }, [labelTemplate]);
 
   // Manual quick add form
   const [mName, setMName] = useState('');
@@ -185,14 +142,6 @@ export function ItemLabelsView({
   // Auto-fit scaling for mobile screens
   const containerRef = useRef<HTMLDivElement>(null);
   const [fitScale, setFitScale] = useState(1);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY_TEMPLATE, JSON.stringify(tpl));
-    } catch {
-      // ignore storage errors
-    }
-  }, [tpl]);
 
   useEffect(() => {
     try {
@@ -228,18 +177,26 @@ export function ItemLabelsView({
     return Array.from(set).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   }, [cycleInfo]);
 
-  const updateTpl = useCallback((patch: Partial<LabelTemplate>) => {
+  const updateTpl = useCallback((patch: Partial<LabelTemplateConfig>) => {
     setTpl((prev) => ({ ...prev, ...patch }));
   }, []);
 
-  function moveField(idx: number, dir: -1 | 1) {
-    const nextIdx = idx + dir;
-    if (nextIdx < 0 || nextIdx >= tpl.fieldOrder.length) return;
-    const arr = [...tpl.fieldOrder];
-    const tmp = arr[idx];
-    arr[idx] = arr[nextIdx];
-    arr[nextIdx] = tmp;
-    updateTpl({ fieldOrder: arr });
+  async function saveTemplateAsOfficial() {
+    if (!isOwner) {
+      setShowSettings(false);
+      return;
+    }
+    setSavingTpl(true);
+    try {
+      const saved = await apiPut<AppSettings>('/api/settings', { labelTemplate: tpl });
+      if (onSettingsUpdated) onSettingsUpdated(saved);
+      onNotice({ type: 'ok', text: 'تم حفظ إعدادات كارت الليبل رسمياً لجميع المستخدمين' });
+      setShowSettings(false);
+    } catch (err) {
+      onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر حفظ إعدادات الليبل' });
+    } finally {
+      setSavingTpl(false);
+    }
   }
 
   function addManualLabel() {
@@ -408,9 +365,7 @@ export function ItemLabelsView({
       );
     }
 
-    const dividerClass = tpl.innerDividers ? 'border-b border-slate-300' : '';
-
-    const renderField = (field: LabelFieldKey, showDivider: boolean, compact = false) => {
+    const renderField = (field: LabelFieldKey, compact = false) => {
       if (field === 'name' && !tpl.showName) return null;
       if (field === 'code' && !tpl.showCode) return null;
       if (field === 'location' && !tpl.showLocation) return null;
@@ -420,13 +375,19 @@ export function ItemLabelsView({
           <div
             key="name"
             dir="ltr"
-            className={`w-full flex flex-col justify-center ${alignClass(tpl.nameAlign)} ${
-              showDivider ? `${dividerClass} pb-1 mb-1` : ''
-            } px-1 min-w-0`}
+            className={`w-full flex flex-col justify-center ${alignClass(tpl.nameAlign)} px-1 min-w-0`}
           >
-            <div className="flex items-center gap-1.5 w-full min-w-0" style={{ justifyContent: tpl.nameAlign === 'left' ? 'flex-start' : tpl.nameAlign === 'right' ? 'flex-end' : 'center' }}>
+            <div
+              className="flex items-center gap-1.5 w-full min-w-0"
+              style={{ justifyContent: tpl.nameAlign === 'left' ? 'flex-start' : tpl.nameAlign === 'right' ? 'flex-end' : 'center' }}
+            >
               {tpl.showLogo && (
-                <img src={resolvedLogo} alt="" className="h-4 w-auto object-contain shrink-0" />
+                <img
+                  src={resolvedLogo}
+                  alt=""
+                  style={{ height: `${tpl.logoHeightPx}px` }}
+                  className="w-auto object-contain shrink-0"
+                />
               )}
               <span
                 className={`font-extrabold text-slate-900 leading-tight ${
@@ -447,15 +408,15 @@ export function ItemLabelsView({
             key="code"
             dir="ltr"
             className={`flex flex-col justify-center ${alignClass(tpl.codeAlign)} ${
-              showDivider ? `${dividerClass} pb-1 mb-1` : ''
-            } ${compact ? 'flex-1 min-w-0 px-0.5' : 'w-full px-1'}`}
+              compact ? 'min-w-0 px-0.5' : 'w-full px-1'
+            }`}
           >
             <BarcodeSvg
               value={slot.code}
-              height={tpl.barcodeHeightPx}
-              width={compact ? Math.max(0.9, tpl.barcodeWidth - 0.25) : tpl.barcodeWidth}
+              height={tpl.codeBarcodeHeightPx}
+              width={compact ? Math.max(0.85, tpl.codeBarcodeWidth - 0.2) : tpl.codeBarcodeWidth}
               displayValue={tpl.showCodeText}
-              fontSize={Math.max(8, tpl.nameFontSizePx - 1)}
+              fontSize={tpl.codeTextSizePx}
             />
           </div>
         );
@@ -466,26 +427,36 @@ export function ItemLabelsView({
           key="location"
           dir="ltr"
           className={`flex flex-col justify-center ${alignClass(tpl.locationAlign)} ${
-            showDivider ? `${dividerClass} pb-1 mb-1` : ''
-          } ${compact ? 'flex-1 min-w-0 px-0.5' : 'w-full px-1'}`}
+            compact ? 'min-w-0 px-0.5' : 'w-full px-1'
+          }`}
         >
           <BarcodeSvg
             value={slot.location}
-            height={tpl.barcodeHeightPx}
-            width={compact ? Math.max(0.9, tpl.barcodeWidth - 0.25) : tpl.barcodeWidth}
+            height={tpl.locBarcodeHeightPx}
+            width={compact ? Math.max(0.85, tpl.locBarcodeWidth - 0.2) : tpl.locBarcodeWidth}
             displayValue={tpl.showLocationText}
-            fontSize={Math.max(8, tpl.nameFontSizePx - 1)}
+            fontSize={tpl.locationTextSizePx}
           />
         </div>
       );
     };
 
-    const visibleOrder = tpl.fieldOrder.filter((k) =>
-      k === 'name' ? tpl.showName : k === 'code' ? tpl.showCode : tpl.showLocation
-    );
+    const visibleFields: { key: LabelFieldKey; zone: LabelZone }[] = [
+      { key: 'name' as const, zone: tpl.nameZone, show: tpl.showName },
+      { key: 'code' as const, zone: tpl.codeZone, show: tpl.showCode },
+      { key: 'location' as const, zone: tpl.locationZone, show: tpl.showLocation },
+    ].filter((f) => f.show);
 
-    const canSideBySide =
-      tpl.layoutMode === 'side_by_side' && tpl.showCode && tpl.showLocation;
+    const topFields = visibleFields.filter((f) => f.zone === 'top').map((f) => f.key);
+    const middleFields = visibleFields.filter((f) => f.zone === 'middle').map((f) => f.key);
+    const bottomFields = visibleFields.filter((f) => f.zone === 'bottom').map((f) => f.key);
+    const leftFields = visibleFields.filter((f) => f.zone === 'left').map((f) => f.key);
+    const rightFields = visibleFields.filter((f) => f.zone === 'right').map((f) => f.key);
+
+    const hasSides = leftFields.length > 0 || rightFields.length > 0;
+    const hasMiddleRow = hasSides || middleFields.length > 0;
+    const dividerB = tpl.innerDividers ? 'border-b border-slate-300 pb-1 mb-1' : '';
+    const dividerT = tpl.innerDividers ? 'border-t border-slate-300 pt-1 mt-1' : '';
 
     return (
       <div
@@ -497,29 +468,37 @@ export function ItemLabelsView({
           padding: `${tpl.paddingMm}mm`,
         }}
       >
-        {canSideBySide ? (
-          <div className="flex flex-col justify-center h-full gap-1">
-            {tpl.fieldOrder[0] === 'name' ? (
-              <>
-                {renderField('name', true)}
-                <div className="flex items-center gap-1.5 min-w-0">
-                  {tpl.fieldOrder.slice(1).map((f) => renderField(f, false, true))}
-                </div>
-              </>
-            ) : (
-              <>
-                <div className={`flex items-center gap-1.5 min-w-0 ${tpl.innerDividers ? 'border-b border-slate-300 pb-1 mb-0.5' : ''}`}>
-                  {tpl.fieldOrder.filter((f) => f !== 'name').map((f) => renderField(f, false, true))}
-                </div>
-                {renderField('name', false)}
-              </>
+        {topFields.length > 0 && (
+          <div className={`w-full flex flex-col justify-center gap-0.5 ${hasMiddleRow || bottomFields.length > 0 ? dividerB : ''}`}>
+            {topFields.map((f) => renderField(f, false))}
+          </div>
+        )}
+
+        {hasMiddleRow && (
+          <div className={`w-full flex items-center justify-center gap-1.5 min-w-0 ${hasSides ? 'flex-1' : ''}`}>
+            {leftFields.length > 0 && (
+              <div className={`flex-1 min-w-0 flex flex-col justify-center gap-1 ${tpl.innerDividers && (middleFields.length > 0 || rightFields.length > 0) ? 'border-r border-slate-300 pr-1.5' : ''}`}>
+                {leftFields.map((f) => renderField(f, true))}
+              </div>
+            )}
+
+            {middleFields.length > 0 && (
+              <div className={`${hasSides ? 'flex-1 min-w-0' : 'w-full'} flex flex-col justify-center gap-1`}>
+                {middleFields.map((f) => renderField(f, hasSides))}
+              </div>
+            )}
+
+            {rightFields.length > 0 && (
+              <div className={`flex-1 min-w-0 flex flex-col justify-center gap-1 ${tpl.innerDividers && (leftFields.length > 0 || middleFields.length > 0) ? 'border-l border-slate-300 pl-1.5' : ''}`}>
+                {rightFields.map((f) => renderField(f, true))}
+              </div>
             )}
           </div>
-        ) : (
-          <div className="flex flex-col justify-center h-full">
-            {visibleOrder.map((field, idx) =>
-              renderField(field, idx < visibleOrder.length - 1)
-            )}
+        )}
+
+        {bottomFields.length > 0 && (
+          <div className={`w-full flex flex-col justify-center gap-0.5 ${topFields.length > 0 || hasMiddleRow ? dividerT : ''}`}>
+            {bottomFields.map((f) => renderField(f, false))}
           </div>
         )}
       </div>
@@ -585,7 +564,7 @@ export function ItemLabelsView({
                   <span className="block text-[11px] font-semibold text-slate-600 mb-1">نوع التسطير</span>
                   <select
                     value={tpl.borderStyle}
-                    onChange={(e) => updateTpl({ borderStyle: e.target.value as BorderStyleMode })}
+                    onChange={(e) => updateTpl({ borderStyle: e.target.value as LabelBorderStyle })}
                     className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
                   >
                     <option value="solid">خط متصل</option>
@@ -667,83 +646,55 @@ export function ItemLabelsView({
               </div>
             </div>
 
-            {/* 2. Field Order & Placement */}
+            {/* 2. Full 5-Zone Placement for Every Element */}
             <div className="space-y-2.5 pt-3 border-t border-slate-100">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-bold text-slate-900">ترتيب ومواضع الاسم والكود واللوكيشن</span>
-                <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg border border-slate-200">
-                  <button
-                    type="button"
-                    onClick={() => updateTpl({ layoutMode: 'stacked' })}
-                    className={`px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer ${
-                      tpl.layoutMode === 'stacked' ? 'bg-white text-[#2E3A87] shadow-xs' : 'text-slate-600'
-                    }`}
-                  >
-                    فوق بعض
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => updateTpl({ layoutMode: 'side_by_side' })}
-                    className={`px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer ${
-                      tpl.layoutMode === 'side_by_side' ? 'bg-white text-[#2E3A87] shadow-xs' : 'text-slate-600'
-                    }`}
-                  >
-                    الباركودان بجانب بعض
-                  </button>
-                </div>
-              </div>
-
+              <div className="font-bold text-slate-900">مكان كل عنصر داخل الكارت (أعلى / وسط / أسفل / يسار / يمين)</div>
               <div className="space-y-2">
-                {tpl.fieldOrder.map((field, idx) => {
-                  const showKey = field === 'name' ? 'showName' : field === 'code' ? 'showCode' : 'showLocation';
-                  const alignKey = field === 'name' ? 'nameAlign' : field === 'code' ? 'codeAlign' : 'locationAlign';
-                  return (
-                    <div
-                      key={field}
-                      className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 bg-slate-50"
-                    >
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={tpl[showKey]}
-                          onChange={(e) => updateTpl({ [showKey]: e.target.checked })}
-                          className="w-4 h-4 accent-[#2E3A87]"
-                        />
-                        <span className="font-bold text-slate-900">{idx + 1}. {FIELD_LABELS_AR[field]}</span>
-                      </div>
+                {(
+                  [
+                    ['name', 'showName', 'nameZone', 'nameAlign'],
+                    ['code', 'showCode', 'codeZone', 'codeAlign'],
+                    ['location', 'showLocation', 'locationZone', 'locationAlign'],
+                  ] as const
+                ).map(([field, showKey, zoneKey, alignKey]) => (
+                  <div
+                    key={field}
+                    className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 bg-slate-50"
+                  >
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={tpl[showKey]}
+                        onChange={(e) => updateTpl({ [showKey]: e.target.checked })}
+                        className="w-4 h-4 accent-[#2E3A87]"
+                      />
+                      <span className="font-bold text-slate-900">{FIELD_LABELS_AR[field]}</span>
+                    </label>
 
-                      <div className="flex items-center gap-1.5">
-                        <select
-                          value={tpl[alignKey]}
-                          onChange={(e) => updateTpl({ [alignKey]: e.target.value as FieldAlign })}
-                          className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold"
-                        >
-                          <option value="left">يسار</option>
-                          <option value="center">وسط</option>
-                          <option value="right">يمين</option>
-                        </select>
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={() => moveField(idx, -1)}
-                          className="p-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 disabled:opacity-35 cursor-pointer"
-                          title="تحريك للأعلى"
-                        >
-                          <ArrowUp className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === tpl.fieldOrder.length - 1}
-                          onClick={() => moveField(idx, 1)}
-                          className="p-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 disabled:opacity-35 cursor-pointer"
-                          title="تحريك للأسفل"
-                        >
-                          <ArrowDown className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={tpl[zoneKey]}
+                        onChange={(e) => updateTpl({ [zoneKey]: e.target.value as LabelZone })}
+                        className="px-2 py-1.5 rounded-lg border border-[#2E3A87]/40 bg-white text-[11px] font-bold text-[#1E2761]"
+                        aria-label={`مكان ${FIELD_LABELS_AR[field]}`}
+                      >
+                        {ZONE_OPTIONS.map((z) => (
+                          <option key={z.value} value={z.value}>{z.label}</option>
+                        ))}
+                      </select>
+                      <select
+                        value={tpl[alignKey]}
+                        onChange={(e) => updateTpl({ [alignKey]: e.target.value as LabelFieldAlign })}
+                        className="px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] font-bold"
+                        aria-label={`محاذاة ${FIELD_LABELS_AR[field]}`}
+                      >
+                        <option value="left">يسار</option>
+                        <option value="center">وسط</option>
+                        <option value="right">يمين</option>
+                      </select>
                     </div>
-                  );
-                })}
+                  </div>
+                ))}
               </div>
 
               <div className="flex flex-wrap gap-2 pt-1">
@@ -768,49 +719,108 @@ export function ItemLabelsView({
               </div>
             </div>
 
-            {/* 3. Sizes */}
-            <div className="grid grid-cols-3 gap-2.5 pt-3 border-t border-slate-100">
-              <label className="block">
-                <span className="block text-[11px] font-semibold text-slate-600 mb-1">خط الاسم (px)</span>
-                <input
-                  type="number"
-                  min={7}
-                  max={18}
-                  value={tpl.nameFontSizePx}
-                  onChange={(e) => updateTpl({ nameFontSizePx: Math.max(7, Math.min(18, Number(e.target.value) || 10)) })}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
-                />
-              </label>
-              <label className="block">
-                <span className="block text-[11px] font-semibold text-slate-600 mb-1">ارتفاع الباركود</span>
-                <input
-                  type="number"
-                  min={14}
-                  max={48}
-                  value={tpl.barcodeHeightPx}
-                  onChange={(e) => updateTpl({ barcodeHeightPx: Math.max(14, Math.min(48, Number(e.target.value) || 24)) })}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
-                />
-              </label>
-              <label className="block">
-                <span className="block text-[11px] font-semibold text-slate-600 mb-1">سُمك الباركود</span>
-                <input
-                  type="number"
-                  min={0.9}
-                  max={2.4}
-                  step={0.1}
-                  value={tpl.barcodeWidth}
-                  onChange={(e) => updateTpl({ barcodeWidth: Math.max(0.9, Math.min(2.4, Number(e.target.value) || 1.25)) })}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
-                />
-              </label>
+            {/* 3. Granular Sizes (Owner Full Control) */}
+            <div className="space-y-2 pt-3 border-t border-slate-100">
+              <div className="font-bold text-slate-900">التحكم الكامل في المقاسات وأحجام الخط والباركود</div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <label className="block">
+                  <span className="block text-[11px] font-semibold text-slate-600 mb-1">خط الاسم (px)</span>
+                  <input
+                    type="number"
+                    min={7}
+                    max={24}
+                    value={tpl.nameFontSizePx}
+                    onChange={(e) => updateTpl({ nameFontSizePx: Math.max(7, Math.min(24, Number(e.target.value) || 11)) })}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
+                  />
+                </label>
+                <label className="block">
+                  <span className="block text-[11px] font-semibold text-slate-600 mb-1">حجم رقم الكود (px)</span>
+                  <input
+                    type="number"
+                    min={6}
+                    max={18}
+                    value={tpl.codeTextSizePx}
+                    onChange={(e) => updateTpl({ codeTextSizePx: Math.max(6, Math.min(18, Number(e.target.value) || 9)) })}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
+                  />
+                </label>
+                <label className="block">
+                  <span className="block text-[11px] font-semibold text-slate-600 mb-1">حجم نص اللوكيشن</span>
+                  <input
+                    type="number"
+                    min={6}
+                    max={18}
+                    value={tpl.locationTextSizePx}
+                    onChange={(e) => updateTpl({ locationTextSizePx: Math.max(6, Math.min(18, Number(e.target.value) || 9)) })}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
+                  />
+                </label>
+                <label className="block">
+                  <span className="block text-[11px] font-semibold text-slate-600 mb-1">حجم الشعار (px)</span>
+                  <input
+                    type="number"
+                    min={10}
+                    max={48}
+                    value={tpl.logoHeightPx}
+                    onChange={(e) => updateTpl({ logoHeightPx: Math.max(10, Math.min(48, Number(e.target.value) || 18)) })}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
+                  />
+                </label>
+                <label className="block">
+                  <span className="block text-[11px] font-semibold text-slate-600 mb-1">ارتفاع باركود الكود</span>
+                  <input
+                    type="number"
+                    min={12}
+                    max={65}
+                    value={tpl.codeBarcodeHeightPx}
+                    onChange={(e) => updateTpl({ codeBarcodeHeightPx: Math.max(12, Math.min(65, Number(e.target.value) || 24)) })}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
+                  />
+                </label>
+                <label className="block">
+                  <span className="block text-[11px] font-semibold text-slate-600 mb-1">عرض باركود الكود</span>
+                  <input
+                    type="number"
+                    min={0.8}
+                    max={2.8}
+                    step={0.1}
+                    value={tpl.codeBarcodeWidth}
+                    onChange={(e) => updateTpl({ codeBarcodeWidth: Math.max(0.8, Math.min(2.8, Number(e.target.value) || 1.25)) })}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
+                  />
+                </label>
+                <label className="block">
+                  <span className="block text-[11px] font-semibold text-slate-600 mb-1">ارتفاع باركود اللوكيشن</span>
+                  <input
+                    type="number"
+                    min={12}
+                    max={65}
+                    value={tpl.locBarcodeHeightPx}
+                    onChange={(e) => updateTpl({ locBarcodeHeightPx: Math.max(12, Math.min(65, Number(e.target.value) || 24)) })}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
+                  />
+                </label>
+                <label className="block">
+                  <span className="block text-[11px] font-semibold text-slate-600 mb-1">عرض باركود اللوكيشن</span>
+                  <input
+                    type="number"
+                    min={0.8}
+                    max={2.8}
+                    step={0.1}
+                    value={tpl.locBarcodeWidth}
+                    onChange={(e) => updateTpl({ locBarcodeWidth: Math.max(0.8, Math.min(2.8, Number(e.target.value) || 1.25)) })}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
+                  />
+                </label>
+              </div>
             </div>
           </div>
 
           <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setTpl(DEFAULT_LABEL_TEMPLATE)}
+              onClick={() => setTpl({ ...DEFAULT_LABEL_TEMPLATE })}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-700 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -818,10 +828,12 @@ export function ItemLabelsView({
             </button>
             <button
               type="button"
-              onClick={() => setShowSettings(false)}
-              className="px-5 py-2 rounded-xl bg-[#2E3A87] hover:bg-[#222C6B] text-white text-xs font-bold cursor-pointer"
+              disabled={savingTpl}
+              onClick={saveTemplateAsOfficial}
+              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#2E3A87] hover:bg-[#222C6B] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
             >
-              حفظ وإغلاق
+              <Save className="w-3.5 h-3.5" />
+              <span>{isOwner ? (savingTpl ? 'جارٍ الحفظ...' : 'حفظ رسمياً للجميع') : 'تطبيق مؤقتاً وإغلاق'}</span>
             </button>
           </div>
         </div>
