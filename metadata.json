@@ -1,0 +1,6 @@
+{
+  "name": "MedCount Pro",
+  "description": "نظام الجرد الذكي للمستودعات — إدارة دورات الجرد، كشوف المواقع، الجرد اليدوي وأجهزة Honeywell، مراحل العد المتعددة، والتقارير الرسمية.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

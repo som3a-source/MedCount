@@ -1,0 +1,362 @@
+import fs from 'node:fs';
+import * as XLSX from 'xlsx';
+import type { FieldMapping, UploadedSheetInfo } from '../src/shared/types.ts';
+import { parseNumber } from './db.ts';
+
+export const FIELD_KEYS: (keyof FieldMapping)[] = [
+  'name',
+  'code',
+  'price',
+  'location',
+  'qty',
+  'batch',
+  'expiry',
+  'unit',
+  'warehouse',
+  'zone',
+  'total_value',
+];
+
+export const REQUIRED_FIELDS: (keyof FieldMapping)[] = ['name', 'code', 'location', 'qty'];
+
+const FIELD_PATTERNS: Record<keyof FieldMapping, RegExp> = {
+  name: /اسم\s*الصنف|اسم\s*الدواء|اسم\s*المادة|وصف\s*الصنف|اسم|صنف|وصف|name|item.?name|desc|product/i,
+  code: /رقم\s*الصنف|كود\s*الصنف|رقم\s*المادة|كود|باركود|رمز|رقم|code|barcode|sku|item.?no|part.?no|id\b/i,
+  price: /سعر\s*الصنف|سعر|تكلفة|price|cost|unit.?price/i,
+  location: /مواقع|الموقع|موقع\s*التخزين|لوكيشن|موقع|مكان\s*الصنف|مكان|رف|خانة|ممر|location|bin|shelf|rack|loc\b|storage/i,
+  qty: /رصيد\s*الصنف|الرصيد\s*الدفتري|رصيد\s*النظام|رصيد|كمي|المتوفر|مخزون|qty|quantity|stock|balance|on.?hand|available/i,
+  batch: /تشغيل|دفعة|لوط|batch|lot/i,
+  expiry: /صلاحي|انتهاء|expir|exp\b/i,
+  unit: /وحدة|uom|unit/i,
+  warehouse: /مخزن|مستودع|warehouse|store/i,
+  zone: /منطقة|قسم|zone|area/i,
+  total_value: /إجمالي\s*القيم|اجمالي\s*القيم|إجمالي|اجمالي|قيمة|total|amount|value/i,
+};
+
+function matchesCustomAlias(header: string, aliases: string[] | undefined): boolean {
+  if (!aliases || aliases.length === 0) return false;
+  const h = header.trim().toLowerCase();
+  return aliases.some((a) => {
+    const clean = String(a || '').trim().toLowerCase();
+    return clean && (h === clean || h.includes(clean));
+  });
+}
+
+export function guessMapping(
+  headers: string[],
+  customAliases?: Partial<Record<keyof FieldMapping, string[]>>
+): FieldMapping {
+  const used = new Set<number>();
+  const mapping: FieldMapping = {
+    name: -1,
+    code: -1,
+    price: -1,
+    location: -1,
+    qty: -1,
+    batch: -1,
+    expiry: -1,
+    unit: -1,
+    warehouse: -1,
+    zone: -1,
+    total_value: -1,
+  };
+
+  // Match total_value before price/qty and code before name so "رقم الصنف" / "إجمالي القيمة" never collide
+  const orderedKeys: (keyof FieldMapping)[] = [
+    'total_value',
+    'code',
+    'location',
+    'batch',
+    'expiry',
+    'unit',
+    'warehouse',
+    'zone',
+    'price',
+    'qty',
+    'name',
+  ];
+
+  // Pass 1: Owner-configured exact/custom aliases take highest priority
+  if (customAliases) {
+    for (const key of orderedKeys) {
+      const idx = headers.findIndex(
+        (h, i) => !used.has(i) && matchesCustomAlias(String(h || ''), customAliases[key])
+      );
+      if (idx >= 0) {
+        mapping[key] = idx;
+        used.add(idx);
+      }
+    }
+  }
+
+  // Pass 2: Built-in Arabic & English smart regex patterns
+  for (const key of orderedKeys) {
+    if (mapping[key] >= 0) continue;
+    const idx = headers.findIndex((h, i) => !used.has(i) && FIELD_PATTERNS[key].test(String(h || '').trim()));
+    if (idx >= 0) {
+      mapping[key] = idx;
+      used.add(idx);
+    }
+  }
+  return mapping;
+}
+
+function detectDelimiter(line: string): string {
+  if (line.includes('\t')) return '\t';
+  if (line.includes(';') && (line.match(/;/g)?.length || 0) > (line.match(/,/g)?.length || 0)) {
+    return ';';
+  }
+  return ',';
+}
+
+function parseCsvLine(line: string, delimiter = ','): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === delimiter && !inQuotes) {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+function isDelimitedText(filePath: string): boolean {
+  const lower = filePath.toLowerCase();
+  return lower.endsWith('.csv') || lower.endsWith('.tsv');
+}
+
+export function repairMojibake(input: string): string {
+  const s = String(input || '');
+  if (!s) return '';
+  // Detect classic UTF-8 bytes decoded as Latin-1 (e.g. Ø£Ø±ØµØ¯Ø© -> أرصدة)
+  const hasArabic = /[\u0600-\u06FF]/.test(s);
+  const looksLatin1Utf8 = !hasArabic && /[\u00C2-\u00DF][\u0080-\u00BF]|\u00D8|\u00D9/.test(s);
+  if (looksLatin1Utf8) {
+    try {
+      const recovered = Buffer.from(s, 'latin1').toString('utf8');
+      if (recovered && !recovered.includes('\uFFFD') && /[\u0600-\u06FF\w]/.test(recovered)) {
+        return recovered;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return s;
+}
+
+function decodeTextBuffer(buf: Buffer): string {
+  // Handle UTF-16LE / UTF-16BE (common in Excel Unicode Text exports)
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return new TextDecoder('utf-16le').decode(buf.subarray(2)).replace(/^\uFEFF/, '');
+  }
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    return new TextDecoder('utf-16be').decode(buf.subarray(2)).replace(/^\uFEFF/, '');
+  }
+  try {
+    const utf8 = new TextDecoder('utf-8', { fatal: true }).decode(buf).replace(/^\uFEFF/, '');
+    return utf8;
+  } catch {
+    return new TextDecoder('windows-1256').decode(buf).replace(/^\uFEFF/, '');
+  }
+}
+
+export async function inspectUploadedFile(
+  filePath: string,
+  customAliases?: Partial<Record<keyof FieldMapping, string[]>>
+): Promise<UploadedSheetInfo[]> {
+  if (isDelimitedText(filePath)) {
+    const buf = await fs.promises.readFile(filePath);
+    const content = decodeTextBuffer(buf);
+    const lines = content.split(/\r?\n/);
+    let head: string[] = [];
+    const sampleRows: string[][] = [];
+    let delim = filePath.toLowerCase().endsWith('.tsv') ? '\t' : ',';
+    for (const rawLine of lines) {
+      if (!rawLine.trim()) continue;
+      if (head.length === 0) {
+        delim = filePath.toLowerCase().endsWith('.tsv') ? '\t' : detectDelimiter(rawLine);
+        head = parseCsvLine(rawLine, delim);
+      } else if (sampleRows.length < 5) {
+        sampleRows.push(parseCsvLine(rawLine, delim));
+      } else {
+        break;
+      }
+    }
+    return [
+      {
+        sheet: filePath.toLowerCase().endsWith('.tsv') ? 'TSV' : 'CSV',
+        head,
+        guess: guessMapping(head, customAliases),
+        sampleRows,
+      },
+    ];
+  }
+
+  const fileBuf = await fs.promises.readFile(filePath);
+  const wb = XLSX.read(fileBuf, {
+    type: 'buffer',
+    codepage: 65001,
+    cellNF: true,
+    cellDates: true,
+    dense: true,
+    sheetRows: 10,
+  });
+
+  return wb.SheetNames.map((sheetName) => {
+    const ws = wb.Sheets[sheetName];
+    const rows = XLSX.utils.sheet_to_json<unknown[]>(ws, {
+      header: 1,
+      raw: false,
+      defval: '',
+      dateNF: 'yyyy-mm-dd',
+    });
+    const head = (rows[0] || []).map((c) => repairMojibake(String(c ?? '').trim()));
+    const sampleRows = rows
+      .slice(1, 6)
+      .map((r) => head.map((_, i) => repairMojibake(String(r[i] ?? '').trim())));
+    return {
+      sheet: repairMojibake(sheetName),
+      head,
+      guess: guessMapping(head, customAliases),
+      sampleRows,
+    };
+  });
+}
+
+function formatCellPreservingZeros(cell: XLSX.CellObject | undefined): string {
+  if (!cell || cell.v === null || cell.v === undefined) return '';
+  if (cell.t === 'd' && cell.v instanceof Date) {
+    return cell.v.toISOString().slice(0, 10);
+  }
+  if (cell.w !== undefined && cell.w !== '') {
+    // Formatted text preserves Excel leading-zero formats like "00000"
+    if (cell.t === 'n' && cell.z && /^0+$/.test(String(cell.z))) {
+      return String(Math.round(Number(cell.v))).padStart(String(cell.z).length, '0');
+    }
+    return String(cell.w).trim();
+  }
+  if (cell.t === 'n' && typeof cell.v === 'number' && Number.isInteger(cell.v)) {
+    return String(cell.v);
+  }
+  return String(cell.v).trim();
+}
+
+export async function iterateFileRows(
+  filePath: string,
+  sheetName: string,
+  onRow: (rowNumber: number, cols: string[]) => void
+): Promise<void> {
+  if (isDelimitedText(filePath)) {
+    const isTsv = filePath.toLowerCase().endsWith('.tsv');
+    const buf = await fs.promises.readFile(filePath);
+    const content = decodeTextBuffer(buf);
+    const lines = content.split(/\r?\n/);
+    let rowNum = 0;
+    let delim = isTsv ? '\t' : ',';
+    let sawHeader = false;
+    for (const rawLine of lines) {
+      rowNum++;
+      if (!rawLine.trim()) continue;
+      if (!sawHeader) {
+        delim = isTsv ? '\t' : detectDelimiter(rawLine);
+        sawHeader = true;
+        continue;
+      }
+      const cols = parseCsvLine(rawLine, delim);
+      if (cols.some((c) => c !== '')) {
+        onRow(rowNum, cols);
+      }
+    }
+    return;
+  }
+
+  const fileBuf = await fs.promises.readFile(filePath);
+  const wb = XLSX.read(fileBuf, { type: 'buffer', codepage: 65001, cellNF: true, cellDates: true, dense: true });
+  const ws = wb.Sheets[sheetName] || wb.Sheets[wb.SheetNames.find((n) => repairMojibake(n) === sheetName) || ''];
+  if (!ws) {
+    throw new Error(`ورقة العمل "${sheetName}" غير موجودة في الملف`);
+  }
+
+  const ref = ws['!ref'];
+  if (!ref) return;
+  const range = XLSX.utils.decode_range(ref);
+  const denseData = (ws as { '!data'?: (XLSX.CellObject | undefined)[][] })['!data'];
+
+  if (denseData) {
+    for (let r = range.s.r + 1; r <= range.e.r; r++) {
+      const rowArr = denseData[r];
+      if (!rowArr) continue;
+      const cols: string[] = [];
+      let hasAny = false;
+      for (let c = range.s.c; c <= range.e.c; c++) {
+        const val = repairMojibake(formatCellPreservingZeros(rowArr[c]));
+        if (val !== '') hasAny = true;
+        cols.push(val);
+      }
+      if (hasAny) onRow(r + 1, cols);
+    }
+    return;
+  }
+
+  const matrix = XLSX.utils.sheet_to_json<unknown[]>(ws, {
+    header: 1,
+    raw: false,
+    defval: '',
+    dateNF: 'yyyy-mm-dd',
+  });
+  for (let r = 1; r < matrix.length; r++) {
+    const cols = matrix[r].map((v) => repairMojibake(String(v ?? '').trim()));
+    if (cols.some((c) => c !== '')) {
+      onRow(r + 1, cols);
+    }
+  }
+}
+
+export function validateRow(d: Record<keyof FieldMapping, string>): string {
+  const errors: string[] = [];
+  if (!d.name) errors.push('اسم الصنف ناقص');
+  if (!d.code) errors.push('كود الصنف ناقص');
+  if (!d.location) errors.push('اللوكيشن ناقص');
+  const q = parseNumber(d.qty);
+  if (q === null || q < 0) errors.push('رصيد غير صحيح');
+  if (d.price && parseNumber(d.price) === null) errors.push('سعر غير صحيح');
+  return errors.join('، ');
+}
+
+export function buildTemplateWorkbook(): Buffer {
+  const wb = XLSX.utils.book_new();
+  const data = [
+    ['كود الصنف', 'اسم الصنف', 'اللوكيشن', 'الرصيد بالنظام', 'سعر الصنف', 'رقم التشغيلة', 'تاريخ الصلاحية', 'الوحدة', 'اسم المخزن', 'اسم المنطقة'],
+  ];
+  const ws = XLSX.utils.aoa_to_sheet(data);
+  ws['!cols'] = data[0].map((h) => ({ wch: Math.max(16, h.length + 4) }));
+  XLSX.utils.book_append_sheet(wb, ws, 'المخزون');
+  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+}
+
+export function buildExcelReportBuffer(
+  sheetName: string,
+  headers: string[],
+  rows: (string | number | null | undefined)[][]
+): Buffer {
+  const wb = XLSX.utils.book_new();
+  const wsData = [headers, ...rows.map((r) => r.map((v) => (v === null || v === undefined ? '' : v)))];
+  const ws = XLSX.utils.aoa_to_sheet(wsData);
+  ws['!cols'] = headers.map((h) => ({ wch: Math.max(14, Math.min(36, h.length + 6)) }));
+  ws['!dir'] = 'rtl';
+  XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 30) || 'تقرير');
+  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+}
