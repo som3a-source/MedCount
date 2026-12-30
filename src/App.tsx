@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   LayoutDashboard,
   UploadCloud,
@@ -9,7 +9,6 @@ import {
   Scale,
   MapPin,
   FileText,
-  GitCompareArrows,
   Users,
   Settings,
   LogOut,
@@ -17,11 +16,27 @@ import {
   X,
   Plus,
   ExternalLink,
-  PackageCheck,
   QrCode,
+  ChevronDown,
+  UserCog,
+  ClipboardList,
+  FolderUp,
+  ShieldCheck,
 } from 'lucide-react';
-import type { AppSettings, AuthUser, Cycle, CycleInfo } from './shared/types.ts';
-import { DEFAULT_APP_SETTINGS, ROLE_LABELS } from './shared/types.ts';
+import type {
+  AppSettings,
+  AuthUser,
+  Cycle,
+  CycleInfo,
+  PermissionAction,
+  PermissionScreen,
+} from './shared/types.ts';
+import {
+  DEFAULT_APP_SETTINGS,
+  mergePermissions,
+  OFFICIAL_LOGO_PATH,
+  ROLE_LABELS,
+} from './shared/types.ts';
 import { apiFetch, apiPost, setAuthToken } from './lib/api.ts';
 import { AuthScreen } from './components/AuthScreen.tsx';
 import { Banner, type Notice } from './components/Banner.tsx';
@@ -36,9 +51,9 @@ import { LocationsView } from './components/LocationsView.tsx';
 import { ManualCountView } from './components/ManualCountView.tsx';
 import { VarianceReviewView } from './components/VarianceReviewView.tsx';
 import { ReportsView } from './components/ReportsView.tsx';
-import { CompareBackupView } from './components/CompareBackupView.tsx';
 import { UsersAuditView } from './components/UsersAuditView.tsx';
 import { OwnerStudioView } from './components/OwnerStudioView.tsx';
+import { PreparersView } from './components/PreparersView.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 
@@ -54,7 +69,7 @@ type ViewId =
   | 'locations'
   | 'manual'
   | 'reports'
-  | 'compare'
+  | 'preparers'
   | 'users'
   | 'owner';
 
@@ -69,6 +84,33 @@ const EMPTY_DRAFT: ImportDraftState = {
   blindCount2: true,
 };
 
+interface NavItemDef {
+  id: ViewId;
+  label: string;
+  shortLabel?: string;
+  icon: typeof LayoutDashboard;
+  screen: PermissionScreen;
+  show: boolean;
+  needsCycle?: boolean;
+}
+
+interface NavGroupDef {
+  key: string;
+  label: string;
+  icon: typeof LayoutDashboard;
+  items: NavItemDef[];
+}
+
+function parseJsonStringArray(raw?: string): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map((s) => String(s || '').trim()).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
 export default function App() {
   const [booting, setBooting] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
@@ -81,27 +123,74 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
 
-  // Lifted state so navigating never clears uploaded file or selected locations
+  // Collapsible sidebar groups state
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
+    dashboard: true,
+    inventory: true,
+    files: true,
+    results: true,
+    reports: true,
+    preparers: true,
+    settings: true,
+  });
+
+  // Lifted state persisted across navigation and refresh
   const [importDraft, setImportDraft] = useState<ImportDraftState>(EMPTY_DRAFT);
+  const [inventoryMode, setInventoryMode] = useState<'warehouse' | 'line'>('warehouse');
   const [selectedLocations, setSelectedLocations] = useState<string[]>([]);
   const [selectedPrefixes, setSelectedPrefixes] = useState<string[]>([]);
   const [lookupSeed] = useState('');
   const [manualInitLoc, setManualInitLoc] = useState('');
+  const selectionSyncTimer = useRef<number | null>(null);
 
   const showNotice = useCallback((n: Notice) => {
     setNotice(n);
   }, []);
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-accent', settings.accentTheme || 'teal');
+    document.documentElement.setAttribute('data-accent', settings.accentTheme || 'indigo');
   }, [settings.accentTheme]);
 
+  // Boot: restore persistent session cookie via /api/me (never logs out on refresh!)
   useEffect(() => {
-    apiFetch<{ needsSetup: boolean }>('/api/auth/status')
-      .then((res) => setNeedsSetup(res.needsSetup))
-      .catch(() => setNeedsSetup(false))
-      .finally(() => setBooting(false));
+    let active = true;
+    (async () => {
+      try {
+        const st = await apiFetch<{ needsSetup: boolean }>('/api/auth/status');
+        if (active) setNeedsSetup(st.needsSetup);
+      } catch {
+        if (active) setNeedsSetup(false);
+      }
+      try {
+        const me = await apiFetch<{ user: AuthUser; token?: string }>('/api/me');
+        if (active && me?.user) {
+          if (me.token) setAuthToken(me.token);
+          setUser(me.user);
+        }
+      } catch {
+        // No active session cookie — show AuthScreen
+      } finally {
+        if (active) setBooting(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
+
+  const userPerms = useMemo(() => {
+    if (!user) return null;
+    return user.permissions || mergePermissions(user.role, user.permissions_json);
+  }, [user]);
+
+  const can = useCallback(
+    (screen: PermissionScreen, action: PermissionAction = 'view'): boolean => {
+      if (!user) return false;
+      if (user.role === 'owner') return true;
+      return Boolean(userPerms?.[screen]?.[action]);
+    },
+    [user, userPerms]
+  );
 
   const loadSettings = useCallback(async () => {
     try {
@@ -117,8 +206,21 @@ export default function App() {
     }
   }, []);
 
+  const applyCycleSelectionFromServer = useCallback((info: CycleInfo | null) => {
+    if (!info) {
+      setInventoryMode('warehouse');
+      setSelectedPrefixes([]);
+      setSelectedLocations([]);
+      return;
+    }
+    const mode = info.cycle.inventory_mode === 'line' ? 'line' : 'warehouse';
+    setInventoryMode(mode);
+    setSelectedPrefixes(parseJsonStringArray(info.cycle.selected_lines_json));
+    setSelectedLocations(parseJsonStringArray(info.cycle.selected_locs_json));
+  }, []);
+
   const loadCycles = useCallback(
-    async (preferId?: number) => {
+    async (preferId?: number, preserveSelection = false) => {
       try {
         const list = await apiFetch<Cycle[]>('/api/cycles');
         setCycles(list);
@@ -131,35 +233,108 @@ export default function App() {
         if (nextId) {
           const info = await apiFetch<CycleInfo>(`/api/cycle?id=${nextId}`);
           setCycleInfo(info);
+          if (!preserveSelection) {
+            applyCycleSelectionFromServer(info);
+          }
         } else {
           setCycleInfo(null);
+          applyCycleSelectionFromServer(null);
         }
       } catch (err) {
         showNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر تحميل دورات الجرد' });
       }
     },
-    [selectedCycleId, showNotice]
+    [selectedCycleId, showNotice, applyCycleSelectionFromServer]
   );
 
   useEffect(() => {
     if (user) {
       loadSettings();
       loadCycles();
-      if (user.role === 'counter1') {
-        setView('honeywell');
+      const restoredView = (() => {
+        try {
+          return sessionStorage.getItem('ibnsina_active_view') as ViewId | null;
+        } catch {
+          return null;
+        }
+      })();
+      if (user.role === 'counter1' && !can('overview', 'view')) {
+        setView(restoredView && ['honeywell', 'lookup', 'barcodes', 'method', 'paper'].includes(restoredView) ? restoredView : 'honeywell');
+      } else if (restoredView) {
+        setView(restoredView);
       } else {
         setView('overview');
       }
     }
   }, [user]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Persist active view in sessionStorage so refresh stays on same page
+  useEffect(() => {
+    if (user) {
+      try {
+        sessionStorage.setItem('ibnsina_active_view', view);
+      } catch {
+        // ignore
+      }
+    }
+  }, [view, user]);
+
+  // Persist mode / line / locations to server for the active cycle
+  const syncSelectionToServer = useCallback(
+    (mode: 'warehouse' | 'line', lines: string[], locs: string[]) => {
+      if (!selectedCycleId || !user) return;
+      if (selectionSyncTimer.current !== null) {
+        window.clearTimeout(selectionSyncTimer.current);
+      }
+      selectionSyncTimer.current = window.setTimeout(() => {
+        apiPost(`/api/cycles/${selectedCycleId}/selection`, {
+          inventory_mode: mode,
+          selected_lines: lines,
+          selected_locs: locs,
+        }).catch(() => {
+          // silent background save
+        });
+      }, 300);
+    },
+    [selectedCycleId, user]
+  );
+
+  const handleModeChange = useCallback(
+    (mode: 'warehouse' | 'line') => {
+      setInventoryMode(mode);
+      if (mode === 'warehouse') {
+        setSelectedPrefixes([]);
+        setSelectedLocations([]);
+        syncSelectionToServer('warehouse', [], []);
+      } else {
+        syncSelectionToServer('line', selectedPrefixes, selectedLocations);
+      }
+    },
+    [selectedPrefixes, selectedLocations, syncSelectionToServer]
+  );
+
+  const handleSelectedPrefixesChange = useCallback(
+    (next: string[]) => {
+      setSelectedPrefixes(next);
+      syncSelectionToServer(inventoryMode, next, selectedLocations);
+    },
+    [inventoryMode, selectedLocations, syncSelectionToServer]
+  );
+
+  const handleSelectedLocationsChange = useCallback(
+    (next: string[]) => {
+      setSelectedLocations(next);
+      syncSelectionToServer(inventoryMode, selectedPrefixes, next);
+    },
+    [inventoryMode, selectedPrefixes, syncSelectionToServer]
+  );
+
   async function handleSelectCycle(id: number) {
     setSelectedCycleId(id);
-    setSelectedLocations([]);
-    setSelectedPrefixes([]);
     try {
       const info = await apiFetch<CycleInfo>(`/api/cycle?id=${id}`);
       setCycleInfo(info);
+      applyCycleSelectionFromServer(info);
     } catch (err) {
       showNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر تحميل الدورة' });
     }
@@ -171,6 +346,11 @@ export default function App() {
     } catch {
       // ignore
     }
+    try {
+      sessionStorage.removeItem('ibnsina_active_view');
+    } catch {
+      // ignore
+    }
     setAuthToken('');
     setUser(null);
     setCycles([]);
@@ -178,6 +358,7 @@ export default function App() {
     setCycleInfo(null);
     setSelectedLocations([]);
     setSelectedPrefixes([]);
+    setInventoryMode('warehouse');
     setImportDraft(EMPTY_DRAFT);
     setView('overview');
     setNotice(null);
@@ -191,10 +372,14 @@ export default function App() {
     setNotice(null);
   }
 
+  const activeLogo = settings.companyLogo?.trim() ? settings.companyLogo : OFFICIAL_LOGO_PATH;
+  const activeBrand = settings.brandName?.trim() || 'ibnsina pharma';
+
   if (booting) {
     return (
-      <div className="min-h-screen bg-[#F5F7FA] flex items-center justify-center text-sm text-slate-500">
-        جارٍ تهيئة النظام...
+      <div className="min-h-screen bg-[#F4F6FA] flex flex-col items-center justify-center gap-3 text-sm text-slate-600">
+        <img src={OFFICIAL_LOGO_PATH} alt="ibnsina pharma" className="h-12 w-auto object-contain" />
+        <span>جارٍ تحميل النظام...</span>
       </div>
     );
   }
@@ -203,6 +388,8 @@ export default function App() {
     return (
       <AuthScreen
         needsSetup={needsSetup}
+        logoUrl={activeLogo}
+        brandName={activeBrand}
         onAuthenticated={(u) => {
           setUser(u);
           setNeedsSetup(false);
@@ -211,46 +398,89 @@ export default function App() {
     );
   }
 
-  const isPreparer = user.role === 'counter1';
-  const canManage = ['owner', 'admin', 'supervisor'].includes(user.role);
+  const isPreparerOnly = user.role === 'counter1' && !can('overview', 'view');
+  const canManage = can('import', 'add') || ['owner', 'admin', 'supervisor'].includes(user.role);
   const isOwner = user.role === 'owner';
   const { features } = settings;
 
-  const navItems: {
-    id: ViewId;
-    label: string;
-    shortLabel?: string;
-    icon: typeof LayoutDashboard;
-    show: boolean;
-    needsCycle?: boolean;
-  }[] = isPreparer
-    ? [
-        { id: 'honeywell', label: 'الجرد', shortLabel: 'الجرد', icon: ScanBarcode, show: true, needsCycle: true },
-        { id: 'lookup', label: 'بحث الصنف', shortLabel: 'البحث', icon: Search, show: true, needsCycle: true },
-        { id: 'barcodes', label: 'إدارة الباركود', shortLabel: 'باركود', icon: QrCode, show: true },
-      ]
-    : [
-        { id: 'overview', label: 'الرئيسية', shortLabel: 'الرئيسية', icon: LayoutDashboard, show: true },
-        { id: 'import', label: 'رفع Excel', shortLabel: 'رفع', icon: UploadCloud, show: canManage },
-        { id: 'method', label: 'طريقة الجرد', shortLabel: 'الجرد', icon: Compass, show: true, needsCycle: true },
-        { id: 'honeywell', label: 'Handheld', shortLabel: 'سكنر', icon: ScanBarcode, show: features.handheld, needsCycle: true },
-        { id: 'paper', label: 'ورقي / PDF', shortLabel: 'ورقي', icon: Printer, show: features.paper, needsCycle: true },
-        { id: 'lookup', label: 'بحث الصنف', shortLabel: 'بحث', icon: Search, show: features.lookup, needsCycle: true },
-        { id: 'barcodes', label: 'إدارة الباركود', shortLabel: 'باركود', icon: QrCode, show: true },
-        { id: 'variance', label: 'الفروقات', shortLabel: 'فروقات', icon: Scale, show: true, needsCycle: true },
-        { id: 'locations', label: 'اللوكيشنات', icon: MapPin, show: true, needsCycle: true },
-        { id: 'reports', label: 'التقارير', icon: FileText, show: true, needsCycle: true },
-        { id: 'compare', label: 'مقارنة ونسخ', icon: GitCompareArrows, show: canManage && features.compare },
-        { id: 'users', label: 'المستخدمون', icon: Users, show: true },
-        { id: 'owner', label: 'لوحة المالك', icon: Settings, show: isOwner },
-      ];
+  // 7 Collapsible Sidebar Groups (Compare & Copy completely removed!)
+  const navGroups: NavGroupDef[] = [
+    {
+      key: 'dashboard',
+      label: 'لوحة التحكم',
+      icon: LayoutDashboard,
+      items: [
+        { id: 'overview', label: 'الرئيسية والتنبيهات', shortLabel: 'الرئيسية', icon: LayoutDashboard, screen: 'overview', show: can('overview', 'view') },
+      ],
+    },
+    {
+      key: 'inventory',
+      label: 'إدارة الجرد',
+      icon: ClipboardList,
+      items: [
+        { id: 'method', label: 'اختيار نطاق الجرد', shortLabel: 'الجرد', icon: Compass, screen: 'inventory', show: can('inventory', 'view'), needsCycle: true },
+        { id: 'honeywell', label: 'جرد السكنر', shortLabel: 'سكنر', icon: ScanBarcode, screen: 'inventory', show: features.handheld && can('inventory', 'view'), needsCycle: true },
+        { id: 'paper', label: 'كشوف الجرد والطباعة', shortLabel: 'ورقي', icon: Printer, screen: 'paper', show: features.paper && can('paper', 'view'), needsCycle: true },
+        { id: 'lookup', label: 'بحث الصنف والموقع', shortLabel: 'بحث', icon: Search, screen: 'lookup', show: features.lookup && can('lookup', 'view'), needsCycle: true },
+        { id: 'locations', label: 'إدارة اللوكيشنات', shortLabel: 'مواقع', icon: MapPin, screen: 'locations', show: can('locations', 'view'), needsCycle: true },
+        { id: 'barcodes', label: 'إدارة الباركود', shortLabel: 'باركود', icon: QrCode, screen: 'barcodes', show: can('barcodes', 'view') },
+      ],
+    },
+    {
+      key: 'files',
+      label: 'الملفات والبيانات',
+      icon: FolderUp,
+      items: [
+        { id: 'import', label: 'رفع وإدارة الملفات', shortLabel: 'رفع', icon: UploadCloud, screen: 'import', show: can('import', 'view') },
+      ],
+    },
+    {
+      key: 'results',
+      label: 'نتائج الجرد',
+      icon: Scale,
+      items: [
+        { id: 'variance', label: 'نتائج الجرد والتسويات', shortLabel: 'تسويات', icon: Scale, screen: 'results', show: can('results', 'view'), needsCycle: true },
+      ],
+    },
+    {
+      key: 'reports',
+      label: 'التقارير',
+      icon: FileText,
+      items: [
+        { id: 'reports', label: 'التقارير والتصدير', shortLabel: 'تقارير', icon: FileText, screen: 'reports', show: can('reports', 'view'), needsCycle: true },
+      ],
+    },
+    {
+      key: 'preparers',
+      label: 'إدارة المحضرين',
+      icon: UserCog,
+      items: [
+        { id: 'preparers', label: 'المحضرين والحوافز', shortLabel: 'المحضرين', icon: UserCog, screen: 'preparers', show: can('preparers', 'view') },
+      ],
+    },
+    {
+      key: 'settings',
+      label: 'الإعدادات والصلاحيات',
+      icon: ShieldCheck,
+      items: [
+        { id: 'users', label: 'المستخدمون والصلاحيات', shortLabel: 'صلاحيات', icon: Users, screen: 'users', show: can('users', 'view') || can('permissions', 'view') },
+        { id: 'owner', label: 'إعدادات المالك والنسخ', shortLabel: 'المالك', icon: Settings, screen: 'owner', show: isOwner || can('owner', 'view') },
+      ],
+    },
+  ];
 
-  const bottomNavItems = isPreparer
-    ? navItems
-    : navItems.filter((n) => ['overview', 'method', 'lookup', 'barcodes'].includes(n.id));
+  const visibleGroups = navGroups
+    .map((g) => ({ ...g, items: g.items.filter((it) => it.show) }))
+    .filter((g) => g.items.length > 0);
 
-  // Dedicated Full-Screen Views (never rendered underneath upload form!)
-  if (view === 'method' && cycleInfo && !isPreparer) {
+  const flatVisibleItems = visibleGroups.flatMap((g) => g.items);
+
+  const bottomNavItems = isPreparerOnly
+    ? flatVisibleItems.filter((n) => ['honeywell', 'lookup', 'barcodes', 'method', 'paper'].includes(n.id)).slice(0, 4)
+    : flatVisibleItems.filter((n) => ['overview', 'method', 'variance', 'lookup'].includes(n.id));
+
+  // Dedicated Full-Screen Views
+  if (view === 'method' && cycleInfo && can('inventory', 'view')) {
     return (
       <>
         <OfflineIndicator />
@@ -258,21 +488,34 @@ export default function App() {
           cycleInfo={cycleInfo}
           features={features}
           zones={settings.zones}
+          inventoryMode={inventoryMode}
+          onInventoryModeChange={handleModeChange}
           selectedLocations={selectedLocations}
-          onSelectedLocationsChange={setSelectedLocations}
+          onSelectedLocationsChange={handleSelectedLocationsChange}
           selectedPrefixes={selectedPrefixes}
-          onSelectedPrefixesChange={setSelectedPrefixes}
-          onBack={() => goTo('overview')}
+          onSelectedPrefixesChange={handleSelectedPrefixesChange}
+          logoUrl={activeLogo}
+          onBack={() => goTo(isPreparerOnly ? 'honeywell' : 'overview')}
           onChooseHandheld={() => goTo('honeywell')}
           onChoosePaper={() => goTo('paper')}
           onOpenVariance={() => goTo('variance')}
           onUploadNew={() => goTo('import')}
+          onTogglePause={async () => {
+            try {
+              const nextPaused = !cycleInfo.cycle.is_paused;
+              await apiPost(`/api/cycles/${cycleInfo.cycle.id}/pause`, { paused: nextPaused });
+              await loadCycles(cycleInfo.cycle.id, true);
+              showNotice({ type: 'ok', text: nextPaused ? 'تم إيقاف الجرد مؤقتاً' : 'تم استئناف الجرد' });
+            } catch (err) {
+              showNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر تغيير الحالة' });
+            }
+          }}
         />
       </>
     );
   }
 
-  if (view === 'honeywell' && cycleInfo) {
+  if (view === 'honeywell' && cycleInfo && can('inventory', 'view')) {
     return (
       <>
         <OfflineIndicator />
@@ -287,90 +530,108 @@ export default function App() {
           defaultConsolidate={features.consolidateShelfStockDefault}
           beepOnScan={features.beepOnScan}
           fullScreen
-          onExitFullScreen={() => goTo(isPreparer ? 'lookup' : 'method')}
+          onExitFullScreen={() => goTo(isPreparerOnly ? 'lookup' : 'method')}
           onOpenBarcodes={() => goTo('barcodes')}
           onNotice={showNotice}
-          onRefreshCycle={() => loadCycles(cycleInfo.cycle.id)}
+          onRefreshCycle={() => loadCycles(cycleInfo.cycle.id, true)}
         />
       </>
     );
   }
 
   return (
-    <div className="min-h-screen bg-[#F5F7FA] flex">
-      {/* Mobile Sidebar Backdrop */}
+    <div className="min-h-screen bg-[#F4F6FA] flex">
       {sidebarOpen && (
         <div
-          className="fixed inset-0 z-30 bg-slate-900/30 lg:hidden"
+          className="fixed inset-0 z-30 bg-slate-900/35 lg:hidden"
           onClick={() => setSidebarOpen(false)}
         />
       )}
 
-      {/* Clean Slim RTL Sidebar (Daftra / ERPNext style) */}
+      {/* Collapsible 7-Group RTL Sidebar */}
       <aside
-        className={`no-print fixed lg:sticky top-0 right-0 z-40 h-screen w-60 bg-white border-l border-[#E5E9F0] flex flex-col transition-transform duration-200 ${
+        className={`no-print fixed lg:sticky top-0 right-0 z-40 h-screen w-64 bg-white border-l border-slate-200 flex flex-col transition-transform duration-200 ${
           sidebarOpen ? 'translate-x-0' : 'translate-x-full lg:translate-x-0'
         }`}
       >
-        <div className="h-16 px-4 border-b border-[#E5E9F0] flex items-center justify-between gap-2">
+        <div className="h-16 px-4 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => goTo('overview')}
+            onClick={() => goTo(isPreparerOnly ? 'honeywell' : 'overview')}
             className="flex items-center gap-2.5 cursor-pointer min-w-0"
           >
-            <div className="w-8 h-8 rounded-lg bg-brand text-white flex items-center justify-center shrink-0">
-              <PackageCheck className="w-4 h-4" />
-            </div>
-            <span className="font-bold text-sm text-slate-900 truncate">
-              {settings.brandName || 'MedCount Pro'}
-            </span>
+            <img
+              src={activeLogo}
+              alt={activeBrand}
+              className="h-9 w-auto max-w-[140px] object-contain shrink-0"
+            />
           </button>
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}
-            className="lg:hidden p-1.5 rounded-lg hover:bg-slate-100 cursor-pointer"
+            className="lg:hidden p-2 rounded-lg hover:bg-slate-100 cursor-pointer"
             aria-label="إغلاق القائمة"
           >
             <X className="w-4 h-4 text-slate-500" />
           </button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto py-3 px-2.5 space-y-0.5">
-          {navItems
-            .filter((it) => it.show)
-            .map((item) => {
-              const Icon = item.icon;
-              const disabled = Boolean(item.needsCycle && !cycleInfo);
-              const active = view === item.id;
-              return (
+        <nav className="flex-1 overflow-y-auto py-3 px-2.5 space-y-2">
+          {visibleGroups.map((group) => {
+            const isOpen = openGroups[group.key] !== false;
+            return (
+              <div key={group.key} className="space-y-0.5">
                 <button
-                  key={item.id}
                   type="button"
-                  disabled={disabled}
-                  onClick={() => goTo(item.id)}
-                  className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                    active
-                      ? 'bg-brand-soft text-brand-deep'
-                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                  }`}
+                  onClick={() =>
+                    setOpenGroups((prev) => ({ ...prev, [group.key]: !isOpen }))
+                  }
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 text-[11px] font-bold text-slate-400 hover:text-slate-700 cursor-pointer"
                 >
-                  <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-brand' : 'text-slate-400'}`} />
-                  <span className="truncate">{item.label}</span>
+                  <span className="truncate">{group.label}</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform shrink-0 ${
+                      isOpen ? 'rotate-0' : 'rotate-90'
+                    }`}
+                  />
                 </button>
-              );
-            })}
+                {isOpen &&
+                  group.items.map((item) => {
+                    const Icon = item.icon;
+                    const disabled = Boolean(item.needsCycle && !cycleInfo);
+                    const active = view === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => goTo(item.id)}
+                        className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                          active
+                            ? 'bg-[#E8EBF7] text-[#1E2761]'
+                            : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                        }`}
+                      >
+                        <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#2E3A87]' : 'text-slate-400'}`} />
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    );
+                  })}
+              </div>
+            );
+          })}
 
           {settings.customLinks.length > 0 && (
-            <div className="pt-4 mt-3 border-t border-slate-100 space-y-1">
-              <div className="px-3 text-[10px] font-semibold text-slate-400">أقسام المالك المخصصة</div>
+            <div className="pt-3 mt-2 border-t border-slate-100 space-y-1">
+              <div className="px-2.5 text-[10px] font-bold text-slate-400">روابط إضافية</div>
               {settings.customLinks.map((lk) => (
-                <div key={lk.id} className="px-3 py-1.5 text-xs">
+                <div key={lk.id} className="px-2.5 py-1.5 text-xs">
                   {lk.url ? (
                     <a
                       href={lk.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="flex items-center justify-between gap-2 text-slate-600 hover:text-brand font-medium"
+                      className="flex items-center justify-between gap-2 text-slate-600 hover:text-[#2E3A87] font-medium"
                     >
                       <span className="truncate">{lk.label}</span>
                       <ExternalLink className="w-3 h-3 shrink-0" />
@@ -386,7 +647,7 @@ export default function App() {
           )}
         </nav>
 
-        <div className="p-3 border-t border-[#E5E9F0] flex items-center justify-between gap-2">
+        <div className="p-3 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0 bg-slate-50/70">
           <div className="min-w-0">
             <div className="text-xs font-bold text-slate-900 truncate">{user.name}</div>
             <div className="text-[11px] text-slate-500 truncate">{ROLE_LABELS[user.role] || user.role}</div>
@@ -395,6 +656,7 @@ export default function App() {
             type="button"
             onClick={handleLogout}
             title="تسجيل الخروج"
+            aria-label="تسجيل الخروج"
             className="p-2 rounded-lg text-slate-500 hover:bg-rose-50 hover:text-rose-600 cursor-pointer shrink-0"
           >
             <LogOut className="w-4 h-4" />
@@ -402,23 +664,24 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Main Viewport */}
+      {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Clean Crisp Top Bar matching screenshot */}
-        <header className="no-print sticky top-0 z-20 h-16 bg-white border-b border-[#E5E9F0] px-4 lg:px-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 flex-1 min-w-0">
+        <header className="no-print sticky top-0 z-20 h-16 bg-white border-b border-slate-200 px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 flex-1 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
               aria-label="فتح القائمة"
-              className="lg:hidden p-2 rounded-lg hover:bg-slate-100 text-slate-600 cursor-pointer"
+              className="lg:hidden p-2 rounded-lg hover:bg-slate-100 text-slate-700 cursor-pointer shrink-0"
             >
               <Menu className="w-5 h-5" />
             </button>
 
-            <span className="text-sm font-bold text-slate-900 truncate lg:hidden">
-              {settings.brandName || 'MedCount Pro'}
-            </span>
+            <img
+              src={activeLogo}
+              alt={activeBrand}
+              className="h-8 w-auto max-w-[125px] object-contain lg:hidden shrink-0"
+            />
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -429,7 +692,7 @@ export default function App() {
                 value={selectedCycleId ?? ''}
                 onChange={(e) => handleSelectCycle(Number(e.target.value))}
                 aria-label="اختيار الدورة"
-                className="max-w-[140px] sm:max-w-[230px] h-9 px-2.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-medium text-slate-800"
+                className="max-w-[140px] sm:max-w-[230px] h-10 px-2.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-800"
               >
                 {cycles.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -439,32 +702,44 @@ export default function App() {
               </select>
             )}
 
-            {canManage && (
+            {canManage && can('import', 'add') && (
               <button
                 type="button"
                 onClick={() => goTo('import')}
-                className="hidden md:inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-brand text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                className="hidden md:inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg bg-[#2E3A87] hover:bg-[#222C6B] text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 transition-colors"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-4 h-4 shrink-0" />
                 <span>جرد جديد</span>
               </button>
             )}
           </div>
         </header>
 
-        <main className="flex-1 p-3 sm:p-4 lg:p-6 pb-24 lg:pb-6 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-3 sm:p-4 lg:p-6 pb-28 lg:pb-6 max-w-[1440px] w-full mx-auto">
           <Banner notice={notice} onClose={() => setNotice(null)} />
 
-          {isPreparer && !cycleInfo && (
-            <div className="bg-white border border-slate-300 rounded-2xl p-8 text-center text-sm font-bold text-slate-700">
+          {isPreparerOnly && !cycleInfo && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-sm font-bold text-slate-700">
               لا يوجد ملف جرد مفعّل حالياً
             </div>
           )}
 
-          {view === 'overview' && !isPreparer && (
+          {view === 'overview' && can('overview', 'view') && (
             <OverviewDashboardView
               cycleInfo={cycleInfo}
+              cycles={cycles}
+              canDeleteCycle={can('import', 'delete') || isOwner || user.role === 'admin'}
               onSelectCycle={(id) => handleSelectCycle(id)}
+              onDeleteCycle={async (id) => {
+                try {
+                  await apiPost(`/api/cycles/${id}/pause`, { paused: false }).catch(() => {});
+                  await apiFetch(`/api/cycles/${id}`, { method: 'DELETE' });
+                  showNotice({ type: 'ok', text: 'تم حذف دورة الجرد بنجاح' });
+                  await loadCycles();
+                } catch (err) {
+                  showNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر حذف الدورة' });
+                }
+              }}
               onNewImport={() => goTo('import')}
               onChooseMethod={() => goTo(cycleInfo ? 'method' : 'import')}
               onOpenLookup={() => goTo(cycleInfo ? 'lookup' : 'import')}
@@ -474,10 +749,12 @@ export default function App() {
             />
           )}
 
-          {view === 'import' && !isPreparer && (
+          {view === 'import' && can('import', 'view') && (
             <ImportView
               cycleInfo={cycleInfo}
+              cycles={cycles}
               draft={importDraft}
+              canDelete={can('import', 'delete') || isOwner || user.role === 'admin'}
               onDraftChange={setImportDraft}
               onNotice={showNotice}
               onCycleChanged={async (id) => {
@@ -487,43 +764,43 @@ export default function App() {
             />
           )}
 
-          {view === 'paper' && cycleInfo && !isPreparer && (
+          {view === 'paper' && cycleInfo && can('paper', 'view') && (
             <PaperManualView
               user={user}
               cycleInfo={cycleInfo}
               zones={settings.zones}
               selectedLocations={selectedLocations}
-              onSelectedLocationsChange={setSelectedLocations}
+              onSelectedLocationsChange={handleSelectedLocationsChange}
               selectedPrefixes={selectedPrefixes}
-              onSelectedPrefixesChange={setSelectedPrefixes}
+              onSelectedPrefixesChange={handleSelectedPrefixesChange}
               defaultShowQty={features.showBookQtyDefault}
               defaultConsolidate={features.consolidateShelfStockDefault}
               showSignatures={features.showSignaturesOnPrint}
               companyNameOverride={settings.companyName}
               branchName={settings.branchName}
-              companyLogo={settings.companyLogo}
+              companyLogo={activeLogo}
               onNotice={showNotice}
-              onRefreshCycle={() => loadCycles(cycleInfo.cycle.id)}
+              onRefreshCycle={() => loadCycles(cycleInfo.cycle.id, true)}
               onOpenVariance={() => goTo('variance')}
             />
           )}
 
-          {view === 'lookup' && cycleInfo && (
+          {view === 'lookup' && cycleInfo && can('lookup', 'view') && (
             <ItemLookupView
               cycleInfo={cycleInfo}
               initialQuery={lookupSeed}
-              showPrices={features.prices && !isPreparer}
+              showPrices={features.prices && !isPreparerOnly}
               onNotice={showNotice}
               onOpenBarcodes={() => goTo('barcodes')}
               onGoToLocation={(loc) => {
-                setSelectedPrefixes([]);
-                setSelectedLocations([loc]);
+                handleSelectedPrefixesChange([]);
+                handleSelectedLocationsChange([loc]);
                 goTo('honeywell');
               }}
             />
           )}
 
-          {view === 'barcodes' && (
+          {view === 'barcodes' && can('barcodes', 'view') && (
             <ItemBarcodesView
               user={user}
               cycleInfo={cycleInfo}
@@ -531,22 +808,24 @@ export default function App() {
             />
           )}
 
-          {view === 'variance' && cycleInfo && !isPreparer && (
+          {view === 'variance' && cycleInfo && can('results', 'view') && (
             <VarianceReviewView
               user={user}
               cycleInfo={cycleInfo}
               selectedLocations={selectedLocations}
+              canApprove={can('results', 'approve') || isOwner || user.role === 'admin'}
+              canExport={can('results', 'export') || isOwner || user.role === 'admin'}
               onNotice={showNotice}
-              onRefreshCycle={() => loadCycles(cycleInfo.cycle.id)}
+              onRefreshCycle={() => loadCycles(cycleInfo.cycle.id, true)}
             />
           )}
 
-          {view === 'locations' && cycleInfo && !isPreparer && (
+          {view === 'locations' && cycleInfo && can('locations', 'view') && (
             <LocationsView
               user={user}
               cycleInfo={cycleInfo}
               onNotice={showNotice}
-              onRefresh={() => loadCycles(cycleInfo.cycle.id)}
+              onRefresh={() => loadCycles(cycleInfo.cycle.id, true)}
               onCountLocation={(loc) => {
                 setManualInitLoc(loc);
                 goTo('manual');
@@ -554,52 +833,67 @@ export default function App() {
             />
           )}
 
-          {view === 'manual' && cycleInfo && !isPreparer && (
+          {view === 'manual' && cycleInfo && can('inventory', 'view') && (
             <ManualCountView
               user={user}
               cycleInfo={cycleInfo}
               initialLocation={manualInitLoc}
               onNotice={showNotice}
-              onRefreshCycle={() => loadCycles(cycleInfo.cycle.id)}
+              onRefreshCycle={() => loadCycles(cycleInfo.cycle.id, true)}
             />
           )}
 
-          {view === 'reports' && cycleInfo && !isPreparer && (
-            <ReportsView cycleInfo={cycleInfo} onNotice={showNotice} />
-          )}
-
-          {view === 'compare' && !isPreparer && (
-            <CompareBackupView
+          {view === 'reports' && cycleInfo && can('reports', 'view') && (
+            <ReportsView
               cycleInfo={cycleInfo}
+              logoUrl={activeLogo}
+              companyName={settings.companyName || activeBrand}
               onNotice={showNotice}
-              onCycleRestored={async (id) => {
-                await loadCycles(id);
-                goTo('method');
-              }}
             />
           )}
 
-          {view === 'users' && !isPreparer && (
-            <UsersAuditView user={user} cycleId={selectedCycleId} onNotice={showNotice} />
+          {view === 'preparers' && can('preparers', 'view') && (
+            <PreparersView
+              user={user}
+              logoUrl={activeLogo}
+              companyName={settings.companyName || activeBrand}
+              onNotice={showNotice}
+            />
           )}
 
-          {view === 'owner' && isOwner && (
+          {view === 'users' && (can('users', 'view') || can('permissions', 'view')) && (
+            <UsersAuditView
+              user={user}
+              cycleId={selectedCycleId}
+              canManagePermissions={isOwner || can('permissions', 'edit')}
+              onNotice={showNotice}
+            />
+          )}
+
+          {view === 'owner' && (isOwner || can('owner', 'view')) && (
             <OwnerStudioView
               settings={settings}
               onSaved={(next) => setSettings(next)}
               onNotice={showNotice}
+              onRestored={async () => {
+                await loadSettings();
+                await loadCycles();
+              }}
             />
           )}
 
-          <footer className="no-print mt-8 pt-3 border-t border-slate-200/80 text-center text-[11px] font-medium text-slate-400" dir="ltr">
+          <footer
+            className="no-print mt-8 pt-3 border-t border-slate-200 text-center text-xs font-bold text-[#2E3A87] tracking-wide"
+            dir="ltr"
+          >
             Developed by Esmail Galhoum
           </footer>
         </main>
 
         <OfflineIndicator />
 
-        {/* Android Bottom Navigation Bar (large thumb targets) */}
-        <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-300 px-2 pt-1.5 pb-safe flex items-center justify-around gap-1">
+        {/* Enlarged Android / Honeywell Bottom Navigation Bar (min-h-[60px]) */}
+        <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 px-1.5 pt-1.5 pb-safe flex items-center justify-around gap-1 shadow-[0_-2px_10px_rgba(15,23,42,0.05)]">
           {bottomNavItems.map((item) => {
             const Icon = item.icon;
             const active = view === item.id;
@@ -610,22 +904,22 @@ export default function App() {
                 type="button"
                 disabled={disabled}
                 onClick={() => goTo(item.id)}
-                className={`flex-1 flex flex-col items-center justify-center py-2 px-1 rounded-xl text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-40 ${
-                  active ? 'bg-brand-soft text-brand-deep' : 'text-slate-600'
+                className={`flex-1 min-h-[60px] flex flex-col items-center justify-center py-2 px-1 rounded-xl text-xs font-bold transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap ${
+                  active ? 'bg-[#E8EBF7] text-[#2E3A87]' : 'text-slate-600'
                 }`}
               >
-                <Icon className="w-5 h-5 mb-0.5" />
+                <Icon className="w-6 h-6 mb-1 shrink-0" />
                 <span>{item.shortLabel || item.label}</span>
               </button>
             );
           })}
-          {isPreparer && (
+          {isPreparerOnly && (
             <button
               type="button"
               onClick={handleLogout}
-              className="flex-1 flex flex-col items-center justify-center py-2 px-1 rounded-xl text-[11px] font-bold text-rose-600 cursor-pointer"
+              className="flex-1 min-h-[60px] flex flex-col items-center justify-center py-2 px-1 rounded-xl text-xs font-bold text-rose-600 cursor-pointer whitespace-nowrap"
             >
-              <LogOut className="w-5 h-5 mb-0.5" />
+              <LogOut className="w-6 h-6 mb-1 shrink-0" />
               <span>خروج</span>
             </button>
           )}

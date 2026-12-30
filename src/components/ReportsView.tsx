@@ -7,11 +7,14 @@ import type {
   MultiStockReportItem,
   ProtocolSummary,
 } from '../shared/types.ts';
+import { OFFICIAL_LOGO_PATH } from '../shared/types.ts';
 import { apiFetch, downloadWithAuth, formatNum } from '../lib/api.ts';
 import type { Notice } from './Banner.tsx';
 
 interface ReportsViewProps {
   cycleInfo: CycleInfo;
+  logoUrl?: string;
+  companyName?: string;
   onNotice: (n: Notice) => void;
 }
 
@@ -30,7 +33,9 @@ const REPORTS = [
   { id: 'protocol', label: '12. محضر الجرد النهائي' },
 ];
 
-export function ReportsView({ cycleInfo, onNotice }: ReportsViewProps) {
+export function ReportsView({ cycleInfo, logoUrl, companyName, onNotice }: ReportsViewProps) {
+  const effectiveLogo = logoUrl || OFFICIAL_LOGO_PATH;
+  const effectiveCompany = companyName || cycleInfo.cycle.company || 'ibnsina pharma';
   const [reportType, setReportType] = useState('analysis');
   const [location, setLocation] = useState('');
   const [title, setTitle] = useState('');
@@ -96,7 +101,7 @@ export function ReportsView({ cycleInfo, onNotice }: ReportsViewProps) {
             <button
               type="button"
               onClick={handleExportExcel}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#0F766E] hover:bg-[#0D635C] text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-[#0E7CC4] hover:bg-[#0B66A1] text-white text-xs font-bold cursor-pointer whitespace-nowrap"
             >
               <FileSpreadsheet className="w-4 h-4" />
               <span>تصدير Excel</span>
@@ -104,7 +109,7 @@ export function ReportsView({ cycleInfo, onNotice }: ReportsViewProps) {
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#0A66D8] hover:bg-[#0855B5] text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-[#2E3A87] hover:bg-[#222C6B] text-white text-xs font-bold cursor-pointer whitespace-nowrap"
             >
               <Printer className="w-4 h-4" />
               <span>طباعة / PDF</span>
@@ -149,12 +154,19 @@ export function ReportsView({ cycleInfo, onNotice }: ReportsViewProps) {
       </section>
 
       <article className="bg-white border border-slate-300 rounded-xl p-4 sm:p-6 print:border-0 print:p-0 space-y-5">
-        <header className="border-b-2 border-slate-900 pb-3 flex flex-wrap justify-between gap-3">
-          <div>
-            <h3 className="text-lg font-bold text-slate-900">{title || 'تقرير الجرد'}</h3>
-            <p className="text-xs text-slate-600 mt-0.5">
-              الشركة: {cycleInfo.cycle.company || '—'} · المستودع: {cycleInfo.cycle.warehouse || cycleInfo.cycle.title}
-            </p>
+        <header className="border-b-2 border-[#2E3A87] pb-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <img
+              src={effectiveLogo}
+              alt={effectiveCompany}
+              className="h-12 w-auto max-w-[140px] object-contain shrink-0"
+            />
+            <div>
+              <h3 className="text-lg font-bold text-slate-900">{title || 'تقرير الجرد'}</h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                الشركة: {effectiveCompany} · المستودع: {cycleInfo.cycle.warehouse || cycleInfo.cycle.title}
+              </p>
+            </div>
           </div>
           <div className="text-xs text-slate-600 font-mono tabular-nums text-left" dir="ltr">
             <div>Ref: {cycleInfo.cycle.ref}</div>

@@ -9,8 +9,11 @@ import {
   ScanBarcode,
   Printer,
   Search,
+  Trash2,
+  AlertTriangle,
+  Info,
 } from 'lucide-react';
-import type { Cycle, CycleInfo } from '../shared/types.ts';
+import type { Cycle, CycleInfo, SmartAlert } from '../shared/types.ts';
 import { apiFetch, formatNum } from '../lib/api.ts';
 
 interface OverviewPayload {
@@ -39,7 +42,10 @@ interface OverviewPayload {
 
 interface OverviewDashboardViewProps {
   cycleInfo: CycleInfo | null;
+  cycles?: Cycle[];
+  canDeleteCycle?: boolean;
   onSelectCycle: (id: number) => void;
+  onDeleteCycle?: (id: number) => Promise<void>;
   onNewImport: () => void;
   onChooseMethod: () => void;
   onOpenLookup: () => void;
@@ -50,7 +56,9 @@ interface OverviewDashboardViewProps {
 
 export function OverviewDashboardView({
   cycleInfo,
+  canDeleteCycle = false,
   onSelectCycle,
+  onDeleteCycle,
   onNewImport,
   onChooseMethod,
   onOpenLookup,
@@ -59,8 +67,10 @@ export function OverviewDashboardView({
   onOpenHandheld,
 }: OverviewDashboardViewProps) {
   const [data, setData] = useState<OverviewPayload | null>(null);
+  const [alerts, setAlerts] = useState<SmartAlert[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('all');
+  const [deleteTarget, setDeleteTarget] = useState<Cycle | null>(null);
 
   useEffect(() => {
     setLoading(true);
@@ -69,6 +79,9 @@ export function OverviewDashboardView({
       .then(setData)
       .catch(() => {})
       .finally(() => setLoading(false));
+    apiFetch<{ alerts: SmartAlert[] }>(`/api/alerts${q}`)
+      .then((res) => setAlerts(res.alerts || []))
+      .catch(() => setAlerts([]));
   }, [cycleInfo?.cycle.id, cycleInfo?.progress]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const filteredCycles = (data?.cycles || []).filter((c) => {
@@ -94,9 +107,9 @@ export function OverviewDashboardView({
   }
 
   function cycleStatusClass(status: string) {
-    if (status === 'closed') return 'text-teal-700 bg-teal-50';
-    if (status === 'approved') return 'text-sky-700 bg-sky-50';
-    return 'text-amber-700 bg-amber-50';
+    if (status === 'closed') return 'text-emerald-700 font-bold';
+    if (status === 'approved') return 'text-[#0E7CC4] font-bold';
+    return 'text-amber-700 font-bold';
   }
 
   // Donut stroke math
@@ -111,23 +124,23 @@ export function OverviewDashboardView({
     <div className="space-y-6">
       {/* Header Row */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-xl font-bold text-slate-900">جرد المخزون</h1>
+        <h1 className="text-xl font-bold text-slate-900">لوحة التحكم والمتابعة</h1>
 
         <div className="flex flex-wrap items-center gap-2">
           {cycleInfo && (
             <button
               type="button"
               onClick={onOpenLookup}
-              className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer whitespace-nowrap"
             >
               <Search className="w-4 h-4 text-slate-500" />
-              <span>بحث الصنف بالسكنر</span>
+              <span>بحث الصنف</span>
             </button>
           )}
           <button
             type="button"
             onClick={onNewImport}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-brand text-white text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors"
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#2E3A87] hover:bg-[#222C6B] text-white text-xs font-bold cursor-pointer whitespace-nowrap transition-colors"
           >
             <Plus className="w-4 h-4" />
             <span>جرد جديد (رفع Excel)</span>
@@ -135,10 +148,72 @@ export function OverviewDashboardView({
         </div>
       </div>
 
+      {/* Rule-Based Smart Alerts Strip */}
+      {alerts.length > 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          {alerts.slice(0, 6).map((al) => (
+            <div
+              key={al.id}
+              className={`rounded-xl border p-3.5 flex items-start gap-2.5 text-xs ${
+                al.severity === 'high'
+                  ? 'bg-rose-50 border-rose-200 text-rose-900'
+                  : al.severity === 'medium'
+                    ? 'bg-amber-50 border-amber-200 text-amber-950'
+                    : 'bg-[#E8EBF7]/70 border-[#2E3A87]/20 text-[#1E2761]'
+              }`}
+            >
+              {al.severity === 'high' ? (
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+              ) : al.severity === 'medium' ? (
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+              ) : (
+                <Info className="w-4 h-4 shrink-0 mt-0.5 text-[#2E3A87]" />
+              )}
+              <div className="min-w-0">
+                <div className="font-bold">{al.title}</div>
+                <div className="opacity-85 mt-0.5 leading-snug">{al.detail}</div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Confirm Delete Modal */}
+      {deleteTarget && onDeleteCycle && (
+        <div className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl border border-slate-200">
+            <h4 className="text-sm font-bold text-slate-900">تأكيد حذف دورة الجرد</h4>
+            <p className="text-xs text-slate-600">
+              سيتم حذف الدورة <span className="ltr-code font-mono font-bold">{deleteTarget.ref}</span> نهائياً.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-bold cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const id = deleteTarget.id;
+                  setDeleteTarget(null);
+                  await onDeleteCycle(id);
+                }}
+                className="px-4 py-2 rounded-lg bg-rose-600 text-white text-xs font-bold cursor-pointer"
+              >
+                حذف
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 4 KPI Strip (matches Daftra / ERPNext screenshot layout) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-[#E5E9F0] rounded-xl p-4 flex items-center gap-3.5">
-          <div className="w-11 h-11 rounded-full bg-teal-50 text-teal-600 flex items-center justify-center shrink-0">
+          <div className="w-11 h-11 rounded-full bg-[#E8EBF7] text-[#2E3A87] flex items-center justify-center shrink-0">
             <ClipboardList className="w-5 h-5" />
           </div>
           <div>
@@ -205,15 +280,15 @@ export function OverviewDashboardView({
                 <button
                   type="button"
                   onClick={onOpenHandheld}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 hover:border-teal-600 bg-white text-xs font-semibold text-slate-800 cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 hover:border-[#2E3A87] bg-white text-xs font-semibold text-slate-800 cursor-pointer whitespace-nowrap"
                 >
-                  <ScanBarcode className="w-3.5 h-3.5 text-brand" />
-                  <span>جرد Handheld</span>
+                  <ScanBarcode className="w-3.5 h-3.5 text-[#2E3A87]" />
+                  <span>جرد الاسكنر</span>
                 </button>
                 <button
                   type="button"
                   onClick={onOpenPaper}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 hover:border-teal-600 bg-white text-xs font-semibold text-slate-800 cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 hover:border-[#2E3A87] bg-white text-xs font-semibold text-slate-800 cursor-pointer whitespace-nowrap"
                 >
                   <Printer className="w-3.5 h-3.5 text-slate-600" />
                   <span>جرد ورقي PDF</span>
@@ -279,6 +354,9 @@ export function OverviewDashboardView({
                       <th className="py-3 px-4 text-right font-semibold">المستودع</th>
                       <th className="py-3 px-4 text-right font-semibold">التاريخ</th>
                       <th className="py-3 px-4 text-right font-semibold">الحالة</th>
+                      {canDeleteCycle && onDeleteCycle && (
+                        <th className="py-3 px-4 text-center font-semibold w-14">حذف</th>
+                      )}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -289,10 +367,10 @@ export function OverviewDashboardView({
                           key={c.id}
                           onClick={() => onSelectCycle(c.id)}
                           className={`cursor-pointer transition-colors ${
-                            active ? 'bg-teal-50/40' : 'hover:bg-slate-50'
+                            active ? 'bg-[#E8EBF7]/50' : 'hover:bg-slate-50'
                           }`}
                         >
-                          <td className="py-3 px-4 font-mono font-semibold text-slate-800 whitespace-nowrap">
+                          <td className="py-3 px-4 font-mono font-semibold text-slate-800 whitespace-nowrap ltr-code">
                             {c.ref}
                           </td>
                           <td className="py-3 px-4 font-medium text-slate-900 max-w-[260px] truncate">
@@ -303,10 +381,25 @@ export function OverviewDashboardView({
                             {c.created.slice(0, 10)}
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap">
-                            <span className={`px-2.5 py-1 rounded-md text-[11px] font-semibold ${cycleStatusClass(c.status)}`}>
+                            <span className={`text-xs ${cycleStatusClass(c.status)}`}>
                               {cycleStatusLabel(c.status)}
                             </span>
                           </td>
+                          {canDeleteCycle && onDeleteCycle && (
+                            <td className="py-3 px-4 text-center">
+                              <button
+                                type="button"
+                                aria-label={`حذف الدورة ${c.ref}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setDeleteTarget(c);
+                                }}
+                                className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </td>
+                          )}
                         </tr>
                       );
                     })}
@@ -335,7 +428,7 @@ export function OverviewDashboardView({
               <h2 className="text-sm font-bold text-slate-900">الفروقات حسب اللوكيشن</h2>
               <div className="flex items-center gap-4 text-[11px] text-slate-600">
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-teal-500 inline-block" />
+                  <span className="w-2.5 h-2.5 rounded-sm bg-[#0E7CC4] inline-block" />
                   <span>زيادة</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5">
@@ -363,7 +456,7 @@ export function OverviewDashboardView({
                           {v.positive > 0 && (
                             <div
                               title={`زيادة: +${formatNum(v.positive)}`}
-                              className="w-4 rounded-t bg-teal-500 transition-all"
+                              className="w-4 rounded-t bg-[#0E7CC4] transition-all"
                               style={{ height: `${Math.max(8, posH)}%` }}
                             />
                           )}
@@ -427,7 +520,7 @@ export function OverviewDashboardView({
             <div className="space-y-2 text-xs pt-2 border-t border-slate-100">
               <div className="flex items-center justify-between">
                 <span className="text-slate-600">فروقات موجبة (زيادة)</span>
-                <span className="font-mono tabular-nums font-semibold text-teal-600">
+                <span className="font-mono tabular-nums font-semibold text-[#0E7CC4]">
                   {s?.blind ? 'مخفي' : `+${formatNum(s?.positiveValue ?? 0)}`}
                 </span>
               </div>
@@ -459,7 +552,7 @@ export function OverviewDashboardView({
                       cy="55"
                       r={r}
                       fill="none"
-                      stroke="#0D9488"
+                      stroke="#2E3A87"
                       strokeWidth="14"
                       strokeDasharray={`${matchedFrac * circ} ${circ}`}
                       strokeDashoffset={0}
@@ -501,7 +594,7 @@ export function OverviewDashboardView({
             <div className="space-y-2 text-xs">
               <div className="flex items-center justify-between">
                 <span className="inline-flex items-center gap-2 text-slate-700">
-                  <span className="w-2.5 h-2.5 rounded-full bg-teal-600" />
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#2E3A87]" />
                   <span>مطابق</span>
                 </span>
                 <span className="font-mono tabular-nums font-semibold">{s?.blind ? '—' : formatNum(s?.matchedCount ?? 0, 0)}</span>

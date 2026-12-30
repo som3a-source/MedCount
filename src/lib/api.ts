@@ -25,10 +25,11 @@ export async function apiFetch<T = Record<string, unknown>>(
   options: RequestInit = {}
 ): Promise<T> {
   const headers = new Headers(options.headers || {});
+  headers.set('X-Requested-With', 'MedCount');
   if (memoryToken) {
     headers.set('Authorization', `Bearer ${memoryToken}`);
   }
-  const res = await fetch(url, { ...options, headers });
+  const res = await fetch(url, { ...options, headers, credentials: 'include' });
   const text = await res.text();
   let json: Record<string, unknown> = {};
   try {
@@ -94,8 +95,9 @@ export async function apiDelete<T = Record<string, unknown>>(url: string): Promi
 
 export async function downloadWithAuth(url: string, fallbackName: string): Promise<void> {
   const headers = new Headers();
+  headers.set('X-Requested-With', 'MedCount');
   if (memoryToken) headers.set('Authorization', `Bearer ${memoryToken}`);
-  const res = await fetch(url, { headers });
+  const res = await fetch(url, { headers, credentials: 'include' });
   if (!res.ok) {
     let msg = 'تعذر تحميل الملف';
     try {

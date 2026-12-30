@@ -15,7 +15,14 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { AuthUser, Cycle, CycleInfo, UploadResponse, ZoneDefinition } from '../shared/types.ts';
+import {
+  OFFICIAL_LOGO_PATH,
+  type AuthUser,
+  type Cycle,
+  type CycleInfo,
+  type UploadResponse,
+  type ZoneDefinition,
+} from '../shared/types.ts';
 import { apiPost, apiUpload, getAuthToken } from '../lib/api.ts';
 import { MultiLocationPicker } from './MultiLocationPicker.tsx';
 import { ManualCountView } from './ManualCountView.tsx';
@@ -70,6 +77,9 @@ interface PrintSheetPayload {
   companyName?: string;
   branchName?: string;
   companyLogo?: string;
+  preparedBy?: string;
+  printDate?: string;
+  totalLocations?: number;
   totalItems?: number;
   sheets: PrintSheet[];
 }
@@ -93,18 +103,21 @@ export function PaperManualView({
   onOpenVariance,
 }: PaperManualViewProps) {
   const [tab, setTab] = useState<'pdf' | 'upload' | 'manual'>('pdf');
-  const [perPage, setPerPage] = useState(20);
-  const [splitByLoc, setSplitByLoc] = useState(true);
+  const [perPage, setPerPage] = useState(25);
+  // CRITICAL FIX: default splitByLoc = false so 20, 30, 100+ items flow naturally across pages (never 1 item/page!)
+  const [splitByLoc, setSplitByLoc] = useState(false);
   const [showQty, setShowQty] = useState(!cycleInfo.blind && defaultShowQty);
   const [consolidate, setConsolidate] = useState(defaultConsolidate);
   const [orientation, setOrientation] = useState<'landscape' | 'portrait'>('landscape');
   const [printData, setPrintData] = useState<PrintSheetPayload | null>(null);
   const [loadingPrint, setLoadingPrint] = useState(false);
 
-  // Windowed preview state so even 1,000+ pages open INSTANTLY without freezing Android Chrome
+  // Windowed preview & custom page range print state
   const [pageIdx, setPageIdx] = useState(0);
   const [pageInput, setPageInput] = useState('1');
   const [zoom, setZoom] = useState(100);
+  const [rangeFrom, setRangeFrom] = useState('1');
+  const [rangeTo, setRangeTo] = useState('1');
   const [printSlice, setPrintSlice] = useState<{ from: number; to: number } | null>(null);
 
   // Upload actual paper counts Excel state
@@ -129,8 +142,8 @@ export function PaperManualView({
     try {
       const data = await apiPost<PrintSheetPayload>('/api/print/sheets', {
         cycle: cycleInfo.cycle.id,
-        locations: selectedPrefixes.length > 0 ? [] : selectedLocations,
-        prefixes: selectedPrefixes,
+        locations: selectedLocations.length > 0 ? selectedLocations : [],
+        prefixes: selectedLocations.length > 0 ? [] : selectedPrefixes,
         perPage,
         splitByLoc,
         showQty: showQty && !cycleInfo.blind,
@@ -143,6 +156,8 @@ export function PaperManualView({
       setPrintData(data);
       setPageIdx(0);
       setPageInput('1');
+      setRangeFrom('1');
+      setRangeTo(String(data.sheets.length));
       setPrintSlice(null);
     } catch (err) {
       onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر تجهيز أوراق الجرد' });
@@ -156,14 +171,16 @@ export function PaperManualView({
       const token = getAuthToken();
       const res = await fetch('/api/print/export-blank', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'MedCount',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
           cycle: cycleInfo.cycle.id,
-          locations: selectedPrefixes.length > 0 ? [] : selectedLocations,
-          prefixes: selectedPrefixes,
+          locations: selectedLocations.length > 0 ? selectedLocations : [],
+          prefixes: selectedLocations.length > 0 ? [] : selectedPrefixes,
           showQty: showQty && !cycleInfo.blind,
           consolidate,
         }),
@@ -176,7 +193,7 @@ export function PaperManualView({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `MedCount_Sheet_${cycleInfo.cycle.ref}.xlsx`;
+      a.download = `Ibnsina_Sheet_${cycleInfo.cycle.ref}.xlsx`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -188,11 +205,10 @@ export function PaperManualView({
 
   function triggerPrint(from: number, to: number) {
     setPrintSlice({ from, to });
-    // Wait one frame for React to mount the target print batch cleanly
     window.setTimeout(() => {
       window.print();
-      window.setTimeout(() => setPrintSlice(null), 800);
-    }, 120);
+      window.setTimeout(() => setPrintSlice(null), 900);
+    }, 140);
   }
 
   async function handlePaperFileChange(file: File | undefined) {
@@ -210,7 +226,7 @@ export function PaperManualView({
       setQtyCol(actualIdx >= 0 ? actualIdx : sheet.guess.qty);
       const noteIdx = sheet.head.findIndex((h) => /ملاحظ|note|remark/i.test(h));
       setNoteCol(noteIdx);
-      onNotice({ type: 'ok', text: `تمت قراءة ملف النتائج "${res.originalName}". راجع الأعمدة واضغط معاينة.` });
+      onNotice({ type: 'ok', text: `تمت قراءة ملف النتائج "${res.originalName}".` });
     } catch (err) {
       onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر قراءة الملف' });
     } finally {
@@ -243,7 +259,7 @@ export function PaperManualView({
         await onRefreshCycle();
         onNotice({
           type: 'ok',
-          text: `تم استيراد ${res.matched} كمية فعلية بنجاح. يمكنك الآن مراجعة الفروقات.`,
+          text: `تم استيراد ${res.matched} كمية فعلية بنجاح.`,
         });
       }
     } catch (err) {
@@ -252,8 +268,7 @@ export function PaperManualView({
   }
 
   const sheetsToPrint = useMemo(() => {
-    if (!printData) return [];
-    if (!printSlice) return [];
+    if (!printData || !printSlice) return [];
     return printData.sheets.slice(printSlice.from, printSlice.to);
   }, [printData, printSlice]);
 
@@ -263,15 +278,13 @@ export function PaperManualView({
     const totalPages = pd.sheets.length;
     const safeIdx = Math.min(Math.max(0, pageIdx), totalPages - 1);
     const activeSheet = pd.sheets[safeIdx];
-    const companyDisplay = pd.companyName || companyNameOverride || pd.cycle.company || '';
+    const companyDisplay = pd.companyName || companyNameOverride || pd.cycle.company || 'ibnsina pharma';
     const branchDisplay = pd.branchName || branchName || '';
-    const logoSrc = pd.companyLogo || companyLogo || '';
-    const sheetDate = pd.cycle.created ? pd.cycle.created.slice(0, 10) : '';
+    const logoSrc = (pd.companyLogo || companyLogo || '').trim() || OFFICIAL_LOGO_PATH;
+    const sheetDate = pd.printDate || (pd.cycle.created ? pd.cycle.created.slice(0, 10) : '');
+    const preparerName = pd.preparedBy || user.name || user.username;
+    const totalLocCount = pd.totalLocations ?? new Set(pd.sheets.flatMap((s) => s.items.map((i) => i.location))).size;
     const pageContainerClass = orientation === 'landscape' ? 'max-w-[297mm]' : 'max-w-[210mm]';
-
-    const batchSize = 50;
-    const batchStart = Math.floor(safeIdx / batchSize) * batchSize;
-    const batchEnd = Math.min(totalPages, batchStart + batchSize);
 
     function goToPage(nextIdx: number) {
       const clamped = Math.min(Math.max(0, nextIdx), totalPages - 1);
@@ -279,36 +292,35 @@ export function PaperManualView({
       setPageInput(String(clamped + 1));
     }
 
+    function printCustomRange() {
+      const f = Math.max(1, Math.min(totalPages, parseInt(rangeFrom, 10) || 1));
+      const t = Math.max(f, Math.min(totalPages, parseInt(rangeTo, 10) || f));
+      triggerPrint(f - 1, t);
+    }
+
     function renderSheetCard(sheet: PrintSheet, idx: number, isPrint = false) {
       const fromLoc = sheet.fromLocation || sheet.items[0]?.location || sheet.location;
       const toLoc = sheet.toLocation || sheet.items[sheet.items.length - 1]?.location || sheet.location;
-      const rangeText =
-        fromLoc === toLoc
-          ? `جرد منطقة ${fromLoc}`
-          : `جرد منطقة من ${fromLoc} إلى ${toLoc}`;
 
       return (
         <article
           key={`${sheet.location}-${idx}-${isPrint ? 'p' : 'v'}`}
           dir="ltr"
-          className="print-sheet box-border w-full overflow-hidden bg-white shadow-sm border-2 border-slate-900 p-3 sm:p-4 rounded-sm text-slate-900 flex flex-col justify-between"
+          className="print-sheet box-border w-full bg-white shadow-sm border-2 border-slate-900 p-3 sm:p-4 rounded-sm text-slate-900 flex flex-col justify-between"
         >
           <div className="w-full min-w-0">
-            <header className="w-full border border-slate-900 bg-slate-50 px-2.5 py-2 mb-2.5 flex items-center justify-between gap-2 min-w-0">
-              <div className="flex items-center gap-2 min-w-0 max-w-[36%]">
-                {logoSrc && (
-                  <img
-                    src={logoSrc}
-                    alt="Logo"
-                    className="h-8 w-auto max-w-[90px] object-contain shrink-0"
-                  />
-                )}
+            {/* Clean Official Sheet Header with forced LTR location codes */}
+            <header className="w-full border border-slate-900 bg-slate-50 px-3 py-2 mb-2.5 flex items-center justify-between gap-3 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0 max-w-[34%]">
+                <img
+                  src={logoSrc}
+                  alt={companyDisplay}
+                  className="h-9 w-auto max-w-[100px] object-contain shrink-0 bg-white px-1 rounded"
+                />
                 <div className="min-w-0 leading-tight">
-                  {companyDisplay && (
-                    <div className="text-[11px] font-bold text-slate-900 truncate">
-                      {companyDisplay}
-                    </div>
-                  )}
+                  <div className="text-[11px] font-bold text-[#2E3A87] truncate">
+                    {companyDisplay}
+                  </div>
                   {branchDisplay && (
                     <div className="text-[10px] font-semibold text-slate-700 truncate" dir="rtl">
                       الفرع: {branchDisplay}
@@ -317,22 +329,40 @@ export function PaperManualView({
                 </div>
               </div>
 
-              <div dir="rtl" className="text-center min-w-0 flex-1 px-1">
-                <div className="text-xs font-bold text-slate-900 truncate">
-                  {rangeText}
+              <div className="text-center min-w-0 flex-1 px-1">
+                <div className="text-xs font-bold text-slate-900" dir="rtl">
+                  {fromLoc === toLoc ? (
+                    <>
+                      <span>كشف جرد موقع: </span>
+                      <span className="ltr-code font-mono font-bold text-[#2E3A87]" dir="ltr">
+                        {fromLoc}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span>جرد منطقة من </span>
+                      <span className="ltr-code font-mono font-bold text-[#2E3A87]" dir="ltr">
+                        {fromLoc}
+                      </span>
+                      <span> إلى </span>
+                      <span className="ltr-code font-mono font-bold text-[#2E3A87]" dir="ltr">
+                        {toLoc}
+                      </span>
+                    </>
+                  )}
                 </div>
-                {sheet.groupPages > 1 && (
-                  <div className="ltr-code text-[9px] font-mono text-slate-600">
-                    ({sheet.pageInGroup}/{sheet.groupPages})
-                  </div>
-                )}
+                <div className="text-[10px] text-slate-600 font-semibold mt-0.5 tabular-nums" dir="rtl">
+                  إجمالي الأصناف: <span className="ltr-code font-mono">{pd.totalItems ?? sheet.items.length}</span> · المواقع: <span className="ltr-code font-mono">{totalLocCount}</span> · المحضر: <span>{preparerName}</span>
+                </div>
               </div>
 
               <div className="text-right shrink-0 leading-tight text-[10px] font-mono tabular-nums text-slate-800">
                 <div dir="rtl">
-                  التاريخ: <span className="ltr-code">{sheetDate}</span>
+                  التاريخ: <span className="ltr-code" dir="ltr">{sheetDate}</span>
                 </div>
-                <div className="font-bold">Page {idx + 1} / {totalPages}</div>
+                <div className="font-bold text-[#2E3A87]">
+                  Page {idx + 1} / {totalPages}
+                </div>
               </div>
             </header>
 
@@ -341,21 +371,21 @@ export function PaperManualView({
                 {pd.showQty ? (
                   <>
                     <col style={{ width: '5%' }} />
-                    <col style={{ width: '13%' }} />
-                    <col style={{ width: '35%' }} />
+                    <col style={{ width: '12%' }} />
+                    <col style={{ width: '33%' }} />
+                    <col style={{ width: '19%' }} />
+                    <col style={{ width: '8%' }} />
+                    <col style={{ width: '8%' }} />
                     <col style={{ width: '15%' }} />
-                    <col style={{ width: '8%' }} />
-                    <col style={{ width: '8%' }} />
-                    <col style={{ width: '16%' }} />
                   </>
                 ) : (
                   <>
                     <col style={{ width: '5%' }} />
-                    <col style={{ width: '14%' }} />
-                    <col style={{ width: '38%' }} />
-                    <col style={{ width: '16%' }} />
+                    <col style={{ width: '13%' }} />
+                    <col style={{ width: '37%' }} />
+                    <col style={{ width: '20%' }} />
                     <col style={{ width: '10%' }} />
-                    <col style={{ width: '17%' }} />
+                    <col style={{ width: '15%' }} />
                   </>
                 )}
               </colgroup>
@@ -374,26 +404,26 @@ export function PaperManualView({
               </thead>
               <tbody>
                 {sheet.items.map((it, i) => (
-                  <tr key={it.row}>
-                    <td className="border border-slate-600 py-1 px-0.5 text-center font-mono tabular-nums overflow-hidden">
+                  <tr key={`${it.row}-${i}`}>
+                    <td className="border border-slate-600 py-1 px-0.5 text-center font-mono tabular-nums">
                       {(sheet.pageInGroup - 1) * (pd.perPage || 0) + i + 1}
                     </td>
-                    <td className="border border-slate-600 py-1 px-1 text-center font-mono whitespace-nowrap overflow-hidden text-ellipsis">
-                      <span className="ltr-code">{it.code}</span>
+                    <td className="border border-slate-600 py-1 px-1 text-center font-mono whitespace-nowrap">
+                      <span className="ltr-code" dir="ltr">{it.code}</span>
                     </td>
-                    <td className="border border-slate-600 py-1 px-1 text-center font-medium whitespace-nowrap overflow-hidden text-ellipsis">
+                    <td className="border border-slate-600 py-1 px-1.5 text-center font-medium leading-snug">
                       {it.name}
                     </td>
-                    <td className="border border-slate-600 py-1 px-1 text-center font-mono whitespace-nowrap overflow-hidden text-ellipsis">
-                      <span className="ltr-code">{it.location}</span>
+                    <td className="border border-slate-600 py-1 px-1 text-center font-mono font-bold whitespace-nowrap">
+                      <span className="ltr-code" dir="ltr">{it.location}</span>
                     </td>
                     {pd.showQty && (
-                      <td className="border border-slate-600 py-1 px-0.5 text-center font-mono tabular-nums overflow-hidden">
-                        <span className="ltr-code">{it.qty}</span>
+                      <td className="border border-slate-600 py-1 px-0.5 text-center font-mono tabular-nums">
+                        <span className="ltr-code" dir="ltr">{it.qty}</span>
                       </td>
                     )}
                     <td className="border border-slate-600 py-1 px-0.5 text-center h-6"></td>
-                    <td className="border border-slate-600 py-1 px-1 text-center text-[9px] text-slate-600 whitespace-nowrap overflow-hidden text-ellipsis">
+                    <td className="border border-slate-600 py-1 px-1 text-center text-[9px] text-slate-600 leading-tight">
                       {it.mergedStockNote || ''}
                     </td>
                   </tr>
@@ -403,13 +433,13 @@ export function PaperManualView({
           </div>
 
           {showSignatures && (
-            <footer className="flex items-end justify-between gap-12 pt-3 mt-1 border-t border-slate-400 text-xs font-bold text-slate-900">
+            <footer className="flex items-end justify-between gap-12 pt-3 mt-2 border-t border-slate-400 text-xs font-bold text-slate-900">
               <div className="w-56 text-left" dir="rtl">
-                <div className="mb-5 text-left">المراجع</div>
+                <div className="mb-5 text-left">توقيع المراجع</div>
                 <div className="border-b border-dotted border-slate-800" />
               </div>
               <div className="w-56 text-right" dir="rtl">
-                <div className="mb-5 text-right">المحضر</div>
+                <div className="mb-5 text-right">توقيع المحضر</div>
                 <div className="border-b border-dotted border-slate-800" />
               </div>
             </footer>
@@ -422,32 +452,28 @@ export function PaperManualView({
       <div className="print-fullscreen-root fixed inset-0 z-50 bg-slate-200 overflow-y-auto">
         <style media="print">{`@page { size: A4 ${orientation}; margin: 7mm; }`}</style>
 
-        {/* Top Toolbar (Hidden on print) */}
         <div className="no-print sticky top-0 z-20 bg-white border-b border-slate-300 px-3 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setPrintData(null)}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 cursor-pointer"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 cursor-pointer whitespace-nowrap"
             >
               <ArrowRight className="w-4 h-4" />
               <span>إغلاق</span>
             </button>
-            <span className="text-xs font-bold text-slate-800 tabular-nums">
-              <span className="ltr-code">{totalPages}</span> صفحة
-              {printData.totalItems ? (
-                <> · <span className="ltr-code">{printData.totalItems}</span> صنف</>
-              ) : null}
+            <span className="text-xs font-bold text-slate-800 tabular-nums whitespace-nowrap">
+              <span className="ltr-code">{totalPages}</span> صفحة ·{' '}
+              <span className="ltr-code">{printData.totalItems ?? 0}</span> صنف
             </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {/* Orientation */}
             <div className="flex items-center gap-0.5 p-0.5 bg-slate-100 rounded-lg border border-slate-200">
               <button
                 type="button"
                 onClick={() => setOrientation('landscape')}
-                className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer ${
+                className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer whitespace-nowrap ${
                   orientation === 'landscape' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
                 }`}
               >
@@ -456,7 +482,7 @@ export function PaperManualView({
               <button
                 type="button"
                 onClick={() => setOrientation('portrait')}
-                className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer ${
+                className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer whitespace-nowrap ${
                   orientation === 'portrait' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
                 }`}
               >
@@ -464,7 +490,6 @@ export function PaperManualView({
               </button>
             </div>
 
-            {/* Zoom */}
             <div className="flex items-center gap-1 bg-slate-100 rounded-lg border border-slate-200 px-1 py-0.5">
               <button
                 type="button"
@@ -490,7 +515,7 @@ export function PaperManualView({
             <button
               type="button"
               onClick={handleExportBlankExcel}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 cursor-pointer whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Excel</span>
@@ -499,26 +524,44 @@ export function PaperManualView({
             <button
               type="button"
               onClick={() => triggerPrint(safeIdx, safeIdx + 1)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-brand/40 bg-brand-soft text-brand-deep text-xs font-bold cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#2E3A87]/35 bg-[#E8EBF7] text-[#1E2761] text-xs font-bold cursor-pointer whitespace-nowrap"
             >
               <span>طباعة الصفحة</span>
             </button>
 
-            {totalPages > batchSize && (
+            <div className="inline-flex items-center gap-1 bg-slate-100 border border-slate-200 rounded-lg px-1.5 py-0.5" dir="ltr">
+              <input
+                type="number"
+                min={1}
+                max={totalPages}
+                value={rangeFrom}
+                onChange={(e) => setRangeFrom(e.target.value)}
+                aria-label="من صفحة"
+                className="w-11 h-7 rounded border border-slate-300 bg-white text-center text-xs font-mono font-bold"
+              />
+              <span className="text-xs font-bold text-slate-500">-</span>
+              <input
+                type="number"
+                min={1}
+                max={totalPages}
+                value={rangeTo}
+                onChange={(e) => setRangeTo(e.target.value)}
+                aria-label="إلى صفحة"
+                className="w-11 h-7 rounded border border-slate-300 bg-white text-center text-xs font-mono font-bold"
+              />
               <button
                 type="button"
-                onClick={() => triggerPrint(batchStart, batchEnd)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                onClick={printCustomRange}
+                className="px-2 py-1 rounded bg-slate-800 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
               >
-                <Printer className="w-3.5 h-3.5" />
-                <span>دفعة ({batchStart + 1}-{batchEnd})</span>
+                طباعة نطاق
               </button>
-            )}
+            </div>
 
             <button
               type="button"
               onClick={() => triggerPrint(0, totalPages)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-brand text-white text-xs font-bold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#2E3A87] hover:bg-[#222C6B] text-white text-xs font-bold cursor-pointer whitespace-nowrap"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>طباعة الكل / PDF</span>
@@ -587,7 +630,7 @@ export function PaperManualView({
           </button>
         </div>
 
-        {/* Screen Preview: ONLY 1 active sheet in DOM for instant speed! */}
+        {/* Single Active Sheet on Screen */}
         <div className="no-print overflow-x-auto py-4 px-2">
           <div
             className={`${pageContainerClass} mx-auto origin-top transition-transform`}
@@ -597,7 +640,7 @@ export function PaperManualView({
           </div>
         </div>
 
-        {/* Print Output: Mounted ONLY during print dialog */}
+        {/* Full Print Output */}
         <div className="hidden print-only">
           {(sheetsToPrint.length > 0 ? sheetsToPrint : activeSheet ? [activeSheet] : []).map((s, i) =>
             renderSheetCard(s, (printSlice ? printSlice.from : safeIdx) + i, true)
@@ -609,34 +652,33 @@ export function PaperManualView({
 
   return (
     <div className="space-y-5">
-      {/* Mode Sub-Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl overflow-x-auto">
           <button
             type="button"
             onClick={() => setTab('pdf')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
-              tab === 'pdf' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
+              tab === 'pdf' ? 'bg-white text-[#2E3A87] shadow-xs' : 'text-slate-600'
             }`}
           >
             <Printer className="w-4 h-4" />
-            <span>أوراق الجرد PDF للطباعة</span>
+            <span>كشوف الجرد PDF</span>
           </button>
           <button
             type="button"
             onClick={() => setTab('upload')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
-              tab === 'upload' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
+              tab === 'upload' ? 'bg-white text-[#2E3A87] shadow-xs' : 'text-slate-600'
             }`}
           >
             <FileSpreadsheet className="w-4 h-4" />
-            <span>رفع Excel للكميات الفعلية</span>
+            <span>رفع Excel الكميات الفعلية</span>
           </button>
           <button
             type="button"
             onClick={() => setTab('manual')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
-              tab === 'manual' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
+              tab === 'manual' ? 'bg-white text-[#2E3A87] shadow-xs' : 'text-slate-600'
             }`}
           >
             <ClipboardList className="w-4 h-4" />
@@ -647,10 +689,10 @@ export function PaperManualView({
         <button
           type="button"
           onClick={onOpenVariance}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer whitespace-nowrap"
         >
-          <Scale className="w-4 h-4 text-brand" />
-          <span>شاشة مقارنة الفروقات</span>
+          <Scale className="w-4 h-4 text-[#2E3A87]" />
+          <span>نتائج الجرد والتسويات</span>
         </button>
       </div>
 
@@ -664,10 +706,10 @@ export function PaperManualView({
             onChange={onSelectedLocationsChange}
             selectedPrefixes={selectedPrefixes}
             onSelectedPrefixesChange={onSelectedPrefixesChange}
-            title="اختر المناطق أو اللاينات المطلوب طباعتها"
+            title="اختر نطاق الجرد المطلوب طباعته"
           />
 
-          <section className="bg-white border border-slate-300 rounded-xl p-4 sm:p-5 space-y-4">
+          <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4">
             <h3 className="text-sm font-bold text-slate-900">إعدادات ورق الجرد (PDF)</h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
               <label className="block">
@@ -689,13 +731,13 @@ export function PaperManualView({
                   onChange={(e) => setPerPage(Number(e.target.value))}
                   className="w-full px-3 py-2.5 rounded-lg border border-slate-300 bg-white text-sm font-mono"
                 >
-                  <option value={10}>10 أصناف</option>
                   <option value={15}>15 صنف</option>
                   <option value={20}>20 صنف</option>
                   <option value={25}>25 صنف</option>
                   <option value={30}>30 صنف</option>
+                  <option value={40}>40 صنف</option>
                   <option value={50}>50 صنف</option>
-                  <option value={0}>بدون حد</option>
+                  <option value={0}>جميع الأصناف في ورقة</option>
                 </select>
               </label>
 
@@ -704,9 +746,9 @@ export function PaperManualView({
                   type="checkbox"
                   checked={splitByLoc}
                   onChange={(e) => setSplitByLoc(e.target.checked)}
-                  className="w-4 h-4 accent-teal-600"
+                  className="w-4 h-4 accent-[#2E3A87]"
                 />
-                <span className="text-xs font-semibold text-slate-700">تقسيم كل لوكيشن</span>
+                <span className="text-xs font-semibold text-slate-700">فصل كل موقع في ورقة</span>
               </label>
 
               <label className="flex items-center gap-2 p-3 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer self-end h-[42px]">
@@ -715,19 +757,19 @@ export function PaperManualView({
                   checked={showQty && !cycleInfo.blind}
                   disabled={cycleInfo.blind}
                   onChange={(e) => setShowQty(e.target.checked)}
-                  className="w-4 h-4 accent-teal-600"
+                  className="w-4 h-4 accent-[#2E3A87]"
                 />
                 <span className="text-xs font-semibold text-slate-700">إظهار الرصيد</span>
               </label>
 
-              <label className="flex items-center gap-2 p-3 rounded-lg border border-teal-200 bg-teal-50/60 cursor-pointer self-end h-[42px]">
+              <label className="flex items-center gap-2 p-3 rounded-lg border border-[#2E3A87]/25 bg-[#E8EBF7]/50 cursor-pointer self-end h-[42px]">
                 <input
                   type="checkbox"
                   checked={consolidate}
                   onChange={(e) => setConsolidate(e.target.checked)}
-                  className="w-4 h-4 accent-teal-600"
+                  className="w-4 h-4 accent-[#2E3A87]"
                 />
-                <span className="text-xs font-semibold text-teal-900">جمع الشلف + الاستوك</span>
+                <span className="text-xs font-semibold text-[#1E2761]">دمج الشلف + الاستوك</span>
               </label>
             </div>
 
@@ -736,7 +778,7 @@ export function PaperManualView({
                 type="button"
                 disabled={loadingPrint}
                 onClick={generatePreview}
-                className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-brand text-white text-sm font-bold cursor-pointer disabled:opacity-60"
+                className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#2E3A87] hover:bg-[#222C6B] text-white text-sm font-bold cursor-pointer disabled:opacity-60"
               >
                 <Printer className="w-4 h-4" />
                 <span>{loadingPrint ? 'جارٍ التجهيز...' : 'معاينة وطباعة PDF'}</span>
@@ -748,7 +790,7 @@ export function PaperManualView({
                 className="inline-flex items-center gap-2 px-4 py-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-sm font-semibold text-slate-700 cursor-pointer"
               >
                 <Download className="w-4 h-4" />
-                <span>تحميل Excel</span>
+                <span>تصدير Excel</span>
               </button>
             </div>
           </section>
@@ -756,12 +798,12 @@ export function PaperManualView({
       )}
 
       {tab === 'upload' && (
-        <section className="bg-white border border-slate-300 rounded-xl p-5 space-y-5">
+        <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-5">
           <h2 className="text-base font-bold text-slate-900">رفع Excel الكميات الفعلية</h2>
 
           <div
             onClick={() => fileRef.current?.click()}
-            className="border-2 border-dashed border-slate-300 hover:border-brand rounded-xl p-8 text-center bg-slate-50 cursor-pointer"
+            className="border-2 border-dashed border-slate-300 hover:border-[#2E3A87] rounded-xl p-8 text-center bg-slate-50 cursor-pointer"
           >
             <input
               ref={fileRef}
@@ -773,7 +815,7 @@ export function PaperManualView({
                 e.target.value = '';
               }}
             />
-            <Upload className="w-8 h-8 text-brand mx-auto mb-2" />
+            <Upload className="w-8 h-8 text-[#2E3A87] mx-auto mb-2" />
             <p className="text-sm font-semibold text-slate-900">
               {uploading
                 ? 'جارٍ قراءة الملف...'
@@ -804,7 +846,7 @@ export function PaperManualView({
                   <select
                     value={codeCol}
                     onChange={(e) => setCodeCol(Number(e.target.value))}
-                    className="w-full px-3 py-2 rounded-lg border border-brand/50 text-sm bg-white"
+                    className="w-full px-3 py-2 rounded-lg border border-[#2E3A87]/40 text-sm bg-white"
                   >
                     <option value={-1}>— اختر —</option>
                     {paperFile.sheets[paperSheetIdx].head.map((h, i) => (
@@ -818,7 +860,7 @@ export function PaperManualView({
                   <select
                     value={qtyCol}
                     onChange={(e) => setQtyCol(Number(e.target.value))}
-                    className="w-full px-3 py-2 rounded-lg border border-brand/50 text-sm bg-white"
+                    className="w-full px-3 py-2 rounded-lg border border-[#2E3A87]/40 text-sm bg-white"
                   >
                     <option value={-1}>— اختر —</option>
                     {paperFile.sheets[paperSheetIdx].head.map((h, i) => (
@@ -867,10 +909,10 @@ export function PaperManualView({
                 <button
                   type="button"
                   onClick={() => runPaperImport(false)}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-brand text-white text-xs font-bold cursor-pointer"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#2E3A87] hover:bg-[#222C6B] text-white text-xs font-bold cursor-pointer"
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>اعتماد وإدخال الكميات الفعلية للدورة</span>
+                  <span>اعتماد وإدخال الكميات الفعلية</span>
                 </button>
               </div>
 
@@ -878,7 +920,7 @@ export function PaperManualView({
                 <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-2">
                   <div className="font-bold text-slate-900 tabular-nums">
                     إجمالي الصفوف: <span className="ltr-code">{previewStats.totalRows}</span> · مطابق:{' '}
-                    <span className="ltr-code text-teal-700">{previewStats.matched}</span> · غير مطابق:{' '}
+                    <span className="ltr-code text-emerald-700">{previewStats.matched}</span> · غير مطابق:{' '}
                     <span className="ltr-code text-rose-700">{previewStats.unmatched}</span>
                   </div>
                   {previewStats.unmatchedSamples.length > 0 && (

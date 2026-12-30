@@ -5,8 +5,11 @@ import {
   Scale,
   FileSpreadsheet,
   ArrowLeft,
+  PauseCircle,
+  PlayCircle,
+  Lock,
 } from 'lucide-react';
-import type { AppFeatures, CycleInfo, ZoneDefinition } from '../shared/types.ts';
+import { OFFICIAL_LOGO_PATH, type AppFeatures, type CycleInfo, type ZoneDefinition } from '../shared/types.ts';
 import { formatNum } from '../lib/api.ts';
 import { MultiLocationPicker } from './MultiLocationPicker.tsx';
 
@@ -14,84 +17,135 @@ interface MethodSelectionViewProps {
   cycleInfo: CycleInfo;
   features: AppFeatures;
   zones?: ZoneDefinition[];
+  inventoryMode: 'warehouse' | 'line';
+  onInventoryModeChange: (mode: 'warehouse' | 'line') => void;
   selectedLocations: string[];
   onSelectedLocationsChange: (locs: string[]) => void;
   selectedPrefixes: string[];
   onSelectedPrefixesChange: (prefixes: string[]) => void;
+  logoUrl?: string;
   onBack: () => void;
   onChooseHandheld: () => void;
   onChoosePaper: () => void;
   onOpenVariance: () => void;
   onUploadNew: () => void;
+  onTogglePause?: () => void;
 }
 
 export function MethodSelectionView({
   cycleInfo,
   features,
   zones,
+  inventoryMode,
+  onInventoryModeChange,
   selectedLocations,
   onSelectedLocationsChange,
   selectedPrefixes,
   onSelectedPrefixesChange,
+  logoUrl,
   onBack,
   onChooseHandheld,
   onChoosePaper,
   onOpenVariance,
   onUploadNew,
+  onTogglePause,
 }: MethodSelectionViewProps) {
   const { cycle, locations, lines } = cycleInfo;
+  const isPaused = Boolean(cycle.is_paused);
+  const isLocked = Boolean(cycle.is_locked);
 
   let activeCount = locations.length;
   let activeItems = cycleInfo.items;
-  if (selectedPrefixes.length > 0) {
-    const upper = selectedPrefixes.map((p) => p.toUpperCase());
-    let c = 0;
-    let it = 0;
-    for (const l of locations) {
-      const lu = l.location.toUpperCase();
-      if (upper.some((p) => lu.startsWith(p))) {
-        c += 1;
-        it += l.items;
+  if (inventoryMode === 'line') {
+    if (selectedPrefixes.length > 0 && selectedLocations.length === 0) {
+      const upper = selectedPrefixes.map((p) => p.toUpperCase());
+      let c = 0;
+      let it = 0;
+      for (const l of locations) {
+        const lu = l.location.toUpperCase();
+        if (upper.some((p) => lu.startsWith(p))) {
+          c += 1;
+          it += l.items;
+        }
       }
+      activeCount = c;
+      activeItems = it;
+    } else if (selectedLocations.length > 0) {
+      const set = new Set(selectedLocations);
+      activeCount = selectedLocations.length;
+      activeItems = locations
+        .filter((l) => set.has(l.location))
+        .reduce((sum, l) => sum + l.items, 0);
     }
-    activeCount = c;
-    activeItems = it;
-  } else if (selectedLocations.length > 0) {
-    const set = new Set(selectedLocations);
-    activeCount = selectedLocations.length;
-    activeItems = locations
-      .filter((l) => set.has(l.location))
-      .reduce((sum, l) => sum + l.items, 0);
   }
 
   return (
-    <div className="fixed inset-0 z-40 bg-[#F5F7FA] overflow-y-auto">
-      <header className="sticky top-0 z-20 bg-white border-b border-slate-300 px-4 lg:px-8 h-16 flex items-center justify-between gap-4">
+    <div className="fixed inset-0 z-40 bg-[#F4F6FA] overflow-y-auto">
+      <header className="sticky top-0 z-20 bg-white border-b border-slate-200 px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 cursor-pointer whitespace-nowrap shrink-0"
           >
             <ArrowRight className="w-4 h-4" />
             <span>الرئيسية</span>
           </button>
-          <h1 className="text-base font-bold text-slate-900 truncate hidden sm:block">اختيار طريقة الجرد</h1>
+          <img
+            src={logoUrl || OFFICIAL_LOGO_PATH}
+            alt="ibnsina pharma"
+            className="h-7 w-auto object-contain hidden sm:block shrink-0"
+          />
+          <h1 className="text-sm sm:text-base font-bold text-slate-900 truncate">
+            اختيار نطاق وطريقة الجرد
+          </h1>
         </div>
 
-        <button
-          type="button"
-          onClick={onUploadNew}
-          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 cursor-pointer whitespace-nowrap"
-        >
-          <FileSpreadsheet className="w-4 h-4 text-brand" />
-          <span>تحديث Excel</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {onTogglePause && !isLocked && (
+            <button
+              type="button"
+              onClick={onTogglePause}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap ${
+                isPaused
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                  : 'border-amber-300 bg-amber-50 text-amber-800'
+              }`}
+            >
+              {isPaused ? <PlayCircle className="w-4 h-4" /> : <PauseCircle className="w-4 h-4" />}
+              <span className="hidden sm:inline">{isPaused ? 'استئناف الجرد' : 'إيقاف مؤقت'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onUploadNew}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 cursor-pointer whitespace-nowrap"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-[#2E3A87]" />
+            <span>تحديث Excel</span>
+          </button>
+        </div>
       </header>
 
       <main className="max-w-5xl mx-auto p-4 lg:p-8 space-y-5">
-        {/* Active File Confirmation Strip */}
-        <section className="bg-white border border-slate-300 rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+        {(isPaused || isLocked) && (
+          <div
+            className={`px-4 py-3 rounded-xl border text-xs font-bold flex items-center gap-2 ${
+              isLocked
+                ? 'bg-slate-900 text-white border-slate-800'
+                : 'bg-amber-50 text-amber-900 border-amber-300'
+            }`}
+          >
+            {isLocked ? <Lock className="w-4 h-4 shrink-0" /> : <PauseCircle className="w-4 h-4 shrink-0" />}
+            <span>
+              {isLocked
+                ? 'هذه الدورة مقفلة بعد الاعتماد — للعرض والطباعة والتقارير فقط.'
+                : 'هذه الدورة متوقفة مؤقتاً — يمكنك استئناف العد في أي وقت.'}
+            </span>
+          </div>
+        )}
+
+        <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="min-w-0">
             <div className="ltr-code text-xs text-slate-500 font-mono mb-0.5">{cycle.ref}</div>
             <h2 className="text-base sm:text-lg font-bold text-slate-900 break-words">
@@ -108,7 +162,7 @@ export function MethodSelectionView({
             </div>
             <div className="w-px h-8 bg-slate-200" />
             <div className="text-center">
-              <div className="ltr-code text-xl font-bold font-mono tabular-nums text-brand">
+              <div className="ltr-code text-xl font-bold font-mono tabular-nums text-[#2E3A87]">
                 {formatNum(activeCount, 0)}
               </div>
               <div className="text-[11px] text-slate-500">لوكيشن</div>
@@ -116,33 +170,36 @@ export function MethodSelectionView({
           </div>
         </section>
 
-        {/* Separate Zone Cards + Multi-Location Prefix Picker */}
         <MultiLocationPicker
           locations={locations}
           lines={lines}
           zones={zones}
+          mode={inventoryMode}
+          onModeChange={onInventoryModeChange}
           selected={selectedLocations}
           onChange={onSelectedLocationsChange}
           selectedPrefixes={selectedPrefixes}
           onSelectedPrefixesChange={onSelectedPrefixesChange}
-          title="حدد المنطقة أو اللوكيشن المطلوب جرده"
+          title="حدد نطاق الجرد (المخزن بالكامل أو لاين محدد)"
         />
 
-        {/* Two Main Primary Choices */}
         <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {features.handheld && (
             <button
               type="button"
               onClick={onChooseHandheld}
-              className="text-right bg-white border-2 border-slate-300 hover:border-brand rounded-2xl p-6 transition-all cursor-pointer flex items-center justify-between gap-4 min-h-[100px]"
+              className="text-right bg-white border-2 border-slate-200 hover:border-[#2E3A87] rounded-2xl p-6 transition-all cursor-pointer flex items-center justify-between gap-4 min-h-[100px]"
             >
               <div className="flex items-center gap-4">
-                <div className="w-13 h-13 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
-                  <ScanBarcode className="w-7 h-7" />
+                <div className="w-12 h-12 rounded-xl bg-[#E8EBF7] text-[#2E3A87] flex items-center justify-center shrink-0">
+                  <ScanBarcode className="w-6 h-6" />
                 </div>
-                <h4 className="text-lg font-bold text-slate-900">جرد Handheld</h4>
+                <div>
+                  <h4 className="text-base font-bold text-slate-900">جرد السكنر والهاند هيلد</h4>
+                  <p className="text-xs text-slate-500 mt-0.5">مسح باركود اللوكيشن والصنف</p>
+                </div>
               </div>
-              <ArrowLeft className="w-5 h-5 text-brand shrink-0" />
+              <ArrowLeft className="w-5 h-5 text-[#2E3A87] shrink-0" />
             </button>
           )}
 
@@ -150,15 +207,18 @@ export function MethodSelectionView({
             <button
               type="button"
               onClick={onChoosePaper}
-              className="text-right bg-white border-2 border-slate-300 hover:border-brand rounded-2xl p-6 transition-all cursor-pointer flex items-center justify-between gap-4 min-h-[100px]"
+              className="text-right bg-white border-2 border-slate-200 hover:border-[#0E7CC4] rounded-2xl p-6 transition-all cursor-pointer flex items-center justify-between gap-4 min-h-[100px]"
             >
               <div className="flex items-center gap-4">
-                <div className="w-13 h-13 rounded-2xl bg-sky-50 text-sky-700 flex items-center justify-center shrink-0">
-                  <Printer className="w-7 h-7" />
+                <div className="w-12 h-12 rounded-xl bg-sky-50 text-[#0E7CC4] flex items-center justify-center shrink-0">
+                  <Printer className="w-6 h-6" />
                 </div>
-                <h4 className="text-lg font-bold text-slate-900">جرد ورقي (PDF)</h4>
+                <div>
+                  <h4 className="text-base font-bold text-slate-900">كشوف الجرد الورقية (PDF)</h4>
+                  <p className="text-xs text-slate-500 mt-0.5">معاينة، طباعة الكل أو نطاق صفحات، وتصدير Excel</p>
+                </div>
               </div>
-              <ArrowLeft className="w-5 h-5 text-sky-700 shrink-0" />
+              <ArrowLeft className="w-5 h-5 text-[#0E7CC4] shrink-0" />
             </button>
           )}
         </section>
@@ -167,10 +227,10 @@ export function MethodSelectionView({
           <button
             type="button"
             onClick={onOpenVariance}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:border-brand text-xs font-bold text-slate-800 cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:border-[#2E3A87] text-xs font-bold text-slate-800 cursor-pointer"
           >
-            <Scale className="w-4 h-4 text-brand" />
-            <span>مقارنة ومراجعة الفروقات</span>
+            <Scale className="w-4 h-4 text-[#2E3A87]" />
+            <span>نتائج الجرد والتسويات</span>
           </button>
         </div>
       </main>

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import * as XLSX from 'xlsx';
-import type { FieldMapping, UploadedSheetInfo } from '../src/shared/types.ts';
+import type { FieldMapping, UploadedSheetInfo, UploadSummary } from '../src/shared/types.ts';
 import { parseNumber } from './db.ts';
 
 export const FIELD_KEYS: (keyof FieldMapping)[] = [
@@ -207,6 +207,48 @@ function decodeTextBuffer(buf: Buffer): string {
   }
 }
 
+function computeSummaryFromRows(
+  rows: string[][],
+  mapping: FieldMapping
+): UploadSummary {
+  let rowCount = 0;
+  let missingDataCount = 0;
+  const codes = new Set<string>();
+  const locs = new Set<string>();
+  const seenKeys = new Set<string>();
+  let duplicateCount = 0;
+
+  for (const cols of rows) {
+    if (!cols.some((c) => c !== '')) continue;
+    rowCount++;
+    const code = mapping.code >= 0 ? String(cols[mapping.code] ?? '').trim() : '';
+    const name = mapping.name >= 0 ? String(cols[mapping.name] ?? '').trim() : '';
+    const loc = mapping.location >= 0 ? String(cols[mapping.location] ?? '').trim() : '';
+    const qtyRaw = mapping.qty >= 0 ? String(cols[mapping.qty] ?? '').trim() : '';
+    const qtyNum = mapping.qty >= 0 ? parseNumber(qtyRaw) : 0;
+
+    if (!code || !name || !loc || qtyNum === null || qtyNum < 0) {
+      missingDataCount++;
+    }
+    if (code) codes.add(code);
+    if (loc) locs.add(loc);
+    if (code && loc) {
+      const key = `${code.toLowerCase()}||${loc.toLowerCase()}`;
+      if (seenKeys.has(key)) duplicateCount++;
+      else seenKeys.add(key);
+    }
+  }
+
+  return {
+    rowCount,
+    itemCount: rowCount,
+    codeCount: codes.size,
+    locationCount: locs.size,
+    duplicateCount,
+    missingDataCount,
+  };
+}
+
 export async function inspectUploadedFile(
   filePath: string,
   customAliases?: Partial<Record<keyof FieldMapping, string[]>>
@@ -216,25 +258,25 @@ export async function inspectUploadedFile(
     const content = decodeTextBuffer(buf);
     const lines = content.split(/\r?\n/);
     let head: string[] = [];
-    const sampleRows: string[][] = [];
+    const allRows: string[][] = [];
     let delim = filePath.toLowerCase().endsWith('.tsv') ? '\t' : ',';
     for (const rawLine of lines) {
       if (!rawLine.trim()) continue;
       if (head.length === 0) {
         delim = filePath.toLowerCase().endsWith('.tsv') ? '\t' : detectDelimiter(rawLine);
         head = parseCsvLine(rawLine, delim);
-      } else if (sampleRows.length < 5) {
-        sampleRows.push(parseCsvLine(rawLine, delim));
       } else {
-        break;
+        allRows.push(parseCsvLine(rawLine, delim));
       }
     }
+    const guess = guessMapping(head, customAliases);
     return [
       {
         sheet: filePath.toLowerCase().endsWith('.tsv') ? 'TSV' : 'CSV',
         head,
-        guess: guessMapping(head, customAliases),
-        sampleRows,
+        guess,
+        sampleRows: allRows.slice(0, 5),
+        summary: computeSummaryFromRows(allRows, guess),
       },
     ];
   }
@@ -246,7 +288,6 @@ export async function inspectUploadedFile(
     cellNF: true,
     cellDates: true,
     dense: true,
-    sheetRows: 10,
   });
 
   return wb.SheetNames.map((sheetName) => {
@@ -258,14 +299,16 @@ export async function inspectUploadedFile(
       dateNF: 'yyyy-mm-dd',
     });
     const head = (rows[0] || []).map((c) => repairMojibake(String(c ?? '').trim()));
-    const sampleRows = rows
-      .slice(1, 6)
+    const dataRows = rows
+      .slice(1)
       .map((r) => head.map((_, i) => repairMojibake(String(r[i] ?? '').trim())));
+    const guess = guessMapping(head, customAliases);
     return {
       sheet: repairMojibake(sheetName),
       head,
-      guess: guessMapping(head, customAliases),
-      sampleRows,
+      guess,
+      sampleRows: dataRows.slice(0, 5),
+      summary: computeSummaryFromRows(dataRows, guess),
     };
   });
 }

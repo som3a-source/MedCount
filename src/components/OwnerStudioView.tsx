@@ -10,35 +10,44 @@ import {
   ImagePlus,
   Layers,
   RotateCcw,
+  Database,
+  Download,
+  Upload,
 } from 'lucide-react';
 import type { AccentTheme, AppSettings, FieldMapping, ZoneDefinition } from '../shared/types.ts';
-import { DEFAULT_ZONE_DEFINITIONS, FIELD_LABELS } from '../shared/types.ts';
-import { apiDelete, apiPut, apiUploadField } from '../lib/api.ts';
+import { DEFAULT_ZONE_DEFINITIONS, FIELD_LABELS, OFFICIAL_LOGO_PATH } from '../shared/types.ts';
+import { apiDelete, apiPost, apiPut, apiUploadField, downloadWithAuth } from '../lib/api.ts';
 import type { Notice } from './Banner.tsx';
 
 interface OwnerStudioViewProps {
   settings: AppSettings;
   onSaved: (next: AppSettings) => void;
   onNotice: (n: Notice) => void;
+  onRestored?: () => Promise<void>;
 }
 
 const THEMES: { id: AccentTheme; label: string; swatch: string }[] = [
-  { id: 'teal', label: 'تركوازي (دفتره)', swatch: '#0D9488' },
-  { id: 'blue', label: 'أزرق مؤسسي', swatch: '#0A66D8' },
+  { id: 'indigo', label: 'ابن سينا (أزرق ملكي)', swatch: '#2E3A87' },
+  { id: 'blue', label: 'أزرق سماوي', swatch: '#0E7CC4' },
+  { id: 'teal', label: 'تركوازي', swatch: '#0D9488' },
   { id: 'emerald', label: 'أخضر طبي', swatch: '#059669' },
-  { id: 'indigo', label: 'بنفسجي تقني', swatch: '#4F46E5' },
 ];
 
 const ALIAS_FIELDS: (keyof FieldMapping)[] = ['code', 'name', 'location', 'qty', 'price', 'batch', 'expiry', 'unit'];
 
-export function OwnerStudioView({ settings, onSaved, onNotice }: OwnerStudioViewProps) {
+export function OwnerStudioView({ settings, onSaved, onNotice, onRestored }: OwnerStudioViewProps) {
   const [draft, setDraft] = useState<AppSettings>({
     ...settings,
     zones: settings.zones?.length ? settings.zones : DEFAULT_ZONE_DEFINITIONS,
   });
   const [saving, setSaving] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [backingUp, setBackingUp] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [pendingRestore, setPendingRestore] = useState<Record<string, unknown> | null>(null);
+  const [pendingRestoreName, setPendingRestoreName] = useState('');
   const logoInputRef = useRef<HTMLInputElement>(null);
+  const restoreInputRef = useRef<HTMLInputElement>(null);
 
   // New zone inputs
   const [newZoneName, setNewZoneName] = useState('');
@@ -89,9 +98,59 @@ export function OwnerStudioView({ settings, onSaved, onNotice }: OwnerStudioView
       const res = await apiDelete<{ companyLogo: string; settings: AppSettings }>('/api/settings/logo');
       setDraft((prev) => ({ ...prev, companyLogo: '' }));
       onSaved(res.settings);
-      onNotice({ type: 'ok', text: 'تم حذف الشعار.' });
+      onNotice({ type: 'ok', text: 'تمت إعادة تعيين الشعار إلى الشعار الرسمي.' });
     } catch (err) {
       onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر حذف الشعار' });
+    }
+  }
+
+  async function handleDownloadFullBackup() {
+    setBackingUp(true);
+    try {
+      const stamp = new Date().toISOString().slice(0, 10);
+      await downloadWithAuth('/api/db/backup', `Ibnsina_FullBackup_${stamp}.json`);
+      onNotice({ type: 'ok', text: 'تم تحميل النسخة الاحتياطية الكاملة بنجاح.' });
+    } catch (err) {
+      onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر تحميل النسخة الاحتياطية' });
+    } finally {
+      setBackingUp(false);
+    }
+  }
+
+  async function handleSelectRestoreFile(file: File | undefined) {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      if (!parsed || !Array.isArray(parsed.cycles) || !Array.isArray(parsed.rows)) {
+        throw new Error('ملف النسخة الاحتياطية غير صالح');
+      }
+      setPendingRestore(parsed);
+      setPendingRestoreName(file.name);
+    } catch (err) {
+      onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر قراءة ملف JSON' });
+    }
+  }
+
+  async function confirmRestoreBackup() {
+    if (!pendingRestore) return;
+    setRestoring(true);
+    try {
+      const res = await apiPost<{ ok: boolean; restoredCycles: number; preparers: number }>(
+        '/api/db/restore',
+        pendingRestore
+      );
+      setPendingRestore(null);
+      setPendingRestoreName('');
+      onNotice({
+        type: 'ok',
+        text: `تمت الاستعادة بنجاح (${res.restoredCycles} دورة جديدة · ${res.preparers} محضر).`,
+      });
+      if (onRestored) await onRestored();
+    } catch (err) {
+      onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذرت الاستعادة' });
+    } finally {
+      setRestoring(false);
     }
   }
 
@@ -207,7 +266,7 @@ export function OwnerStudioView({ settings, onSaved, onNotice }: OwnerStudioView
           type="button"
           disabled={saving}
           onClick={handleSave}
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-brand text-white text-sm font-bold cursor-pointer disabled:opacity-60"
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#2E3A87] hover:bg-[#222C6B] text-white text-sm font-bold cursor-pointer disabled:opacity-60"
         >
           <Save className="w-4 h-4" />
           <span>{saving ? 'جارٍ الحفظ...' : 'حفظ وتطبيق التعديلات'}</span>
@@ -271,19 +330,17 @@ export function OwnerStudioView({ settings, onSaved, onNotice }: OwnerStudioView
 
         {/* Company Logo Upload */}
         <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-4">
-          <div className="w-28 h-20 rounded-xl border border-dashed border-slate-300 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
-            {draft.companyLogo ? (
-              <img
-                src={draft.companyLogo}
-                alt="شعار الشركة"
-                className="max-w-full max-h-full object-contain p-1"
-              />
-            ) : (
-              <span className="text-[11px] font-semibold text-slate-400">بدون شعار</span>
-            )}
+          <div className="w-36 h-20 rounded-xl border border-slate-200 bg-white flex items-center justify-center overflow-hidden shrink-0">
+            <img
+              src={draft.companyLogo || OFFICIAL_LOGO_PATH}
+              alt="شعار الشركة"
+              className="max-w-full max-h-full object-contain p-1.5"
+            />
           </div>
           <div className="space-y-2">
-            <div className="text-xs font-bold text-slate-800">لوجو الشركة (أعلى ورق PDF)</div>
+            <div className="text-xs font-bold text-slate-800">
+              {draft.companyLogo ? 'شعار مخصص مرفوع' : 'الشعار الرسمي الافتراضي (ibnsina pharma)'}
+            </div>
             <div className="flex flex-wrap items-center gap-2">
               <input
                 ref={logoInputRef}
@@ -299,19 +356,19 @@ export function OwnerStudioView({ settings, onSaved, onNotice }: OwnerStudioView
                 type="button"
                 disabled={uploadingLogo}
                 onClick={() => logoInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#2E3A87] hover:bg-[#222C6B] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
               >
                 <ImagePlus className="w-4 h-4" />
-                <span>{uploadingLogo ? 'جارٍ الرفع...' : 'رفع صورة اللوجو'}</span>
+                <span>{uploadingLogo ? 'جارٍ الرفع...' : 'تغيير الشعار'}</span>
               </button>
               {draft.companyLogo && (
                 <button
                   type="button"
                   onClick={handleRemoveLogo}
-                  className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>حذف</span>
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>الرجوع للشعار الرسمي</span>
                 </button>
               )}
             </div>
@@ -432,7 +489,6 @@ export function OwnerStudioView({ settings, onSaved, onNotice }: OwnerStudioView
               ['handheld', 'تفعيل الجرد بالاسكنر'],
               ['paper', 'تفعيل الجرد الورقي (PDF)'],
               ['lookup', 'تفعيل بحث الصنف'],
-              ['compare', 'تفعيل مقارنة الملفات والنسخ'],
               ['prices', 'عرض الأسعار والقيم المالية'],
               ['blindCount2Default', 'العد الثاني أعمى افتراضياً'],
               ['showSignaturesOnPrint', 'إظهار التوقيعات في الورق'],
@@ -645,6 +701,76 @@ export function OwnerStudioView({ settings, onSaved, onNotice }: OwnerStudioView
           )}
         </section>
       </div>
+
+      {/* 5. Full Database Backup & Restore */}
+      <section className="bg-white border border-[#E2E8F0] rounded-2xl p-6 space-y-4">
+        <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+          <Database className="w-4 h-4 text-[#2E3A87]" />
+          <span>النسخ الاحتياطي والاستعادة الكاملة للنظام</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            disabled={backingUp}
+            onClick={handleDownloadFullBackup}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#2E3A87] hover:bg-[#222C6B] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+          >
+            <Download className="w-4 h-4" />
+            <span>{backingUp ? 'جارٍ التجهيز...' : 'تحميل نسخة احتياطية كاملة (JSON)'}</span>
+          </button>
+
+          <input
+            ref={restoreInputRef}
+            type="file"
+            accept="application/json,.json"
+            className="hidden"
+            onChange={(e) => {
+              handleSelectRestoreFile(e.target.files?.[0]);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            disabled={restoring}
+            onClick={() => restoreInputRef.current?.click()}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold cursor-pointer disabled:opacity-60"
+          >
+            <Upload className="w-4 h-4 text-[#0E7CC4]" />
+            <span>استعادة من نسخة (JSON)</span>
+          </button>
+        </div>
+      </section>
+
+      {pendingRestore && (
+        <div className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl border border-slate-200">
+            <h4 className="text-sm font-bold text-slate-900">تأكيد استعادة النسخة الاحتياطية</h4>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              سيتم استعادة البيانات من الملف <strong className="ltr-code font-mono">{pendingRestoreName}</strong>. لن يتم حذف دورات الجرد الموجودة بأرقام مختلفة.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingRestore(null);
+                  setPendingRestoreName('');
+                }}
+                className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-bold cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={restoring}
+                onClick={confirmRestoreBackup}
+                className="px-4 py-2 rounded-lg bg-[#2E3A87] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+              >
+                {restoring ? 'جارٍ الاستعادة...' : 'تأكيد الاستعادة'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

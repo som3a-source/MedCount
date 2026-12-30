@@ -6,20 +6,28 @@
 }
 
 :root {
-  --brand-accent: #0F766E;
-  --brand-accent-hover: #115E59;
-  --brand-accent-soft: #CCFBF1;
-  --brand-accent-text: #134E4A;
-  --surface-canvas: #EEF2F6;
+  --brand-accent: #2E3A87;
+  --brand-accent-hover: #222C6B;
+  --brand-accent-soft: #E8EBF7;
+  --brand-accent-text: #1E2761;
+  --brand-secondary: #0E7CC4;
+  --surface-canvas: #F4F6FA;
   --surface-card: #FFFFFF;
-  --surface-border: #CBD5E1;
+  --surface-border: #E2E8F0;
+}
+
+[data-accent="indigo"] {
+  --brand-accent: #2E3A87;
+  --brand-accent-hover: #222C6B;
+  --brand-accent-soft: #E8EBF7;
+  --brand-accent-text: #1E2761;
 }
 
 [data-accent="blue"] {
-  --brand-accent: #1D4ED8;
-  --brand-accent-hover: #1E40AF;
-  --brand-accent-soft: #DBEAFE;
-  --brand-accent-text: #1E3A8A;
+  --brand-accent: #0E7CC4;
+  --brand-accent-hover: #0A639E;
+  --brand-accent-soft: #E0F2FE;
+  --brand-accent-text: #0C4A6E;
 }
 
 [data-accent="emerald"] {
@@ -29,11 +37,11 @@
   --brand-accent-text: #064E3B;
 }
 
-[data-accent="indigo"] {
-  --brand-accent: #4338CA;
-  --brand-accent-hover: #3730A3;
-  --brand-accent-soft: #E0E7FF;
-  --brand-accent-text: #312E81;
+[data-accent="teal"] {
+  --brand-accent: #0F766E;
+  --brand-accent-hover: #115E59;
+  --brand-accent-soft: #CCFBF1;
+  --brand-accent-text: #134E4A;
 }
 
 @layer base {
@@ -56,6 +64,12 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+}
+
+/* Masks PIN/access codes without triggering browser saved-password breach popups */
+.masked-pin-input {
+  -webkit-text-security: disc;
+  text-security: disc;
 }
 
 .pb-safe {
@@ -115,7 +129,7 @@
     box-sizing: border-box !important;
     width: 100% !important;
     max-width: 100% !important;
-    overflow: hidden !important;
+    overflow: visible !important;
     page-break-after: always;
     break-after: page;
     box-shadow: none !important;
@@ -129,6 +143,11 @@
     width: 100% !important;
     max-width: 100% !important;
     table-layout: fixed !important;
+    border-collapse: collapse !important;
+  }
+  .print-sheet td, .print-sheet th {
+    word-break: break-word !important;
+    overflow: visible !important;
   }
   .print-sheet:last-child {
     page-break-after: auto;

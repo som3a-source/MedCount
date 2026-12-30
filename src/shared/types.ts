@@ -15,6 +15,8 @@ export interface AuthUser {
   can_see_sys_qty: number;
   active?: number;
   created?: string;
+  permissions_json?: string;
+  permissions?: UserPermissions;
 }
 
 export interface Cycle {
@@ -31,6 +33,13 @@ export interface Cycle {
   blind_count2: number;
   closed_at: string;
   closed_by: string;
+  inventory_mode?: 'full' | 'line';
+  is_paused?: number;
+  is_locked?: number;
+  locked_at?: string;
+  locked_by?: string;
+  selected_lines_json?: string;
+  selected_locs_json?: string;
 }
 
 export type CountScope = 'location' | 'line' | 'warehouse';
@@ -64,6 +73,8 @@ export interface LocationSummary {
   progress: number;
   status: string;
   assigned_to: string;
+  note?: string;
+  recount_assigned_to?: string;
 }
 
 export interface ImportRow {
@@ -149,6 +160,10 @@ export interface InventoryItem {
   final_reason: string;
   decided_by: string;
   decided_at: string;
+  approval_status?: 'pending' | 'approved' | 'rejected';
+  approver_name?: string;
+  approved_at?: string;
+  item_note?: string;
   diff: number | null;
   value_diff: number | null;
   status: ItemVarianceStatus;
@@ -199,6 +214,7 @@ export interface UploadedSheetInfo {
   head: string[];
   guess: FieldMapping;
   sampleRows: string[][];
+  summary?: UploadSummary;
 }
 
 export interface UploadResponse {
@@ -401,12 +417,14 @@ export interface AppSettings {
   features: AppFeatures;
 }
 
+export const OFFICIAL_LOGO_PATH = '/ibn-sina-logo.jpg';
+
 export const DEFAULT_APP_SETTINGS: AppSettings = {
-  brandName: 'MedCount Pro',
-  companyName: '',
+  brandName: 'ibnsina pharma',
+  companyName: 'ibnsina pharma',
   branchName: '',
   companyLogo: '',
-  accentTheme: 'teal',
+  accentTheme: 'indigo',
   defaultHandheldModel: 'eda52',
   columnAliases: {
     code: ['item', 'item code', 'item_code', 'رقم الصنف', 'كود الصنف', 'رقم المادة', 'sku', 'barcode', 'item no'],
@@ -421,7 +439,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     handheld: true,
     paper: true,
     lookup: true,
-    compare: true,
+    compare: false,
     prices: true,
     blindCount2Default: true,
     showSignaturesOnPrint: true,
@@ -430,6 +448,365 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     consolidateShelfStockDefault: false,
   },
 };
+
+// --- Granular RBAC Permissions ---
+export type PermissionScreen =
+  | 'overview'
+  | 'import'
+  | 'inventory'
+  | 'handheld'
+  | 'paper'
+  | 'lookup'
+  | 'barcodes'
+  | 'results'
+  | 'locations'
+  | 'reports'
+  | 'preparers'
+  | 'users'
+  | 'permissions'
+  | 'backup'
+  | 'owner';
+
+export type PermissionAction =
+  | 'view'
+  | 'add'
+  | 'edit'
+  | 'delete'
+  | 'print'
+  | 'export'
+  | 'approve';
+
+export type ScreenPermissionMap = Record<PermissionAction, boolean>;
+export type UserPermissions = Record<PermissionScreen, ScreenPermissionMap>;
+
+export const PERMISSION_SCREENS: { id: PermissionScreen; label: string }[] = [
+  { id: 'overview', label: 'لوحة التحكم' },
+  { id: 'import', label: 'الملفات والبيانات (Excel)' },
+  { id: 'inventory', label: 'إدارة الجرد' },
+  { id: 'handheld', label: 'جرد الاسكنر (Handheld)' },
+  { id: 'paper', label: 'كشوف الجرد (ورقي / PDF)' },
+  { id: 'lookup', label: 'بحث الصنف' },
+  { id: 'barcodes', label: 'إدارة الباركود' },
+  { id: 'results', label: 'نتائج الجرد والتسويات' },
+  { id: 'locations', label: 'المواقع والتوزيع' },
+  { id: 'reports', label: 'التقارير' },
+  { id: 'preparers', label: 'إدارة المحضرين والحوافز' },
+  { id: 'users', label: 'المستخدمون وسجل التدقيق' },
+  { id: 'permissions', label: 'إدارة الصلاحيات' },
+  { id: 'backup', label: 'النسخ الاحتياطي والاستعادة' },
+  { id: 'owner', label: 'إعدادات المالك والهوية' },
+];
+
+export const PERMISSION_ACTIONS: { id: PermissionAction; label: string }[] = [
+  { id: 'view', label: 'عرض' },
+  { id: 'add', label: 'إضافة' },
+  { id: 'edit', label: 'تعديل' },
+  { id: 'delete', label: 'حذف' },
+  { id: 'print', label: 'طباعة' },
+  { id: 'export', label: 'تصدير' },
+  { id: 'approve', label: 'اعتماد' },
+];
+
+function makePerm(flags: Partial<ScreenPermissionMap> = {}): ScreenPermissionMap {
+  return {
+    view: Boolean(flags.view),
+    add: Boolean(flags.add),
+    edit: Boolean(flags.edit),
+    delete: Boolean(flags.delete),
+    print: Boolean(flags.print),
+    export: Boolean(flags.export),
+    approve: Boolean(flags.approve),
+  };
+}
+
+const ALL_TRUE = makePerm({ view: true, add: true, edit: true, delete: true, print: true, export: true, approve: true });
+const ALL_FALSE = makePerm();
+
+export function createEmptyPermissions(): UserPermissions {
+  const out = {} as UserPermissions;
+  for (const s of PERMISSION_SCREENS) out[s.id] = { ...ALL_FALSE };
+  return out;
+}
+
+export function createFullPermissions(): UserPermissions {
+  const out = {} as UserPermissions;
+  for (const s of PERMISSION_SCREENS) out[s.id] = { ...ALL_TRUE };
+  return out;
+}
+
+export function getRoleTemplatePermissions(role: UserRole): UserPermissions {
+  if (role === 'owner') return createFullPermissions();
+  const base = createEmptyPermissions();
+  if (role === 'admin' || role === 'supervisor') {
+    base.overview = makePerm({ view: true });
+    base.import = makePerm({ view: true, add: true, edit: true, delete: role === 'admin', export: true, approve: true });
+    base.inventory = makePerm({ view: true, add: true, edit: true, delete: role === 'admin', print: true, export: true, approve: true });
+    base.handheld = makePerm({ view: true, add: true, edit: true });
+    base.paper = makePerm({ view: true, print: true, export: true });
+    base.lookup = makePerm({ view: true });
+    base.barcodes = makePerm({ view: true, add: true, edit: true, delete: role === 'admin', export: true });
+    base.results = makePerm({ view: true, edit: true, print: true, export: true, approve: true });
+    base.locations = makePerm({ view: true, edit: true, print: true, approve: true });
+    base.reports = makePerm({ view: true, print: true, export: true });
+    base.users = makePerm({ view: true, add: role === 'admin', edit: role === 'admin' });
+    base.backup = makePerm({ view: role === 'admin', export: role === 'admin', add: role === 'admin' });
+    return base;
+  }
+  if (role === 'reviewer' || role === 'approver') {
+    base.overview = makePerm({ view: true });
+    base.lookup = makePerm({ view: true });
+    base.barcodes = makePerm({ view: true });
+    base.results = makePerm({ view: true, edit: true, print: true, export: true, approve: true });
+    base.locations = makePerm({ view: true, approve: role === 'approver' });
+    base.reports = makePerm({ view: true, print: true, export: true });
+    base.users = makePerm({ view: true });
+    return base;
+  }
+  // counter1 / counter2 (Preparer default)
+  base.handheld = makePerm({ view: true, add: true, edit: true });
+  base.lookup = makePerm({ view: true });
+  base.barcodes = makePerm({ view: true, add: true });
+  return base;
+}
+
+export function mergePermissions(role: UserRole, customJson?: string | null): UserPermissions {
+  const base = getRoleTemplatePermissions(role);
+  if (role === 'owner') return createFullPermissions();
+  if (!customJson) return base;
+  try {
+    const parsed = JSON.parse(customJson) as Partial<Record<PermissionScreen, Partial<ScreenPermissionMap>>>;
+    for (const s of PERMISSION_SCREENS) {
+      const ov = parsed?.[s.id];
+      if (ov && typeof ov === 'object') {
+        base[s.id] = makePerm({ ...base[s.id], ...ov });
+      }
+    }
+  } catch {
+    // ignore malformed override JSON
+  }
+  return base;
+}
+
+// --- Upload Validation Summary ---
+export interface UploadSummary {
+  rowCount: number;
+  itemCount: number;
+  codeCount: number;
+  locationCount: number;
+  duplicateCount: number;
+  missingDataCount: number;
+}
+
+// --- Smart Alerts ---
+export interface SmartAlert {
+  id: string;
+  severity: 'high' | 'medium' | 'info';
+  category: 'variance' | 'error' | 'delay' | 'multistock' | 'uncounted';
+  title: string;
+  detail: string;
+  targetView?: string;
+}
+
+// --- Preparers Management & Deterministic Incentives (Owner-Only by Default) ---
+export interface PreparerRecord {
+  id: number;
+  code: string;
+  name: string;
+  hire_date: string;
+  status: 'active' | 'inactive';
+  phone: string;
+  base_incentive: number;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PreparerMonthlyRecord {
+  id?: number;
+  preparer_id: number;
+  month: string; // YYYY-MM
+  working_days: number;
+  approved_leaves: number;
+  absences: number;
+  late_days: number;
+  error_count: number;
+  error_type: string;
+  error_repeat_count: number;
+  compliance_score: number; // 0..100
+  quality_score: number; // 0..100
+  behavior_score: number; // 0..100
+  extra_bonus: number;
+  notes: string;
+  updated_at?: string;
+}
+
+export interface IncentiveFormula {
+  attendanceMax: number;
+  expectedWorkingDays: number;
+  absencePenaltyPerDay: number;
+  latePenaltyPerDay: number;
+  behaviorMax: number;
+  complianceWeight: number; // 0..100 (%)
+  behaviorWeight: number; // 0..100 (%)
+  technicalMax: number;
+  errorPenaltyPerError: number;
+  repeatErrorPenalty: number;
+  qualityMinThreshold: number; // below this % scales technical reward
+  allowExtraBonus: boolean;
+}
+
+export const DEFAULT_INCENTIVE_FORMULA: IncentiveFormula = {
+  attendanceMax: 600,
+  expectedWorkingDays: 26,
+  absencePenaltyPerDay: 100,
+  latePenaltyPerDay: 25,
+  behaviorMax: 400,
+  complianceWeight: 50,
+  behaviorWeight: 50,
+  technicalMax: 1000,
+  errorPenaltyPerError: 50,
+  repeatErrorPenalty: 75,
+  qualityMinThreshold: 60,
+  allowExtraBonus: true,
+};
+
+export interface IncentiveBreakdownLine {
+  label: string;
+  category: 'attendance' | 'behavior' | 'technical' | 'bonus';
+  amount: number;
+  reason: string;
+}
+
+export interface IncentiveBreakdown {
+  attendance: number;
+  behavior: number;
+  technical: number;
+  extraBonus: number;
+  total: number;
+  attendanceRate: number;
+  errorRate: number;
+  lines: IncentiveBreakdownLine[];
+}
+
+export function calculateIncentiveDeterministic(
+  record: PreparerMonthlyRecord,
+  formula: IncentiveFormula
+): IncentiveBreakdown {
+  const lines: IncentiveBreakdownLine[] = [];
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+
+  // 1. Attendance component
+  const effectiveTarget = Math.max(1, formula.expectedWorkingDays - Math.max(0, record.approved_leaves));
+  const attendanceRate = Math.min(100, Math.round((Math.max(0, record.working_days) / effectiveTarget) * 1000) / 10);
+  const absDed = Math.max(0, record.absences) * Math.max(0, formula.absencePenaltyPerDay);
+  const lateDed = Math.max(0, record.late_days) * Math.max(0, formula.latePenaltyPerDay);
+  const attendance = round2(Math.max(0, formula.attendanceMax - absDed - lateDed));
+
+  lines.push({
+    label: 'الحد الأقصى لحافز الانتظام',
+    category: 'attendance',
+    amount: round2(formula.attendanceMax),
+    reason: `أيام العمل الفعلية ${record.working_days} من أصل ${effectiveTarget} (بعد خصم ${record.approved_leaves} إجازة معتمدة)`,
+  });
+  if (absDed > 0) {
+    lines.push({
+      label: 'خصم غياب بدون إذن',
+      category: 'attendance',
+      amount: -round2(absDed),
+      reason: `${record.absences} يوم × ${formula.absencePenaltyPerDay}`,
+    });
+  }
+  if (lateDed > 0) {
+    lines.push({
+      label: 'خصم تأخير',
+      category: 'attendance',
+      amount: -round2(lateDed),
+      reason: `${record.late_days} يوم × ${formula.latePenaltyPerDay}`,
+    });
+  }
+
+  // 2. Behavior & Compliance component
+  const cw = Math.max(0, formula.complianceWeight);
+  const bw = Math.max(0, formula.behaviorWeight);
+  const wSum = cw + bw || 100;
+  const compPct = Math.min(100, Math.max(0, record.compliance_score));
+  const behPct = Math.min(100, Math.max(0, record.behavior_score));
+  const compVal = formula.behaviorMax * (cw / wSum) * (compPct / 100);
+  const behVal = formula.behaviorMax * (bw / wSum) * (behPct / 100);
+  const behavior = round2(Math.max(0, compVal + behVal));
+
+  lines.push({
+    label: 'درجة الالتزام بالتعليمات',
+    category: 'behavior',
+    amount: round2(compVal),
+    reason: `${compPct}% (وزن ${Math.round((cw / wSum) * 100)}%)`,
+  });
+  lines.push({
+    label: 'تقييم السلوك والانضباط',
+    category: 'behavior',
+    amount: round2(behVal),
+    reason: `${behPct}% (وزن ${Math.round((bw / wSum) * 100)}%)`,
+  });
+
+  // 3. Technical / Accuracy component
+  const qualPct = Math.min(100, Math.max(0, record.quality_score));
+  const baseTech =
+    qualPct >= formula.qualityMinThreshold
+      ? formula.technicalMax * (qualPct / 100)
+      : formula.technicalMax * (qualPct / 100) * 0.7;
+  const errDed = Math.max(0, record.error_count) * Math.max(0, formula.errorPenaltyPerError);
+  const repDed = Math.max(0, record.error_repeat_count) * Math.max(0, formula.repeatErrorPenalty);
+  const technical = round2(Math.max(0, baseTech - errDed - repDed));
+  const errorRate =
+    record.working_days > 0
+      ? Math.round((Math.max(0, record.error_count) / record.working_days) * 100) / 100
+      : Math.max(0, record.error_count);
+
+  lines.push({
+    label: 'الأساس الفني وجودة الجرد',
+    category: 'technical',
+    amount: round2(baseTech),
+    reason: `دقة وجودة العمل ${qualPct}%${qualPct < formula.qualityMinThreshold ? ' (أقل من الحد الأدنى)' : ''}`,
+  });
+  if (errDed > 0) {
+    lines.push({
+      label: 'خصم أخطاء الجرد',
+      category: 'technical',
+      amount: -round2(errDed),
+      reason: `${record.error_count} خطأ × ${formula.errorPenaltyPerError}${record.error_type ? ` (${record.error_type})` : ''}`,
+    });
+  }
+  if (repDed > 0) {
+    lines.push({
+      label: 'خصم تكرار الأخطاء',
+      category: 'technical',
+      amount: -round2(repDed),
+      reason: `${record.error_repeat_count} تكرار × ${formula.repeatErrorPenalty}`,
+    });
+  }
+
+  // 4. Discretionary extra bonus
+  const extraBonus = formula.allowExtraBonus ? round2(Math.max(0, record.extra_bonus || 0)) : 0;
+  if (extraBonus > 0) {
+    lines.push({
+      label: 'حافز إضافي (قرار المالك)',
+      category: 'bonus',
+      amount: extraBonus,
+      reason: 'مكافأة تقديرية مباشرة',
+    });
+  }
+
+  return {
+    attendance,
+    behavior,
+    technical,
+    extraBonus,
+    total: round2(attendance + behavior + technical + extraBonus),
+    attendanceRate,
+    errorRate,
+    lines,
+  };
+}
 
 export interface HandheldProfile {
   id: string;
@@ -624,4 +1001,5 @@ export function shortLocation(location: string): string {
   if (!s) return '—';
   return s.slice(0, 5).toUpperCase();
 }
+
 

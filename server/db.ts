@@ -234,6 +234,93 @@ export function initDatabase(): void {
   if (!cyCols.includes('original_name')) {
     db.exec("ALTER TABLE cycles ADD COLUMN original_name TEXT DEFAULT ''");
   }
+  if (!cyCols.includes('inventory_mode')) {
+    db.exec("ALTER TABLE cycles ADD COLUMN inventory_mode TEXT DEFAULT 'full'");
+  }
+  if (!cyCols.includes('is_paused')) {
+    db.exec('ALTER TABLE cycles ADD COLUMN is_paused INTEGER DEFAULT 0');
+  }
+  if (!cyCols.includes('is_locked')) {
+    db.exec('ALTER TABLE cycles ADD COLUMN is_locked INTEGER DEFAULT 0');
+  }
+  if (!cyCols.includes('locked_at')) {
+    db.exec("ALTER TABLE cycles ADD COLUMN locked_at TEXT DEFAULT ''");
+  }
+  if (!cyCols.includes('locked_by')) {
+    db.exec("ALTER TABLE cycles ADD COLUMN locked_by TEXT DEFAULT ''");
+  }
+  if (!cyCols.includes('selected_lines_json')) {
+    db.exec("ALTER TABLE cycles ADD COLUMN selected_lines_json TEXT DEFAULT '[]'");
+  }
+  if (!cyCols.includes('selected_locs_json')) {
+    db.exec("ALTER TABLE cycles ADD COLUMN selected_locs_json TEXT DEFAULT '[]'");
+  }
+
+  const userCols = db.prepare('PRAGMA table_info(users)').all().map((c) => String(c.name));
+  if (!userCols.includes('permissions_json')) {
+    db.exec("ALTER TABLE users ADD COLUMN permissions_json TEXT DEFAULT ''");
+  }
+
+  const rowCols = db.prepare('PRAGMA table_info(rows)').all().map((c) => String(c.name));
+  if (!rowCols.includes('item_note')) {
+    db.exec("ALTER TABLE rows ADD COLUMN item_note TEXT DEFAULT ''");
+  }
+
+  const locCols = db.prepare('PRAGMA table_info(locations)').all().map((c) => String(c.name));
+  if (!locCols.includes('note')) {
+    db.exec("ALTER TABLE locations ADD COLUMN note TEXT DEFAULT ''");
+  }
+  if (!locCols.includes('recount_assigned_to')) {
+    db.exec("ALTER TABLE locations ADD COLUMN recount_assigned_to TEXT DEFAULT ''");
+  }
+
+  const fdCols = db.prepare('PRAGMA table_info(final_decisions)').all().map((c) => String(c.name));
+  if (!fdCols.includes('approval_status')) {
+    db.exec("ALTER TABLE final_decisions ADD COLUMN approval_status TEXT DEFAULT 'approved'");
+  }
+  if (!fdCols.includes('approver_name')) {
+    db.exec("ALTER TABLE final_decisions ADD COLUMN approver_name TEXT DEFAULT ''");
+  }
+  if (!fdCols.includes('approved_at')) {
+    db.exec("ALTER TABLE final_decisions ADD COLUMN approved_at TEXT DEFAULT ''");
+  }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS preparers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      hire_date TEXT DEFAULT '',
+      status TEXT DEFAULT 'active',
+      phone TEXT DEFAULT '',
+      base_incentive REAL DEFAULT 0,
+      notes TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS preparer_monthly_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      preparer_id INTEGER NOT NULL,
+      month TEXT NOT NULL,
+      working_days REAL DEFAULT 0,
+      approved_leaves REAL DEFAULT 0,
+      absences REAL DEFAULT 0,
+      late_days REAL DEFAULT 0,
+      error_count REAL DEFAULT 0,
+      error_type TEXT DEFAULT '',
+      error_repeat_count REAL DEFAULT 0,
+      compliance_score REAL DEFAULT 100,
+      quality_score REAL DEFAULT 100,
+      behavior_score REAL DEFAULT 100,
+      extra_bonus REAL DEFAULT 0,
+      notes TEXT DEFAULT '',
+      updated_at TEXT NOT NULL,
+      UNIQUE(preparer_id, month)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_prep_month ON preparer_monthly_records(month, preparer_id);
+  `);
 
   const envOwnerPass = (process.env.OWNER_PASS || '').trim();
   const existingOwner = db.prepare('SELECT id FROM users WHERE username = ?').get('owner');
@@ -492,6 +579,56 @@ export function saveAppSettings(next: Partial<AppSettings>): AppSettings {
   };
   db.prepare(`
     INSERT INTO app_settings(key, value) VALUES('owner_settings', ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+  `).run(JSON.stringify(merged));
+  return merged;
+}
+
+import type { IncentiveFormula } from '../src/shared/types.ts';
+import { DEFAULT_INCENTIVE_FORMULA } from '../src/shared/types.ts';
+
+export function getIncentiveFormula(): IncentiveFormula {
+  try {
+    const row = db.prepare("SELECT value FROM app_settings WHERE key = 'incentive_formula'").get();
+    if (!row || !row.value) return { ...DEFAULT_INCENTIVE_FORMULA };
+    const parsed = JSON.parse(String(row.value)) as Partial<IncentiveFormula>;
+    return {
+      attendanceMax: Number.isFinite(Number(parsed.attendanceMax)) ? Math.max(0, Number(parsed.attendanceMax)) : DEFAULT_INCENTIVE_FORMULA.attendanceMax,
+      expectedWorkingDays: Number.isFinite(Number(parsed.expectedWorkingDays)) ? Math.max(1, Number(parsed.expectedWorkingDays)) : DEFAULT_INCENTIVE_FORMULA.expectedWorkingDays,
+      absencePenaltyPerDay: Number.isFinite(Number(parsed.absencePenaltyPerDay)) ? Math.max(0, Number(parsed.absencePenaltyPerDay)) : DEFAULT_INCENTIVE_FORMULA.absencePenaltyPerDay,
+      latePenaltyPerDay: Number.isFinite(Number(parsed.latePenaltyPerDay)) ? Math.max(0, Number(parsed.latePenaltyPerDay)) : DEFAULT_INCENTIVE_FORMULA.latePenaltyPerDay,
+      behaviorMax: Number.isFinite(Number(parsed.behaviorMax)) ? Math.max(0, Number(parsed.behaviorMax)) : DEFAULT_INCENTIVE_FORMULA.behaviorMax,
+      complianceWeight: Number.isFinite(Number(parsed.complianceWeight)) ? Math.max(0, Number(parsed.complianceWeight)) : DEFAULT_INCENTIVE_FORMULA.complianceWeight,
+      behaviorWeight: Number.isFinite(Number(parsed.behaviorWeight)) ? Math.max(0, Number(parsed.behaviorWeight)) : DEFAULT_INCENTIVE_FORMULA.behaviorWeight,
+      technicalMax: Number.isFinite(Number(parsed.technicalMax)) ? Math.max(0, Number(parsed.technicalMax)) : DEFAULT_INCENTIVE_FORMULA.technicalMax,
+      errorPenaltyPerError: Number.isFinite(Number(parsed.errorPenaltyPerError)) ? Math.max(0, Number(parsed.errorPenaltyPerError)) : DEFAULT_INCENTIVE_FORMULA.errorPenaltyPerError,
+      repeatErrorPenalty: Number.isFinite(Number(parsed.repeatErrorPenalty)) ? Math.max(0, Number(parsed.repeatErrorPenalty)) : DEFAULT_INCENTIVE_FORMULA.repeatErrorPenalty,
+      qualityMinThreshold: Number.isFinite(Number(parsed.qualityMinThreshold)) ? Math.min(100, Math.max(0, Number(parsed.qualityMinThreshold))) : DEFAULT_INCENTIVE_FORMULA.qualityMinThreshold,
+      allowExtraBonus: parsed.allowExtraBonus !== undefined ? Boolean(parsed.allowExtraBonus) : DEFAULT_INCENTIVE_FORMULA.allowExtraBonus,
+    };
+  } catch {
+    return { ...DEFAULT_INCENTIVE_FORMULA };
+  }
+}
+
+export function saveIncentiveFormula(next: Partial<IncentiveFormula>): IncentiveFormula {
+  const cur = getIncentiveFormula();
+  const merged: IncentiveFormula = {
+    attendanceMax: Number.isFinite(Number(next.attendanceMax)) ? Math.max(0, Number(next.attendanceMax)) : cur.attendanceMax,
+    expectedWorkingDays: Number.isFinite(Number(next.expectedWorkingDays)) ? Math.max(1, Number(next.expectedWorkingDays)) : cur.expectedWorkingDays,
+    absencePenaltyPerDay: Number.isFinite(Number(next.absencePenaltyPerDay)) ? Math.max(0, Number(next.absencePenaltyPerDay)) : cur.absencePenaltyPerDay,
+    latePenaltyPerDay: Number.isFinite(Number(next.latePenaltyPerDay)) ? Math.max(0, Number(next.latePenaltyPerDay)) : cur.latePenaltyPerDay,
+    behaviorMax: Number.isFinite(Number(next.behaviorMax)) ? Math.max(0, Number(next.behaviorMax)) : cur.behaviorMax,
+    complianceWeight: Number.isFinite(Number(next.complianceWeight)) ? Math.max(0, Number(next.complianceWeight)) : cur.complianceWeight,
+    behaviorWeight: Number.isFinite(Number(next.behaviorWeight)) ? Math.max(0, Number(next.behaviorWeight)) : cur.behaviorWeight,
+    technicalMax: Number.isFinite(Number(next.technicalMax)) ? Math.max(0, Number(next.technicalMax)) : cur.technicalMax,
+    errorPenaltyPerError: Number.isFinite(Number(next.errorPenaltyPerError)) ? Math.max(0, Number(next.errorPenaltyPerError)) : cur.errorPenaltyPerError,
+    repeatErrorPenalty: Number.isFinite(Number(next.repeatErrorPenalty)) ? Math.max(0, Number(next.repeatErrorPenalty)) : cur.repeatErrorPenalty,
+    qualityMinThreshold: Number.isFinite(Number(next.qualityMinThreshold)) ? Math.min(100, Math.max(0, Number(next.qualityMinThreshold))) : cur.qualityMinThreshold,
+    allowExtraBonus: next.allowExtraBonus !== undefined ? Boolean(next.allowExtraBonus) : cur.allowExtraBonus,
+  };
+  db.prepare(`
+    INSERT INTO app_settings(key, value) VALUES('incentive_formula', ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value
   `).run(JSON.stringify(merged));
   return merged;

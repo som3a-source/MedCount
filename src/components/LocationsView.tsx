@@ -49,6 +49,7 @@ export function LocationsView({
   const [printData, setPrintData] = useState<PrintSheetPayload | null>(null);
   const [pendingAssign, setPendingAssign] = useState<{ location: string; assignee: string; msg: string } | null>(null);
   const [assignments, setAssignments] = useState<Record<string, string>>({});
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const canManage = ['owner', 'admin', 'supervisor'].includes(user.role);
 
   useEffect(() => {
@@ -59,10 +60,13 @@ export function LocationsView({
 
   useEffect(() => {
     const map: Record<string, string> = {};
+    const notes: Record<string, string> = {};
     for (const l of cycleInfo.locations) {
       map[l.location] = l.assigned_to || '';
+      notes[l.location] = l.note || '';
     }
     setAssignments(map);
+    setNoteDrafts(notes);
   }, [cycleInfo.locations]);
 
   const filtered = cycleInfo.locations.filter((l) => {
@@ -332,6 +336,7 @@ export function LocationsView({
                   <th className="p-3 text-right">إعادة عد</th>
                   <th className="p-3 text-right min-w-[120px]">نسبة الإنجاز</th>
                   <th className="p-3 text-right">الحالة</th>
+                  <th className="p-3 text-right">ملاحظة</th>
                   {canManage && <th className="p-3 text-right">الموظف المخصص</th>}
                   <th className="p-3 text-right">إجراءات</th>
                 </tr>
@@ -339,7 +344,9 @@ export function LocationsView({
               <tbody className="divide-y divide-slate-100">
                 {filtered.map((loc: LocationSummary) => (
                   <tr key={loc.location} className="hover:bg-slate-50/70">
-                    <td className="p-3 font-mono font-bold text-[#0B2447]">{loc.location}</td>
+                    <td className="p-3 font-mono font-bold text-[#2E3A87] whitespace-nowrap">
+                      <span className="ltr-code" dir="ltr">{loc.location}</span>
+                    </td>
                     <td className="p-3 font-mono tabular-nums">{loc.items}</td>
                     <td className="p-3 font-mono tabular-nums">
                       {loc.qty === null ? 'مخفي' : formatNum(loc.qty)}
@@ -349,8 +356,11 @@ export function LocationsView({
                     </td>
                     <td className="p-3 font-mono tabular-nums">{loc.counted2}</td>
                     <td className="p-3 font-mono tabular-nums">{loc.remaining}</td>
-                    <td className={`p-3 font-mono tabular-nums font-semibold ${loc.recount > 0 ? 'text-[#B45309]' : 'text-slate-500'}`}>
+                    <td className={`p-3 font-mono tabular-nums font-semibold ${loc.recount > 0 ? 'text-amber-700' : 'text-slate-500'}`}>
                       {loc.recount}
+                      {loc.recount_assigned_to && (
+                        <div className="text-[10px] font-sans text-amber-700">{loc.recount_assigned_to}</div>
+                      )}
                     </td>
                     <td className="p-3">
                       <div className="flex items-center gap-2">
@@ -377,6 +387,33 @@ export function LocationsView({
                           </option>
                         ))}
                       </select>
+                    </td>
+                    <td className="p-3 min-w-[140px]">
+                      <div className="flex items-center gap-1">
+                        <input
+                          value={noteDrafts[loc.location] || ''}
+                          onChange={(e) =>
+                            setNoteDrafts((prev) => ({ ...prev, [loc.location]: e.target.value }))
+                          }
+                          placeholder="ملاحظة..."
+                          className="w-24 px-2 py-1 rounded border border-slate-200 text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            apiPost('/api/locations/note', {
+                              cycle: cycleInfo.cycle.id,
+                              location: loc.location,
+                              note: noteDrafts[loc.location] || '',
+                            })
+                              .then(() => onNotice({ type: 'ok', text: `تم حفظ ملاحظة الموقع ${loc.location}` }))
+                              .catch((err) => onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر الحفظ' }));
+                          }}
+                          className="px-1.5 py-1 rounded bg-slate-100 hover:bg-slate-200 text-[10px] font-bold cursor-pointer"
+                        >
+                          حفظ
+                        </button>
+                      </div>
                     </td>
                     {canManage && (
                       <td className="p-3 whitespace-nowrap">

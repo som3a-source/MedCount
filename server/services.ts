@@ -179,11 +179,13 @@ export function computeLocationStats(cycleId: number, user: AuthUser, cycle: Cyc
 
 function computeLocationStatsRaw(cycleId: number, blind: boolean) {
   const metaRows = db.prepare('SELECT * FROM locations WHERE cycle = ?').all(cycleId);
-  const locMeta = new Map<string, { status: string; assigned_to: string }>();
+  const locMeta = new Map<string, { status: string; assigned_to: string; note: string; recount_assigned_to: string }>();
   for (const r of metaRows) {
     locMeta.set(String(r.location), {
       status: String(r.status || 'لم يبدأ'),
       assigned_to: String(r.assigned_to || ''),
+      note: String(r.note || ''),
+      recount_assigned_to: String(r.recount_assigned_to || ''),
     });
   }
 
@@ -254,6 +256,8 @@ function computeLocationStatsRaw(cycleId: number, blind: boolean) {
         progress: 0,
         status: meta?.status || 'لم يبدأ',
         assigned_to: meta?.assigned_to || '',
+        note: meta?.note || '',
+        recount_assigned_to: meta?.recount_assigned_to || '',
         _qty: 0,
         _val: 0,
         _c1: 0,
@@ -328,6 +332,8 @@ function computeLocationStatsRaw(cycleId: number, blind: boolean) {
         progress,
         status: l.status,
         assigned_to: l.assigned_to,
+        note: l.note || '',
+        recount_assigned_to: l.recount_assigned_to || '',
       };
     });
 
@@ -569,7 +575,8 @@ export function queryItems(params: {
       MAX(CASE WHEN ce.stage = 2 THEN ce.note END) AS note2,
       MAX(CASE WHEN ce.stage = 3 THEN ce.note END) AS note3,
       fd.final_qty, fd.source AS final_source, fd.reason AS final_reason,
-      fd.decided_by, fd.decided_at
+      fd.decided_by, fd.decided_at,
+      fd.approval_status, fd.approver_name, fd.approved_at
     FROM rows r
     LEFT JOIN count_entries ce ON ce.cycle = r.cycle AND ce.row_id = r.row AND ce.active = 1
     LEFT JOIN final_decisions fd ON fd.cycle = r.cycle AND fd.row_id = r.row
@@ -632,6 +639,10 @@ export function queryItems(params: {
       final_reason: String(r.final_reason || ''),
       decided_by: String(r.decided_by || ''),
       decided_at: String(r.decided_at || ''),
+      approval_status: (r.approval_status as 'pending' | 'approved' | 'rejected') || (finalQty !== null ? 'approved' : undefined),
+      approver_name: String(r.approver_name || ''),
+      approved_at: String(r.approved_at || ''),
+      item_note: String(r.item_note || ''),
       diff,
       value_diff: valueDiff,
       status: blind ? 'مخفي' : status,
@@ -789,6 +800,9 @@ export function recordCountInternal(
 
   const cycle = getCycleRow(cycleId);
   if (cycle.status !== 'approved') throw new Error('الدورة غير مفتوحة للجرد حالياً');
+  if (Number(cycle.is_locked || 0) === 1) {
+    throw new Error('تم قفل هذه الدورة بعد الاعتماد — يرجى فك القفل من المستخدم المصرح له أولاً');
+  }
 
   const itemRow = db
     .prepare("SELECT * FROM rows WHERE cycle = ? AND row = ? AND error = ''")

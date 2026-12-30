@@ -5,13 +5,30 @@ import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 import { createServer as createViteServer } from 'vite';
-import type { AuthUser, FieldMapping, UserRole } from './src/shared/types.ts';
-import { classifyLocationZone, ROLE_LABELS, LOC_STATUSES } from './src/shared/types.ts';
+import type {
+  AuthUser,
+  FieldMapping,
+  PermissionAction,
+  PermissionScreen,
+  PreparerMonthlyRecord,
+  PreparerRecord,
+  SmartAlert,
+  UserRole,
+} from './src/shared/types.ts';
+import {
+  calculateIncentiveDeterministic,
+  classifyLocationZone,
+  DEFAULT_INCENTIVE_FORMULA,
+  LOC_STATUSES,
+  mergePermissions,
+  ROLE_LABELS,
+} from './src/shared/types.ts';
 import {
   db,
   extractLine,
   FILES_DIR,
   getAppSettings,
+  getIncentiveFormula,
   hashPassword,
   initDatabase,
   nowStr,
@@ -20,6 +37,7 @@ import {
   resolveSafeFile,
   runTransaction,
   saveAppSettings,
+  saveIncentiveFormula,
   syncItemsMasterFromCycle,
   verifyPassword,
   writeAudit,
@@ -61,6 +79,7 @@ dotenv.config();
 initDatabase();
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '50mb' }));
 
 const ALLOWED_EXTS = new Set([
@@ -107,16 +126,95 @@ interface AuthedRequest extends Request {
   sessionToken?: string;
 }
 
+const SESSION_COOKIE = 'mc_session';
+const SESSION_DAYS = 30;
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function isHttpsReq(req: Request): boolean {
+  const fwd = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return req.secure || fwd.includes('https');
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const parts = [
+    `${SESSION_COOKIE}=${encodeURIComponent(token)}`,
+    'Path=/',
+    `Max-Age=${SESSION_DAYS * 24 * 3600}`,
+    'HttpOnly',
+    'SameSite=None',
+    'Partitioned',
+  ];
+  if (isHttpsReq(req)) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const parts = [
+    `${SESSION_COOKIE}=`,
+    'Path=/',
+    'Max-Age=0',
+    'HttpOnly',
+    'SameSite=None',
+    'Partitioned',
+  ];
+  if (isHttpsReq(req)) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function verifyMutationCsrf(req: Request): boolean {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return true;
+  if (req.headers['x-requested-with'] === 'MedCount') return true;
+  const origin = String(req.headers.origin || '');
+  if (!origin) return true;
+  try {
+    const originHost = new URL(origin).host;
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+    return Boolean(host && originHost === host);
+  } catch {
+    return false;
+  }
+}
+
+function hasPerm(user: AuthUser | undefined, screen: PermissionScreen, action: PermissionAction = 'view'): boolean {
+  if (!user) return false;
+  if (user.role === 'owner') return true;
+  const perms = user.permissions || mergePermissions(user.role, user.permissions_json);
+  return Boolean(perms[screen]?.[action]);
+}
+
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
   const authHeader = req.headers.authorization || '';
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE] || '';
+  const token = bearerToken || cookieToken;
   if (!token) {
     res.status(401).json({ error: 'يجب تسجيل الدخول أولاً' });
     return;
   }
+  if (!bearerToken && cookieToken && !verifyMutationCsrf(req)) {
+    res.status(403).json({ error: 'طلب غير موثق' });
+    return;
+  }
   const row = db
     .prepare(
-      `SELECT u.id, u.username, u.name, u.role, u.can_see_sys_qty
+      `SELECT u.id, u.username, u.name, u.role, u.can_see_sys_qty, u.permissions_json
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token = ? AND u.active = 1 AND s.expires > ?`
@@ -126,14 +224,24 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
     res.status(401).json({ error: 'انتهت الجلسة، يرجى تسجيل الدخول مجدداً' });
     return;
   }
-  req.user = row as unknown as AuthUser;
+  const role = String(row.role) as UserRole;
+  const permissionsJson = String(row.permissions_json || '');
+  req.user = {
+    id: Number(row.id),
+    username: String(row.username),
+    name: String(row.name),
+    role,
+    can_see_sys_qty: Number(row.can_see_sys_qty ?? 1),
+    permissions_json: permissionsJson,
+    permissions: mergePermissions(role, permissionsJson),
+  };
   req.sessionToken = token;
   next();
 }
 
 function createSession(userId: number): string {
   const token = crypto.randomBytes(32).toString('hex');
-  const exp = new Date(Date.now() + 7 * 24 * 3600 * 1000);
+  const exp = new Date(Date.now() + SESSION_DAYS * 24 * 3600 * 1000);
   const pad = (n: number) => String(n).padStart(2, '0');
   const expires = `${exp.getFullYear()}-${pad(exp.getMonth() + 1)}-${pad(exp.getDate())} ${pad(exp.getHours())}:${pad(exp.getMinutes())}:${pad(exp.getSeconds())}`;
   db.prepare('INSERT INTO sessions(token, user_id, expires) VALUES(?, ?, ?)').run(token, userId, expires);
@@ -179,11 +287,19 @@ app.post('/api/setup', (req, res) => {
         .run(username, name, 'admin', hash, salt, nowStr());
       const userId = Number(info.lastInsertRowid);
       const token = createSession(userId);
-      const user: AuthUser = { id: userId, username, name, role: 'admin', can_see_sys_qty: 1 };
+      const user: AuthUser = {
+        id: userId,
+        username,
+        name,
+        role: 'admin',
+        can_see_sys_qty: 1,
+        permissions: mergePermissions('admin', ''),
+      };
       writeAudit(0, user, 'إعداد مدير النظام', username, 'أول تشغيل للنظام');
       return { token, user };
     });
 
+    setSessionCookie(req, res, result.token);
     res.json(result);
   } catch (err) {
     handleErr(res, err, 400);
@@ -201,14 +317,19 @@ app.post('/api/login', (req, res) => {
       res.status(401).json({ error: 'اسم المستخدم أو كلمة المرور غير صحيحة' });
       return;
     }
+    const role = String(row.role) as UserRole;
+    const permissionsJson = String(row.permissions_json || '');
     const user: AuthUser = {
       id: Number(row.id),
       username: String(row.username),
       name: String(row.name),
-      role: String(row.role) as UserRole,
+      role,
       can_see_sys_qty: Number(row.can_see_sys_qty ?? 1),
+      permissions_json: permissionsJson,
+      permissions: mergePermissions(role, permissionsJson),
     };
     const token = createSession(user.id);
+    setSessionCookie(req, res, token);
     writeAudit(0, user, 'تسجيل دخول', user.username);
     res.json({ user, token });
   } catch (err) {
@@ -228,12 +349,14 @@ app.post('/api/logout', requireAuth, (req: AuthedRequest, res) => {
   if (req.sessionToken) {
     db.prepare('DELETE FROM sessions WHERE token = ?').run(req.sessionToken);
   }
+  clearSessionCookie(req, res);
   res.json({ ok: true });
 });
 
 app.get('/api/me', requireAuth, (req: AuthedRequest, res) => {
   res.json({
     user: req.user,
+    token: req.sessionToken,
     roles: ROLE_LABELS,
     locStatuses: LOC_STATUSES,
   });
@@ -253,7 +376,7 @@ app.get('/api/cycle', requireAuth, (req: AuthedRequest, res) => {
 });
 
 app.post('/api/upload', requireAuth, (req: AuthedRequest, res) => {
-  if (!MANAGE_ROLES.has(req.user!.role)) {
+  if (!hasPerm(req.user!, 'import', 'add') && !MANAGE_ROLES.has(req.user!.role)) {
     res.status(403).json({ error: 'غير مصرح لك برفع الملفات' });
     return;
   }
@@ -290,9 +413,31 @@ app.post('/api/upload', requireAuth, (req: AuthedRequest, res) => {
   });
 });
 
+app.delete('/api/upload/:fileId', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    if (!hasPerm(req.user!, 'import', 'delete') && !MANAGE_ROLES.has(req.user!.role)) {
+      res.status(403).json({ error: 'غير مصرح لك بحذف الملف المرفوع' });
+      return;
+    }
+    const rawName = path.basename(String(req.params.fileId || '').trim());
+    if (!rawName || rawName.includes('..') || rawName.includes('/') || rawName.includes('\\')) {
+      res.status(400).json({ error: 'اسم الملف غير صالح' });
+      return;
+    }
+    const safePath = resolveSafeFile(rawName);
+    if (fs.existsSync(safePath)) {
+      fs.unlinkSync(safePath);
+    }
+    writeAudit(0, req.user!, 'حذف ملف مرفوع مؤقت', rawName);
+    res.json({ ok: true });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
 app.post('/api/import', requireAuth, async (req: AuthedRequest, res) => {
   try {
-    if (!MANAGE_ROLES.has(req.user!.role)) {
+    if (!hasPerm(req.user!, 'import', 'add') && !MANAGE_ROLES.has(req.user!.role)) {
       res.status(403).json({ error: 'غير مصرح لك بإنشاء دورة جرد' });
       return;
     }
@@ -679,7 +824,7 @@ app.get('/api/settings', requireAuth, (_req: AuthedRequest, res) => {
 
 app.put('/api/settings', requireAuth, (req: AuthedRequest, res) => {
   try {
-    if (req.user!.role !== 'owner') {
+    if (req.user!.role !== 'owner' && !hasPerm(req.user!, 'owner', 'edit')) {
       res.status(403).json({ error: 'تعديل إعدادات النظام متاح لمدير النظام فقط' });
       return;
     }
@@ -1489,14 +1634,18 @@ function buildPrintSheetsPayload(
     mergedStockNote: r.mergedStockNote || '',
   }));
 
+  const totalLocations = new Set(mappedRows.map((r) => r.location).filter(Boolean)).size;
+
   const groups = new Map<string, typeof mappedRows>();
   if (!params.splitByLoc || params.scope === 'warehouse') {
     const label =
       prefixes.length > 0
-        ? `Selected (${prefixes.length})`
+        ? prefixes.join(', ')
         : params.selectedLocations.length > 0
-          ? `Selected (${params.selectedLocations.length})`
-          : 'All Warehouse';
+          ? `${params.selectedLocations[0]}${params.selectedLocations.length > 1 ? ` - ${params.selectedLocations[params.selectedLocations.length - 1]}` : ''}`
+          : line
+            ? `Line ${line}`
+            : 'All Warehouse';
     groups.set(label, mappedRows);
   } else if (params.scope === 'line' && params.selectedLocations.length === 0 && prefixes.length === 0) {
     for (const r of mappedRows) {
@@ -1558,6 +1707,9 @@ function buildPrintSheetsPayload(
     companyName: settings.companyName || cycle.company || '',
     branchName: settings.branchName || '',
     companyLogo: settings.companyLogo || '',
+    preparedBy: user.name || user.username,
+    printDate: nowStr().slice(0, 10),
+    totalLocations,
     totalItems: mappedRows.length,
     sheets,
   };
@@ -1576,7 +1728,7 @@ app.get('/api/print/sheets', requireAuth, (req: AuthedRequest, res) => {
         prefixes: prefixesParam ? prefixesParam.split(',').map((s) => s.trim()).filter(Boolean) : [],
         line: String(req.query.line || '').trim(),
         perPage: Number(req.query.per_page || 0),
-        splitByLoc: req.query.split_by_loc !== '0',
+        splitByLoc: req.query.split_by_loc === '1',
         consolidate: req.query.consolidate === '1',
         showQtyFlag: req.query.show_qty !== '0',
       },
@@ -1600,7 +1752,7 @@ app.post('/api/print/sheets', requireAuth, (req: AuthedRequest, res) => {
         prefixes: Array.isArray(b.prefixes) ? b.prefixes.map((s: unknown) => String(s || '').trim()).filter(Boolean) : [],
         line: String(b.line || '').trim(),
         perPage: Number(b.perPage ?? b.per_page ?? 0),
-        splitByLoc: b.splitByLoc !== undefined ? Boolean(b.splitByLoc) : b.split_by_loc !== '0',
+        splitByLoc: b.splitByLoc !== undefined ? Boolean(b.splitByLoc) : b.split_by_loc === '1',
         consolidate: Boolean(b.consolidate),
         showQtyFlag: b.showQty !== undefined ? Boolean(b.showQty) : b.show_qty !== '0',
       },
@@ -2177,10 +2329,10 @@ app.post('/api/compare', requireAuth, async (req: AuthedRequest, res) => {
   }
 });
 
-// --- Stage 3: Backup & Restore ---
+// --- Stage 3: Backup & Restore + Full DB Snapshot ---
 app.get('/api/backup/:id', requireAuth, (req: AuthedRequest, res) => {
   try {
-    if (!MANAGE_ROLES.has(req.user!.role)) {
+    if (!hasPerm(req.user!, 'owner', 'export') && !MANAGE_ROLES.has(req.user!.role)) {
       res.status(403).json({ error: 'النسخ الاحتياطي لمدير النظام أو مسؤول الجرد فقط' });
       return;
     }
@@ -2197,7 +2349,7 @@ app.get('/api/backup/:id', requireAuth, (req: AuthedRequest, res) => {
 
 app.post('/api/restore', requireAuth, (req: AuthedRequest, res) => {
   try {
-    if (!MANAGE_ROLES.has(req.user!.role)) {
+    if (!hasPerm(req.user!, 'owner', 'add') && !MANAGE_ROLES.has(req.user!.role)) {
       res.status(403).json({ error: 'استعادة النسخ الاحتياطية لمدير النظام أو مسؤول الجرد فقط' });
       return;
     }
@@ -2208,13 +2360,589 @@ app.post('/api/restore', requireAuth, (req: AuthedRequest, res) => {
   }
 });
 
-// --- Users & Audit Log ---
+app.get('/api/db/backup', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    if (req.user!.role !== 'owner' && !hasPerm(req.user!, 'owner', 'export')) {
+      res.status(403).json({ error: 'النسخ الكامل للقاعدة متاح لمدير النظام فقط' });
+      return;
+    }
+    const snapshot = {
+      version: 2,
+      exportedAt: nowStr(),
+      exportedBy: req.user!.username,
+      settings: db.prepare('SELECT key, value FROM app_settings').all(),
+      cycles: db.prepare('SELECT * FROM cycles ORDER BY id').all(),
+      rows: db.prepare('SELECT * FROM rows ORDER BY cycle, row').all(),
+      locations: db.prepare('SELECT * FROM locations ORDER BY cycle, location').all(),
+      count_entries: db.prepare('SELECT * FROM count_entries ORDER BY id').all(),
+      final_decisions: db.prepare('SELECT * FROM final_decisions ORDER BY cycle, row_id').all(),
+      preparers: db.prepare('SELECT * FROM preparers ORDER BY id').all(),
+      preparer_monthly_records: db.prepare('SELECT * FROM preparer_monthly_records ORDER BY id').all(),
+    };
+    writeAudit(0, req.user!, 'تصدير نسخة كاملة للنظام', `cycles=${snapshot.cycles.length}`);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="Ibnsina_FullBackup_${nowStr().slice(0, 10)}.json"`);
+    res.send(JSON.stringify(snapshot));
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.post('/api/db/restore', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    if (req.user!.role !== 'owner' && !hasPerm(req.user!, 'owner', 'edit') && !hasPerm(req.user!, 'backup', 'add')) {
+      res.status(403).json({ error: 'استعادة النسخة الكاملة متاحة لمدير النظام فقط' });
+      return;
+    }
+    const snap = req.body;
+    if (!snap || typeof snap !== 'object' || !Array.isArray(snap.cycles) || !Array.isArray(snap.rows)) {
+      throw new Error('ملف النسخة الاحتياطية غير صالح');
+    }
+    const stats = runTransaction(() => {
+      if (Array.isArray(snap.settings)) {
+        const stmt = db.prepare('INSERT OR REPLACE INTO app_settings(key, value) VALUES(?, ?)');
+        for (const s of snap.settings) {
+          if (s && s.key) stmt.run(String(s.key), String(s.value ?? ''));
+        }
+      }
+      if (Array.isArray(snap.preparers)) {
+        db.exec('DELETE FROM preparer_monthly_records; DELETE FROM preparers;');
+        const pStmt = db.prepare(
+          'INSERT OR REPLACE INTO preparers(id, code, name, hire_date, status, phone, base_incentive, notes, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)'
+        );
+        for (const p of snap.preparers) {
+          const ts = String(p.created_at || nowStr());
+          pStmt.run(
+            Number(p.id),
+            String(p.code || ''),
+            String(p.name || ''),
+            String(p.hire_date || ''),
+            p.status === 'inactive' ? 'inactive' : 'active',
+            String(p.phone || ''),
+            Number(p.base_incentive || 0),
+            String(p.notes || ''),
+            ts,
+            String(p.updated_at || ts)
+          );
+        }
+        if (Array.isArray(snap.preparer_monthly_records)) {
+          const mStmt = db.prepare(
+            `INSERT OR REPLACE INTO preparer_monthly_records(
+              id, preparer_id, month, working_days, approved_leaves, absences, late_days,
+              error_count, error_type, error_repeat_count, compliance_score, quality_score,
+              behavior_score, extra_bonus, notes, updated_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+          );
+          for (const m of snap.preparer_monthly_records) {
+            mStmt.run(
+              Number(m.id),
+              Number(m.preparer_id),
+              String(m.month || ''),
+              Number(m.working_days ?? m.actual_work_days ?? 0),
+              Number(m.approved_leaves || 0),
+              Number(m.absences ?? m.unexcused_absences ?? 0),
+              Number(m.late_days || 0),
+              Number(m.error_count || 0),
+              String(m.error_type ?? m.error_types ?? ''),
+              Number(m.error_repeat_count ?? m.repeated_errors ?? 0),
+              Number(m.compliance_score ?? m.compliance_pct ?? 100),
+              Number(m.quality_score ?? m.quality_pct ?? 100),
+              Number(m.behavior_score ?? m.behavior_pct ?? 100),
+              Number(m.extra_bonus || 0),
+              String(m.notes || ''),
+              String(m.updated_at || nowStr())
+            );
+          }
+        }
+      }
+      const restoredCycles: number[] = [];
+      for (const c of snap.cycles) {
+        const cid = Number(c.id);
+        if (!Number.isFinite(cid) || cid <= 0) continue;
+        const existing = db.prepare('SELECT id FROM cycles WHERE id = ?').get(cid);
+        if (existing) continue;
+        db.prepare(
+          `INSERT INTO cycles(id, ref, title, owner, file, original_name, created, status, company, warehouse, blind_count2, closed_at, closed_by, inventory_mode, is_paused, is_locked, locked_at, locked_by, selected_lines_json, selected_locs_json)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+        ).run(
+          cid,
+          String(c.ref || `CYC_${cid}`),
+          String(c.title || c.orig_name || ''),
+          String(c.owner || c.created_by || req.user!.username),
+          String(c.file || c.file_name || ''),
+          String(c.original_name || c.orig_name || ''),
+          String(c.created || nowStr()),
+          String(c.status || 'draft'),
+          String(c.company || ''),
+          String(c.warehouse || ''),
+          Number(c.blind_count2 ?? c.blind_count ?? 1),
+          String(c.closed_at || ''),
+          String(c.closed_by || ''),
+          String(c.inventory_mode || 'full'),
+          Number(c.is_paused || 0),
+          Number(c.is_locked || 0),
+          String(c.locked_at || ''),
+          String(c.locked_by || ''),
+          String(c.selected_lines_json || '[]'),
+          String(c.selected_locs_json || '[]')
+        );
+        restoredCycles.push(cid);
+      }
+      if (restoredCycles.length > 0) {
+        const rcSet = new Set(restoredCycles);
+        const rStmt = db.prepare(
+          `INSERT OR IGNORE INTO rows(cycle, row, name, code, price, location, qty, batch, expiry, unit, warehouse, zone, total_value, error, extra, wrong_location, expected_location, item_note)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+        );
+        for (const r of snap.rows) {
+          if (rcSet.has(Number(r.cycle))) {
+            rStmt.run(
+              Number(r.cycle),
+              Number(r.row || 0),
+              String(r.name || ''),
+              String(r.code || ''),
+              String(r.price ?? r.cost ?? ''),
+              String(r.location || ''),
+              String(r.qty || ''),
+              String(r.batch || ''),
+              String(r.expiry || ''),
+              String(r.unit || ''),
+              String(r.warehouse || ''),
+              String(r.zone || ''),
+              String(r.total_value || ''),
+              String(r.error || ''),
+              Number(r.extra || 0),
+              Number(r.wrong_location || 0),
+              String(r.expected_location || ''),
+              String(r.item_note || '')
+            );
+          }
+        }
+        if (Array.isArray(snap.locations)) {
+          const lStmt = db.prepare(
+            `INSERT OR IGNORE INTO locations(cycle, location, status, assigned_to, updated_at, note, recount_assigned_to)
+             VALUES(?,?,?,?,?,?,?)`
+          );
+          for (const l of snap.locations) {
+            if (rcSet.has(Number(l.cycle))) {
+              lStmt.run(
+                Number(l.cycle),
+                String(l.location || ''),
+                String(l.status || 'لم يبدأ'),
+                String(l.assigned_to ?? l.assignee ?? ''),
+                String(l.updated_at ?? l.assigned_at ?? ''),
+                String(l.note || ''),
+                String(l.recount_assigned_to || '')
+              );
+            }
+          }
+        }
+        if (Array.isArray(snap.count_entries)) {
+          const ceStmt = db.prepare(
+            `INSERT OR IGNORE INTO count_entries(id, cycle, row_id, stage, batch, qty, note, user_id, username, device, client_op_id, active, created)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`
+          );
+          for (const ce of snap.count_entries) {
+            if (rcSet.has(Number(ce.cycle))) {
+              ceStmt.run(
+                Number(ce.id),
+                Number(ce.cycle),
+                Number(ce.row_id ?? ce.row ?? 0),
+                Number(ce.stage ?? ce.phase ?? 1),
+                String(ce.batch || ''),
+                Number(ce.qty || 0),
+                String(ce.note ?? ce.notes ?? ''),
+                Number(ce.user_id || req.user!.id),
+                String(ce.username ?? ce.user ?? ''),
+                String(ce.device || 'web'),
+                String(ce.client_op_id ?? ce.op_id ?? ''),
+                Number(ce.active ?? 1),
+                String(ce.created ?? ce.at ?? nowStr())
+              );
+            }
+          }
+        }
+        if (Array.isArray(snap.final_decisions)) {
+          const fdStmt = db.prepare(
+            `INSERT OR IGNORE INTO final_decisions(cycle, row_id, final_qty, source, reason, decided_by, decided_at, approval_status, approver_name, approved_at)
+             VALUES(?,?,?,?,?,?,?,?,?,?)`
+          );
+          for (const fd of snap.final_decisions) {
+            if (rcSet.has(Number(fd.cycle))) {
+              fdStmt.run(
+                Number(fd.cycle),
+                Number(fd.row_id ?? fd.row ?? 0),
+                Number(fd.final_qty || 0),
+                String(fd.source || 'manual'),
+                String(fd.reason || ''),
+                String(fd.decided_by ?? fd.user ?? ''),
+                String(fd.decided_at ?? fd.at ?? nowStr()),
+                String(fd.approval_status ?? fd.status ?? 'approved'),
+                String(fd.approver_name || ''),
+                String(fd.approved_at || '')
+              );
+            }
+          }
+        }
+      }
+      return { restoredCycles: restoredCycles.length, preparers: Array.isArray(snap.preparers) ? snap.preparers.length : 0 };
+    });
+    invalidateCycleCache();
+    writeAudit(0, req.user!, 'استعادة نسخة كاملة للنظام', `cycles=${stats.restoredCycles}`);
+    res.json({ ok: true, ...stats });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+// --- Cycle Lifecycle & Selection Persistence ---
+app.delete('/api/cycles/:id', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    if (!hasPerm(req.user!, 'import', 'delete') && req.user!.role !== 'owner' && req.user!.role !== 'admin') {
+      res.status(403).json({ error: 'حذف دورة الجرد غير مصرح لك' });
+      return;
+    }
+    const cid = Number(req.params.id);
+    const cycle = getCycleRow(cid);
+    runTransaction(() => {
+      db.prepare('DELETE FROM final_decisions WHERE cycle = ?').run(cid);
+      db.prepare('DELETE FROM count_entries WHERE cycle = ?').run(cid);
+      db.prepare('DELETE FROM locations WHERE cycle = ?').run(cid);
+      db.prepare('DELETE FROM rows WHERE cycle = ?').run(cid);
+      db.prepare('DELETE FROM audit_log WHERE cycle = ?').run(cid);
+      db.prepare('DELETE FROM cycles WHERE id = ?').run(cid);
+    });
+    if (cycle.file) {
+      try {
+        const safe = resolveSafeFile(cycle.file);
+        if (fs.existsSync(safe)) fs.unlinkSync(safe);
+      } catch {
+        // ignore missing file
+      }
+    }
+    invalidateCycleCache();
+    writeAudit(0, req.user!, 'حذف دورة جرد', cycle.ref);
+    res.json({ ok: true, deletedId: cid });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.post('/api/cycles/:id/pause', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    if (!hasPerm(req.user!, 'inventory', 'edit') && !MANAGE_ROLES.has(req.user!.role)) {
+      res.status(403).json({ error: 'غير مصرح لك بتغيير حالة الإيقاف المؤقت' });
+      return;
+    }
+    const cid = Number(req.params.id);
+    const paused = req.body?.paused ? 1 : 0;
+    const cycle = getCycleRow(cid);
+    db.prepare('UPDATE cycles SET is_paused = ? WHERE id = ?').run(paused, cid);
+    invalidateCycleCache();
+    writeAudit(cid, req.user!, paused ? 'إيقاف الجرد مؤقتاً' : 'استئناف الجرد', cycle.ref);
+    res.json({ ok: true, is_paused: paused });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.post('/api/cycles/:id/lock', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    if (!hasPerm(req.user!, 'results', 'approve') && req.user!.role !== 'owner' && req.user!.role !== 'admin') {
+      res.status(403).json({ error: 'قفل/فتح الجرد متاح للإدارة أو من لديه صلاحية الاعتماد' });
+      return;
+    }
+    const cid = Number(req.params.id);
+    const locked = req.body?.locked ? 1 : 0;
+    const cycle = getCycleRow(cid);
+    db.prepare('UPDATE cycles SET is_locked = ?, locked_at = ?, locked_by = ? WHERE id = ?').run(
+      locked,
+      locked ? nowStr() : null,
+      locked ? req.user!.name : null,
+      cid
+    );
+    invalidateCycleCache();
+    writeAudit(cid, req.user!, locked ? 'قفل دورة الجرد' : 'فتح قفل دورة الجرد', cycle.ref);
+    res.json({ ok: true, is_locked: locked, locked_by: locked ? req.user!.name : null });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.post('/api/cycles/:id/selection', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const cid = Number(req.params.id);
+    getCycleRow(cid);
+    const mode = req.body?.inventory_mode === 'line' ? 'line' : 'warehouse';
+    const lines = Array.isArray(req.body?.selected_lines)
+      ? req.body.selected_lines.map((s: unknown) => String(s || '').trim()).filter(Boolean)
+      : [];
+    const locs = Array.isArray(req.body?.selected_locs)
+      ? req.body.selected_locs.map((s: unknown) => String(s || '').trim()).filter(Boolean)
+      : [];
+    db.prepare('UPDATE cycles SET inventory_mode = ?, selected_lines_json = ?, selected_locs_json = ? WHERE id = ?').run(
+      mode,
+      JSON.stringify(lines),
+      JSON.stringify(locs),
+      cid
+    );
+    invalidateCycleCache();
+    res.json({ ok: true, inventory_mode: mode, selected_lines: lines, selected_locs: locs });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+// --- Notes, Recount Assignment & Adjustment Decisions ---
+app.post('/api/locations/note', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const cid = Number(req.body?.cycle);
+    const loc = String(req.body?.location || '').trim();
+    const note = String(req.body?.note || '').trim();
+    if (!loc) throw new Error('الموقع مطلوب');
+    getCycleRow(cid);
+    const existing = db.prepare('SELECT id FROM locations WHERE cycle = ? AND location = ?').get(cid, loc);
+    if (existing) {
+      db.prepare('UPDATE locations SET note = ? WHERE cycle = ? AND location = ?').run(note, cid, loc);
+    } else {
+      db.prepare('INSERT INTO locations(cycle, location, status, note) VALUES(?, ?, ?, ?)').run(cid, loc, 'OPEN', note);
+    }
+    invalidateCycleCache();
+    writeAudit(cid, req.user!, 'ملاحظة على موقع', loc, note);
+    res.json({ ok: true });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.post('/api/locations/recount', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    if (!hasPerm(req.user!, 'results', 'approve') && !MANAGE_ROLES.has(req.user!.role) && !DECIDE_ROLES.has(req.user!.role)) {
+      res.status(403).json({ error: 'تعيين إعادة الجرد غير مصرح لك' });
+      return;
+    }
+    const cid = Number(req.body?.cycle);
+    const loc = String(req.body?.location || '').trim();
+    const assignee = String(req.body?.assignee || '').trim();
+    if (!loc) throw new Error('الموقع مطلوب');
+    getCycleRow(cid);
+    const existing = db.prepare('SELECT id FROM locations WHERE cycle = ? AND location = ?').get(cid, loc);
+    if (existing) {
+      db.prepare("UPDATE locations SET status = 'NEEDS_RECOUNT', recount_assigned_to = ? WHERE cycle = ? AND location = ?").run(
+        assignee,
+        cid,
+        loc
+      );
+    } else {
+      db.prepare("INSERT INTO locations(cycle, location, status, recount_assigned_to) VALUES(?, ?, 'NEEDS_RECOUNT', ?)").run(
+        cid,
+        loc,
+        assignee
+      );
+    }
+    invalidateCycleCache();
+    writeAudit(cid, req.user!, 'تعيين إعادة جرد لموقع', loc, assignee || 'غير محدد');
+    res.json({ ok: true });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.post('/api/items/note', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const cid = Number(req.body?.cycle);
+    const row = Number(req.body?.row);
+    const note = String(req.body?.note || '').trim();
+    if (!row) throw new Error('رقم السطر مطلوب');
+    getCycleRow(cid);
+    db.prepare('UPDATE rows SET item_note = ? WHERE cycle = ? AND row = ?').run(note, cid, row);
+    invalidateCycleCache();
+    writeAudit(cid, req.user!, 'ملاحظة على صنف', `row=${row}`, note);
+    res.json({ ok: true });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.post('/api/adjustments/decision', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    if (!hasPerm(req.user!, 'results', 'approve') && !DECIDE_ROLES.has(req.user!.role)) {
+      res.status(403).json({ error: 'اعتماد أو رفض التسويات غير مصرح لك' });
+      return;
+    }
+    const cid = Number(req.body?.cycle);
+    const rowNum = Number(req.body?.row);
+    const status = String(req.body?.status || 'approved') as 'approved' | 'rejected' | 'pending';
+    const reason = String(req.body?.reason || '').trim();
+    const cycle = getCycleRow(cid);
+    if (cycle.is_locked) throw new Error('دورة الجرد مقفلة ولا يمكن تعديل التسويات');
+    if (!['approved', 'rejected', 'pending'].includes(status)) throw new Error('حالة الاعتماد غير صحيحة');
+    const existing = db.prepare('SELECT id, final_qty FROM final_decisions WHERE cycle = ? AND row = ?').get(cid, rowNum) as
+      | { id: number; final_qty: number }
+      | undefined;
+    const finalQty =
+      req.body?.finalQty !== undefined && req.body?.finalQty !== ''
+        ? parseNumber(req.body.finalQty)
+        : existing
+          ? Number(existing.final_qty)
+          : null;
+    if (finalQty === null) throw new Error('الكمية النهائية غير صالحة');
+    const at = nowStr();
+    const approver = status === 'pending' ? '' : req.user!.name;
+    if (existing) {
+      db.prepare(
+        'UPDATE final_decisions SET final_qty = ?, reason = ?, status = ?, approver_name = ?, approved_at = ? WHERE id = ?'
+      ).run(finalQty, reason || (status === 'rejected' ? 'مرفوض من الإدارة' : 'قرار تسوية'), status, approver, status === 'pending' ? '' : at, existing.id);
+    } else {
+      db.prepare(
+        'INSERT INTO final_decisions(cycle, row, final_qty, reason, user, at, status, approver_name, approved_at) VALUES(?,?,?,?,?,?,?,?,?)'
+      ).run(cid, rowNum, finalQty, reason || 'قرار تسوية', req.user!.name, at, status, approver, status === 'pending' ? '' : at);
+    }
+    const item = db.prepare('SELECT code, location FROM rows WHERE cycle = ? AND row = ?').get(cid, rowNum) as
+      | { code: string; location: string }
+      | undefined;
+    invalidateCycleCache();
+    writeAudit(cid, req.user!, `تسوية صنف (${status})`, item?.code || `row=${rowNum}`, `qty=${finalQty} ${reason}`);
+    res.json({ ok: true, status, approver_name: approver, approved_at: status === 'pending' ? '' : at });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+// --- Rule-Based Smart Alerts ---
+app.get('/api/alerts', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const cid = Number(req.query.cycle || 0);
+    const alerts: SmartAlert[] = [];
+    if (cid > 0) {
+      const cycle = db.prepare('SELECT * FROM cycles WHERE id = ?').get(cid) as { is_locked?: number; is_paused?: number; errors?: number } | undefined;
+      if (cycle) {
+        if (cycle.is_paused) {
+          alerts.push({
+            id: `paused-${cid}`,
+            severity: 'medium',
+            category: 'delay',
+            title: 'دورة الجرد متوقفة مؤقتاً',
+            detail: 'تم إيقاف العمل على هذه الدورة مؤقتاً ويمكنك استئنافها من شاشة الجرد.',
+          });
+        }
+        const errRows = db
+          .prepare("SELECT COUNT(*) AS n FROM rows WHERE cycle = ? AND error <> ''")
+          .get(cid) as { n: number };
+        if (errRows.n > 0) {
+          alerts.push({
+            id: `errs-${cid}`,
+            severity: 'medium',
+            category: 'error',
+            title: `توجد ${errRows.n} سجلات بها أخطاء استيراد`,
+            detail: 'راجع شاشة رفع الملفات لتصحيح أو استبعاد الصفوف المتأثرة.',
+          });
+        }
+        const dupRows = db
+          .prepare(
+            "SELECT COUNT(*) AS n FROM (SELECT code, location FROM rows WHERE cycle = ? AND error = '' AND extra = 0 GROUP BY code, location HAVING COUNT(*) > 1)"
+          )
+          .get(cid) as { n: number };
+        if (dupRows.n > 0) {
+          alerts.push({
+            id: `dup-${cid}`,
+            severity: 'medium',
+            category: 'error',
+            title: `${dupRows.n} أصناف مكررة في نفس الموقع`,
+            detail: 'تحقق من التكرار لتفادي الازدواجية أثناء العد الفعلي.',
+          });
+        }
+        const recountLocs = db
+          .prepare("SELECT COUNT(*) AS n FROM locations WHERE cycle = ? AND status = 'يحتاج إلى إعادة مراجعة'")
+          .get(cid) as { n: number };
+        if (recountLocs.n > 0) {
+          alerts.push({
+            id: `recount-${cid}`,
+            severity: 'high',
+            category: 'variance',
+            title: `${recountLocs.n} مواقع تحتاج إعادة جرد`,
+            detail: 'قم بمراجعة المواقع المحددة وإعادة تعيين المحضرين لإغلاق الفروقات.',
+          });
+        }
+        const pendingAdj = db
+          .prepare("SELECT COUNT(*) AS n FROM final_decisions WHERE cycle = ? AND approval_status = 'pending'")
+          .get(cid) as { n: number };
+        if (pendingAdj.n > 0) {
+          alerts.push({
+            id: `adj-${cid}`,
+            severity: 'info',
+            category: 'variance',
+            title: `${pendingAdj.n} تسويات بانتظار الاعتماد`,
+            detail: 'راجع شاشة نتائج الجرد والتسويات لاعتماد أو رفض الفروقات.',
+          });
+        }
+        const uncounted = db
+          .prepare(
+            "SELECT COUNT(*) AS n FROM rows r WHERE r.cycle = ? AND r.error = '' AND r.extra = 0 AND NOT EXISTS (SELECT 1 FROM count_entries ce WHERE ce.cycle = r.cycle AND ce.row_id = r.row AND ce.active = 1)"
+          )
+          .get(cid) as { n: number };
+        if (uncounted.n > 0) {
+          alerts.push({
+            id: `uncounted-${cid}`,
+            severity: 'info',
+            category: 'uncounted',
+            title: `${uncounted.n} صنف لم يُجرَد بعد`,
+            detail: 'استمر في إدخال نتائج الجرد لاستكمال كافة المواقع.',
+          });
+        }
+      }
+    }
+    if (hasPerm(req.user!, 'preparers', 'view')) {
+      const curMonth = nowStr().slice(0, 7);
+      const errPreps = db
+        .prepare(
+          'SELECT COUNT(*) AS n FROM preparer_monthly_records WHERE month = ? AND (error_count >= 5 OR error_repeat_count >= 2)'
+        )
+        .get(curMonth) as { n: number };
+      if (errPreps.n > 0) {
+        alerts.push({
+          id: `prep-err-${curMonth}`,
+          severity: 'high',
+          category: 'error',
+          title: `${errPreps.n} محضرين تجاوزوا حد الأخطاء هذا الشهر`,
+          detail: 'راجع سجل أداء المحضرين لمتابعة الأخطاء المتكررة.',
+        });
+      }
+      const absPreps = db
+        .prepare('SELECT COUNT(*) AS n FROM preparer_monthly_records WHERE month = ? AND absences >= 3')
+        .get(curMonth) as { n: number };
+      if (absPreps.n > 0) {
+        alerts.push({
+          id: `prep-abs-${curMonth}`,
+          severity: 'medium',
+          category: 'delay',
+          title: `${absPreps.n} محضرين لديهم غياب بدون عذر مرتفع`,
+          detail: 'راجع سجل الحضور والانصراف في إدارة المحضرين.',
+        });
+      }
+    }
+    res.json({ alerts });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+// --- Users, Granular Permissions & Audit Log ---
 app.get('/api/users', requireAuth, (req: AuthedRequest, res) => {
-  if (MANAGE_ROLES.has(req.user!.role)) {
+  if (MANAGE_ROLES.has(req.user!.role) || hasPerm(req.user!, 'users', 'view') || hasPerm(req.user!, 'permissions', 'view')) {
+    const rows = db
+      .prepare('SELECT id, username, name, role, active, can_see_sys_qty, permissions_json, created FROM users ORDER BY id')
+      .all();
     res.json(
-      db
-        .prepare('SELECT id, username, name, role, active, can_see_sys_qty, created FROM users ORDER BY id')
-        .all()
+      rows.map((u) => {
+        const role = String(u.role) as UserRole;
+        const pJson = String(u.permissions_json || '');
+        return {
+          ...u,
+          permissions_json: pJson,
+          permissions: mergePermissions(role, pJson),
+        };
+      })
     );
   } else {
     res.json(
@@ -2225,7 +2953,7 @@ app.get('/api/users', requireAuth, (req: AuthedRequest, res) => {
 
 app.post('/api/users', requireAuth, (req: AuthedRequest, res) => {
   try {
-    if (req.user!.role !== 'owner' && req.user!.role !== 'admin') {
+    if (req.user!.role !== 'owner' && req.user!.role !== 'admin' && !hasPerm(req.user!, 'users', 'add')) {
       res.status(403).json({ error: 'إدارة المستخدمين لمدير النظام أو الأدمن فقط' });
       return;
     }
@@ -2269,9 +2997,452 @@ app.post('/api/users', requireAuth, (req: AuthedRequest, res) => {
   }
 });
 
+app.put('/api/users/:id/permissions', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    if (req.user!.role !== 'owner' && !hasPerm(req.user!, 'permissions', 'edit')) {
+      res.status(403).json({ error: 'تعديل مصفوفة الصلاحيات متاح للمالك فقط' });
+      return;
+    }
+    const uidNum = Number(req.params.id);
+    const target = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(uidNum) as
+      | { id: number; username: string; role: UserRole }
+      | undefined;
+    if (!target) throw new Error('المستخدم غير موجود');
+    if (target.role === 'owner' && req.user!.role !== 'owner') {
+      throw new Error('لا يمكن تعديل صلاحيات المالك');
+    }
+    const perms = mergePermissions(target.role, JSON.stringify(req.body?.permissions || {}));
+    const jsonStr = JSON.stringify(perms);
+    db.prepare('UPDATE users SET permissions_json = ? WHERE id = ?').run(jsonStr, uidNum);
+    writeAudit(0, req.user!, 'تعديل صلاحيات مستخدم', target.username);
+    res.json({ ok: true, permissions: perms });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+// --- Preparers & Deterministic Monthly Incentives (Owner-only by default) ---
+function requirePreparersAccess(req: AuthedRequest, res: Response, action: PermissionAction): boolean {
+  if (!hasPerm(req.user!, 'preparers', action)) {
+    res.status(403).json({ error: 'إدارة المحضرين والحوافز متاحة لمدير النظام فقط' });
+    return false;
+  }
+  return true;
+}
+
+app.get('/api/preparers', requireAuth, (req: AuthedRequest, res) => {
+  if (!requirePreparersAccess(req, res, 'view')) return;
+  try {
+    const rows = db.prepare('SELECT * FROM preparers ORDER BY status DESC, id DESC').all();
+    res.json(rows);
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.post('/api/preparers', requireAuth, (req: AuthedRequest, res) => {
+  if (!requirePreparersAccess(req, res, 'add')) return;
+  try {
+    const code = String(req.body?.code || '').trim();
+    const name = String(req.body?.name || '').trim();
+    if (!code || !name) throw new Error('كود المحضر والاسم مطلوبان');
+    const hireDate = String(req.body?.hire_date || '').trim();
+    const status = req.body?.status === 'inactive' ? 'inactive' : 'active';
+    const phone = String(req.body?.phone || '').trim();
+    const baseIncentive = Math.max(0, Number(req.body?.base_incentive || 0));
+    const notes = String(req.body?.notes || '').trim();
+    const ts = nowStr();
+    const result = db
+      .prepare(
+        'INSERT INTO preparers(code, name, hire_date, status, phone, base_incentive, notes, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)'
+      )
+      .run(code, name, hireDate, status, phone, baseIncentive, notes, ts, ts);
+    writeAudit(0, req.user!, 'إضافة محضر', code, name);
+    res.json({ ok: true, id: Number(result.lastInsertRowid) });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.put('/api/preparers/:id', requireAuth, (req: AuthedRequest, res) => {
+  if (!requirePreparersAccess(req, res, 'edit')) return;
+  try {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM preparers WHERE id = ?').get(id);
+    if (!existing) throw new Error('المحضر غير موجود');
+    const code = String(req.body?.code ?? existing.code).trim();
+    const name = String(req.body?.name ?? existing.name).trim();
+    if (!code || !name) throw new Error('كود المحضر والاسم مطلوبان');
+    const hireDate = String(req.body?.hire_date ?? existing.hire_date).trim();
+    const status = (req.body?.status ?? existing.status) === 'inactive' ? 'inactive' : 'active';
+    const phone = String(req.body?.phone ?? existing.phone).trim();
+    const baseIncentive = Math.max(0, Number(req.body?.base_incentive ?? existing.base_incentive ?? 0));
+    const notes = String(req.body?.notes ?? existing.notes).trim();
+    db.prepare(
+      'UPDATE preparers SET code = ?, name = ?, hire_date = ?, status = ?, phone = ?, base_incentive = ?, notes = ?, updated_at = ? WHERE id = ?'
+    ).run(code, name, hireDate, status, phone, baseIncentive, notes, nowStr(), id);
+    writeAudit(0, req.user!, 'تعديل بيانات محضر', code, name);
+    res.json({ ok: true });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.delete('/api/preparers/:id', requireAuth, (req: AuthedRequest, res) => {
+  if (!requirePreparersAccess(req, res, 'delete')) return;
+  try {
+    const id = Number(req.params.id);
+    const hard = req.query.hard === '1';
+    const existing = db.prepare('SELECT code, name FROM preparers WHERE id = ?').get(id) as
+      | { code: string; name: string }
+      | undefined;
+    if (!existing) throw new Error('المحضر غير موجود');
+    if (hard) {
+      runTransaction(() => {
+        db.prepare('DELETE FROM preparer_monthly_records WHERE preparer_id = ?').run(id);
+        db.prepare('DELETE FROM preparers WHERE id = ?').run(id);
+      });
+      writeAudit(0, req.user!, 'حذف محضر نهائياً', existing.code, existing.name);
+    } else {
+      db.prepare("UPDATE preparers SET status = 'inactive' WHERE id = ?").run(id);
+      writeAudit(0, req.user!, 'تعطيل محضر', existing.code, existing.name);
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.get('/api/preparers/formula', requireAuth, (req: AuthedRequest, res) => {
+  if (!requirePreparersAccess(req, res, 'view')) return;
+  res.json(getIncentiveFormula());
+});
+
+app.put('/api/preparers/formula', requireAuth, (req: AuthedRequest, res) => {
+  if (!requirePreparersAccess(req, res, 'edit')) return;
+  try {
+    const saved = saveIncentiveFormula(req.body || DEFAULT_INCENTIVE_FORMULA);
+    writeAudit(0, req.user!, 'تعديل معادلة حوافز المحضرين', 'incentive_formula');
+    res.json(saved);
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.get('/api/preparers/monthly', requireAuth, (req: AuthedRequest, res) => {
+  if (!requirePreparersAccess(req, res, 'view')) return;
+  try {
+    const month = String(req.query.month || nowStr().slice(0, 7)).trim();
+    if (!/^\d{4}-\d{2}$/.test(month)) throw new Error('صيغة الشهر غير صالحة (YYYY-MM)');
+    const rows = db
+      .prepare('SELECT * FROM preparer_monthly_records WHERE month = ? ORDER BY preparer_id')
+      .all(month);
+    res.json({ month, records: rows });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.post('/api/preparers/monthly', requireAuth, (req: AuthedRequest, res) => {
+  if (!hasPerm(req.user!, 'preparers', 'add') && !hasPerm(req.user!, 'preparers', 'edit')) {
+    res.status(403).json({ error: 'إدارة المحضرين والحوافز متاحة لمدير النظام فقط' });
+    return;
+  }
+  try {
+    const b = req.body || {};
+    const preparerId = Number(b.preparer_id);
+    const month = String(b.month || '').trim();
+    if (!preparerId || !/^\d{4}-\d{2}$/.test(month)) throw new Error('المحضر والشهر مطلوبان بصيغة YYYY-MM');
+    const prep = db.prepare('SELECT id, code FROM preparers WHERE id = ?').get(preparerId) as { id: number; code: string } | undefined;
+    if (!prep) throw new Error('المحضر غير موجود');
+
+    const num = (v: unknown, fallback = 0, min = 0, max = 1_000_000) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+    };
+
+    const workingDays = num(b.working_days, 0, 0, 31);
+    const approvedLeaves = num(b.approved_leaves, 0, 0, 31);
+    const absences = num(b.absences, 0, 0, 31);
+    const lateDays = num(b.late_days, 0, 0, 31);
+    const errorCount = num(b.error_count, 0, 0, 10000);
+    const errorType = String(b.error_type || '').trim();
+    const errorRepeatCount = num(b.error_repeat_count, 0, 0, 10000);
+    const complianceScore = num(b.compliance_score, 100, 0, 100);
+    const qualityScore = num(b.quality_score, 100, 0, 100);
+    const behaviorScore = num(b.behavior_score, 100, 0, 100);
+    const extraBonus = num(b.extra_bonus, 0, 0, 1_000_000);
+    const notes = String(b.notes || '').trim();
+    const updatedAt = nowStr();
+
+    db.prepare(
+      `INSERT INTO preparer_monthly_records(
+        preparer_id, month, working_days, approved_leaves, absences, late_days,
+        error_count, error_type, error_repeat_count, compliance_score, quality_score,
+        behavior_score, extra_bonus, notes, updated_at
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(preparer_id, month) DO UPDATE SET
+        working_days=excluded.working_days,
+        approved_leaves=excluded.approved_leaves,
+        absences=excluded.absences,
+        late_days=excluded.late_days,
+        error_count=excluded.error_count,
+        error_type=excluded.error_type,
+        error_repeat_count=excluded.error_repeat_count,
+        compliance_score=excluded.compliance_score,
+        quality_score=excluded.quality_score,
+        behavior_score=excluded.behavior_score,
+        extra_bonus=excluded.extra_bonus,
+        notes=excluded.notes,
+        updated_at=excluded.updated_at`
+    ).run(
+      preparerId,
+      month,
+      workingDays,
+      approvedLeaves,
+      absences,
+      lateDays,
+      errorCount,
+      errorType,
+      errorRepeatCount,
+      complianceScore,
+      qualityScore,
+      behaviorScore,
+      extraBonus,
+      notes,
+      updatedAt
+    );
+    writeAudit(0, req.user!, 'حفظ تقييم محضر شهري', `${prep.code} / ${month}`);
+    res.json({ ok: true });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+function prevMonthStr(month: string): string {
+  const [y, m] = month.split('-').map(Number);
+  if (m === 1) return `${y - 1}-12`;
+  return `${y}-${String(m - 1).padStart(2, '0')}`;
+}
+
+function buildPreparersMonthlyReport(month: string) {
+  const formula = getIncentiveFormula();
+  const prevMonth = prevMonthStr(month);
+  const preparers = db.prepare('SELECT * FROM preparers ORDER BY id').all() as unknown as PreparerRecord[];
+  const curRecords = db
+    .prepare('SELECT * FROM preparer_monthly_records WHERE month = ?')
+    .all(month) as unknown as PreparerMonthlyRecord[];
+  const prevRecords = db
+    .prepare('SELECT * FROM preparer_monthly_records WHERE month = ?')
+    .all(prevMonth) as unknown as PreparerMonthlyRecord[];
+  const curMap = new Map(curRecords.map((r) => [Number(r.preparer_id), r]));
+  const prevMap = new Map(prevRecords.map((r) => [Number(r.preparer_id), r]));
+
+  const items = preparers
+    .filter((p) => p.status === 'active' || curMap.has(Number(p.id)))
+    .map((p) => {
+      const rec = curMap.get(Number(p.id)) || null;
+      const prevRec = prevMap.get(Number(p.id)) || null;
+      const breakdown = rec ? calculateIncentiveDeterministic(rec, formula) : null;
+      const prevBreakdown = prevRec ? calculateIncentiveDeterministic(prevRec, formula) : null;
+      return {
+        preparer: p,
+        record: rec,
+        breakdown,
+        previousMonth: prevMonth,
+        previousTotal: prevBreakdown?.total ?? null,
+        previousErrors: prevRec?.error_count ?? null,
+        deltaTotal:
+          breakdown && prevBreakdown ? Math.round((breakdown.total - prevBreakdown.total) * 100) / 100 : null,
+        deltaErrors: rec && prevRec ? rec.error_count - prevRec.error_count : null,
+      };
+    });
+
+  const ranked = [...items].sort((a, b) => (b.breakdown?.total ?? -1) - (a.breakdown?.total ?? -1));
+  const rankMap = new Map<number, number>();
+  ranked.forEach((it, idx) => {
+    if (it.breakdown) rankMap.set(Number(it.preparer.id), idx + 1);
+  });
+
+  const totals = items.reduce(
+    (acc, it) => {
+      if (it.breakdown) {
+        acc.totalPayout += it.breakdown.total;
+        acc.totalAttendance += it.breakdown.attendance;
+        acc.totalBehavior += it.breakdown.behavior;
+        acc.totalTechnical += it.breakdown.technical;
+        acc.totalBonus += it.breakdown.extraBonus;
+        acc.totalErrors += it.record?.error_count || 0;
+        acc.sumAttendance += it.breakdown.attendanceRate;
+        acc.evaluatedCount += 1;
+      }
+      return acc;
+    },
+    {
+      totalPayout: 0,
+      totalAttendance: 0,
+      totalBehavior: 0,
+      totalTechnical: 0,
+      totalBonus: 0,
+      totalErrors: 0,
+      sumAttendance: 0,
+      evaluatedCount: 0,
+    }
+  );
+
+  return {
+    month,
+    formula,
+    totals: {
+      totalPayout: Math.round(totals.totalPayout * 100) / 100,
+      totalAttendance: Math.round(totals.totalAttendance * 100) / 100,
+      totalBehavior: Math.round(totals.totalBehavior * 100) / 100,
+      totalTechnical: Math.round(totals.totalTechnical * 100) / 100,
+      totalBonus: Math.round(totals.totalBonus * 100) / 100,
+      totalErrors: totals.totalErrors,
+      avgAttendancePct:
+        totals.evaluatedCount > 0 ? Math.round((totals.sumAttendance / totals.evaluatedCount) * 10) / 10 : 0,
+      evaluatedCount: totals.evaluatedCount,
+    },
+    rows: items.map((it) => ({
+      ...it,
+      rank: rankMap.get(Number(it.preparer.id)) ?? null,
+    })),
+  };
+}
+
+app.get('/api/preparers/report', requireAuth, (req: AuthedRequest, res) => {
+  if (!requirePreparersAccess(req, res, 'view')) return;
+  try {
+    const month = String(req.query.month || nowStr().slice(0, 7)).trim();
+    if (!/^\d{4}-\d{2}$/.test(month)) throw new Error('صيغة الشهر غير صالحة');
+    res.json(buildPreparersMonthlyReport(month));
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.get('/api/preparers/annual', requireAuth, (req: AuthedRequest, res) => {
+  if (!requirePreparersAccess(req, res, 'view')) return;
+  try {
+    const year = String(req.query.year || nowStr().slice(0, 4)).trim();
+    if (!/^\d{4}$/.test(year)) throw new Error('صيغة السنة غير صالحة');
+    const formula = getIncentiveFormula();
+    const preparers = db.prepare('SELECT * FROM preparers ORDER BY id').all() as unknown as PreparerRecord[];
+    const records = db
+      .prepare('SELECT * FROM preparer_monthly_records WHERE month LIKE ? ORDER BY month')
+      .all(`${year}-%`) as unknown as PreparerMonthlyRecord[];
+
+    const prepMap = new Map(preparers.map((p) => [Number(p.id), p]));
+    const summaryMap = new Map<
+      number,
+      {
+        preparer: PreparerRecord;
+        monthsEvaluated: number;
+        totalPayout: number;
+        totalErrors: number;
+        totalAbsences: number;
+        totalLate: number;
+        sumAttendancePct: number;
+      }
+    >();
+
+    for (const p of preparers) {
+      summaryMap.set(Number(p.id), {
+        preparer: p,
+        monthsEvaluated: 0,
+        totalPayout: 0,
+        totalErrors: 0,
+        totalAbsences: 0,
+        totalLate: 0,
+        sumAttendancePct: 0,
+      });
+    }
+
+    for (const rec of records) {
+      const p = prepMap.get(Number(rec.preparer_id));
+      const agg = summaryMap.get(Number(rec.preparer_id));
+      if (!p || !agg) continue;
+      const bd = calculateIncentiveDeterministic(rec, formula);
+      agg.monthsEvaluated += 1;
+      agg.totalPayout += bd.total;
+      agg.totalErrors += rec.error_count;
+      agg.totalAbsences += rec.absences;
+      agg.totalLate += rec.late_days;
+      agg.sumAttendancePct += bd.attendanceRate;
+    }
+
+    const rows = Array.from(summaryMap.values())
+      .filter((r) => r.monthsEvaluated > 0 || r.preparer.status === 'active')
+      .map((r) => ({
+        preparer: r.preparer,
+        monthsEvaluated: r.monthsEvaluated,
+        totalPayout: Math.round(r.totalPayout * 100) / 100,
+        totalErrors: r.totalErrors,
+        totalAbsences: r.totalAbsences,
+        totalLate: r.totalLate,
+        avgAttendancePct: r.monthsEvaluated > 0 ? Math.round((r.sumAttendancePct / r.monthsEvaluated) * 10) / 10 : 0,
+      }))
+      .sort((a, b) => b.totalPayout - a.totalPayout);
+
+    res.json({ year, rows });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.get('/api/preparers/export', requireAuth, (req: AuthedRequest, res) => {
+  if (!requirePreparersAccess(req, res, 'export')) return;
+  try {
+    const month = String(req.query.month || nowStr().slice(0, 7)).trim();
+    if (!/^\d{4}-\d{2}$/.test(month)) throw new Error('صيغة الشهر غير صالحة');
+    const report = buildPreparersMonthlyReport(month);
+    const headers = [
+      'الترتيب',
+      'كود المحضر',
+      'الاسم',
+      'أيام الحضور',
+      'نسبة الحضور %',
+      'الغياب',
+      'التأخير',
+      'الأخطاء',
+      'أخطاء متكررة',
+      'حافز الانتظام',
+      'حافز السلوك والالتزام',
+      'حافز الدقة والفني',
+      'مكافأة إضافية',
+      'صافي الحافز',
+      'مقارنة بالشهر السابق',
+    ];
+    const data = report.rows.map((r) => [
+      r.rank ?? '—',
+      r.preparer.code,
+      r.preparer.name,
+      r.record?.working_days ?? 0,
+      r.breakdown?.attendanceRate ?? 0,
+      r.record?.absences ?? 0,
+      r.record?.late_days ?? 0,
+      r.record?.error_count ?? 0,
+      r.record?.error_repeat_count ?? 0,
+      r.breakdown?.attendance ?? 0,
+      r.breakdown?.behavior ?? 0,
+      r.breakdown?.technical ?? 0,
+      r.breakdown?.extraBonus ?? 0,
+      r.breakdown?.total ?? 0,
+      r.deltaTotal ?? '—',
+    ]);
+    const buf = buildExcelReportBuffer(`Incentives_${month}`, headers, data);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="Preparers_Incentives_${month}.xlsx"`);
+    res.send(buf);
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
 app.get('/api/audit', requireAuth, (req: AuthedRequest, res) => {
   try {
-    if (!MANAGE_ROLES.has(req.user!.role) && !DECIDE_ROLES.has(req.user!.role)) {
+    if (!MANAGE_ROLES.has(req.user!.role) && !DECIDE_ROLES.has(req.user!.role) && !hasPerm(req.user!, 'users', 'view')) {
       res.status(403).json({ error: 'غير مصرح لك بعرض سجل التدقيق' });
       return;
     }
