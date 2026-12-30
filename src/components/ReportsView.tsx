@@ -159,7 +159,7 @@ export function ReportsView({ cycleInfo, logoUrl, companyName, onNotice }: Repor
             <img
               src={effectiveLogo}
               alt={effectiveCompany}
-              className="h-12 w-auto max-w-[140px] object-contain shrink-0"
+              className="h-14 w-auto max-w-[180px] object-contain shrink-0"
             />
             <div>
               <h3 className="text-lg font-bold text-slate-900">{title || 'تقرير الجرد'}</h3>

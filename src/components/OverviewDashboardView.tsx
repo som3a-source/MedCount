@@ -283,7 +283,7 @@ export function OverviewDashboardView({
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 hover:border-[#2E3A87] bg-white text-xs font-semibold text-slate-800 cursor-pointer whitespace-nowrap"
                 >
                   <ScanBarcode className="w-3.5 h-3.5 text-[#2E3A87]" />
-                  <span>جرد الاسكنر</span>
+                  <span>جرد الهاند هيلد</span>
                 </button>
                 <button
                   type="button"

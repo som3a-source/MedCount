@@ -324,7 +324,7 @@ export function StocktakeHubView({
           >
             <ScanBarcode className="w-6 h-6 text-[#0B2447] mb-3" />
             <div className="text-base font-bold text-[#0B2447] group-hover:text-[#0A66D8]">
-              نظام السكنر و Honeywell
+              نظام الهاند هيلد (Honeywell)
             </div>
             <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
               واجهة هاند هيلد بأزرار كبيرة لمسح الباركود، تنبيه الموقع غير الصحيح، والعمل دون إنترنت مع مزامنة تلقائية.

@@ -13,9 +13,10 @@ import {
   Database,
   Download,
   Upload,
+  Printer,
 } from 'lucide-react';
-import type { AccentTheme, AppSettings, FieldMapping, ZoneDefinition } from '../shared/types.ts';
-import { DEFAULT_ZONE_DEFINITIONS, FIELD_LABELS, OFFICIAL_LOGO_PATH } from '../shared/types.ts';
+import type { AccentTheme, AppSettings, FieldMapping, PrintTemplateConfig, ZoneDefinition } from '../shared/types.ts';
+import { DEFAULT_PRINT_TEMPLATE, DEFAULT_ZONE_DEFINITIONS, FIELD_LABELS, OFFICIAL_LOGO_PATH } from '../shared/types.ts';
 import { apiDelete, apiPost, apiPut, apiUploadField, downloadWithAuth } from '../lib/api.ts';
 import type { Notice } from './Banner.tsx';
 
@@ -39,7 +40,24 @@ export function OwnerStudioView({ settings, onSaved, onNotice, onRestored }: Own
   const [draft, setDraft] = useState<AppSettings>({
     ...settings,
     zones: settings.zones?.length ? settings.zones : DEFAULT_ZONE_DEFINITIONS,
+    printTemplate: { ...DEFAULT_PRINT_TEMPLATE, ...(settings.printTemplate || {}) },
   });
+
+  const pt: PrintTemplateConfig = {
+    ...DEFAULT_PRINT_TEMPLATE,
+    ...(draft.printTemplate || {}),
+  };
+
+  function updatePrintTemplate(patch: Partial<PrintTemplateConfig>) {
+    setDraft((prev) => ({
+      ...prev,
+      printTemplate: {
+        ...DEFAULT_PRINT_TEMPLATE,
+        ...(prev.printTemplate || {}),
+        ...patch,
+      },
+    }));
+  }
   const [saving, setSaving] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
@@ -330,11 +348,11 @@ export function OwnerStudioView({ settings, onSaved, onNotice, onRestored }: Own
 
         {/* Company Logo Upload */}
         <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-4">
-          <div className="w-36 h-20 rounded-xl border border-slate-200 bg-white flex items-center justify-center overflow-hidden shrink-0">
+          <div className="w-48 h-24 rounded-xl border border-slate-200 bg-white flex items-center justify-center overflow-hidden shrink-0">
             <img
               src={draft.companyLogo || OFFICIAL_LOGO_PATH}
               alt="شعار الشركة"
-              className="max-w-full max-h-full object-contain p-1.5"
+              className="max-w-full max-h-full object-contain p-2"
             />
           </div>
           <div className="space-y-2">
@@ -486,7 +504,7 @@ export function OwnerStudioView({ settings, onSaved, onNotice, onRestored }: Own
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
           {(
             [
-              ['handheld', 'تفعيل الجرد بالاسكنر'],
+              ['handheld', 'تفعيل الجرد بالهاند هيلد'],
               ['paper', 'تفعيل الجرد الورقي (PDF)'],
               ['lookup', 'تفعيل بحث الصنف'],
               ['prices', 'عرض الأسعار والقيم المالية'],
@@ -494,7 +512,7 @@ export function OwnerStudioView({ settings, onSaved, onNotice, onRestored }: Own
               ['showSignaturesOnPrint', 'إظهار التوقيعات في الورق'],
               ['showBookQtyDefault', 'إظهار الرصيد في الورق'],
               ['consolidateShelfStockDefault', 'جمع الشلف + الاستوك افتراضياً'],
-              ['beepOnScan', 'صوت تنبيه عند المسح'],
+              ['beepOnScan', 'صوت تنبيه عند الإدخال'],
             ] as const
           ).map(([key, label]) => (
             <label
@@ -510,11 +528,272 @@ export function OwnerStudioView({ settings, onSaved, onNotice, onRestored }: Own
                     features: { ...draft.features, [key]: e.target.checked },
                   })
                 }
-                className="w-4 h-4 accent-teal-600"
+                className="w-4 h-4 accent-[#2E3A87]"
               />
               <span className="font-semibold text-slate-800">{label}</span>
             </label>
           ))}
+        </div>
+      </section>
+
+      {/* 3b. Print Sheet / PDF Template Customization */}
+      <section className="bg-white border border-slate-300 rounded-2xl p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+            <Printer className="w-4 h-4 text-[#2E3A87]" />
+            <span>تخصيص نموذج ورقة الجرد والطباعة (PDF)</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => updatePrintTemplate({ ...DEFAULT_PRINT_TEMPLATE })}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>استعادة الافتراضي</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">عنوان الورقة</span>
+            <input
+              value={pt.titlePrefix}
+              onChange={(e) => updatePrintTemplate({ titlePrefix: e.target.value })}
+              placeholder="جرد موقع"
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-semibold"
+            />
+          </label>
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">ملاحظة أعلى الورقة (اختياري)</span>
+            <input
+              value={pt.headerNote}
+              onChange={(e) => updatePrintTemplate({ headerNote: e.target.value })}
+              placeholder="مثال: جرد ربع سنوي — يرجى الالتزام بالدقة"
+              className="w-full px-3 py-2 rounded-lg border border-slate-300"
+            />
+          </label>
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">ملاحظة أسفل الورقة (اختياري)</span>
+            <input
+              value={pt.footerNote}
+              onChange={(e) => updatePrintTemplate({ footerNote: e.target.value })}
+              placeholder="مثال: تسلم النسخة للمراجعة خلال 24 ساعة"
+              className="w-full px-3 py-2 rounded-lg border border-slate-300"
+            />
+          </label>
+
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">نظام فصل الأوراق</span>
+            <select
+              value={pt.splitMode}
+              onChange={(e) => updatePrintTemplate({ splitMode: e.target.value as PrintTemplateConfig['splitMode'] })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+            >
+              <option value="prefix5">حسب أول 5 أحرف</option>
+              <option value="exact">كل موقع منفصل</option>
+              <option value="none">بدون فصل</option>
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">اتجاه الورقة الافتراضي</span>
+            <select
+              value={pt.defaultOrientation}
+              onChange={(e) => updatePrintTemplate({ defaultOrientation: e.target.value as PrintTemplateConfig['defaultOrientation'] })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+            >
+              <option value="landscape">بالعرض (Landscape)</option>
+              <option value="portrait">بالطول (Portrait)</option>
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">عدد الأصناف بالصفحة</span>
+            <select
+              value={pt.defaultPerPage}
+              onChange={(e) => updatePrintTemplate({ defaultPerPage: Number(e.target.value) })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono font-bold"
+            >
+              <option value={15}>15 صنف</option>
+              <option value={20}>20 صنف</option>
+              <option value={25}>25 صنف</option>
+              <option value={30}>30 صنف</option>
+              <option value={40}>40 صنف</option>
+              <option value={50}>50 صنف</option>
+              <option value={0}>الكل في ورقة واحدة</option>
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">حجم الشعار في الورقة</span>
+            <select
+              value={pt.logoSize}
+              onChange={(e) => updatePrintTemplate({ logoSize: e.target.value as PrintTemplateConfig['logoSize'] })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+            >
+              <option value="sm">صغير</option>
+              <option value="md">متوسط</option>
+              <option value="lg">كبير</option>
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">حجم خط البيانات (px)</span>
+            <input
+              type="number"
+              min={7}
+              max={16}
+              value={pt.fontSizePx}
+              onChange={(e) => updatePrintTemplate({ fontSizePx: Math.max(7, Math.min(16, Number(e.target.value) || 10)) })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
+            />
+          </label>
+
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">حجم خط رؤوس الأعمدة (px)</span>
+            <input
+              type="number"
+              min={7}
+              max={16}
+              value={pt.headerFontSizePx}
+              onChange={(e) => updatePrintTemplate({ headerFontSizePx: Math.max(7, Math.min(16, Number(e.target.value) || 10)) })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
+            />
+          </label>
+
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">ارتفاع الصف الداخلي (px)</span>
+            <input
+              type="number"
+              min={1}
+              max={12}
+              value={pt.rowPaddingY}
+              onChange={(e) => updatePrintTemplate({ rowPaddingY: Math.max(1, Math.min(12, Number(e.target.value) || 4)) })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
+            />
+          </label>
+
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">محاذاة اسم الصنف</span>
+            <select
+              value={pt.nameAlign}
+              onChange={(e) => updatePrintTemplate({ nameAlign: e.target.value as PrintTemplateConfig['nameAlign'] })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+            >
+              <option value="left">يسار</option>
+              <option value="center">وسط</option>
+              <option value="right">يمين</option>
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">عنوان التوقيع الأيمن</span>
+            <input
+              value={pt.sigRightLabel}
+              onChange={(e) => updatePrintTemplate({ sigRightLabel: e.target.value })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-semibold"
+            />
+          </label>
+
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">عنوان التوقيع الأيسر</span>
+            <input
+              value={pt.sigLeftLabel}
+              onChange={(e) => updatePrintTemplate({ sigLeftLabel: e.target.value })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-semibold"
+            />
+          </label>
+
+          <label className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border border-[#2E3A87]/30 bg-[#E8EBF7]/50 cursor-pointer self-end">
+            <input
+              type="checkbox"
+              checked={pt.allBold}
+              onChange={(e) => updatePrintTemplate({ allBold: e.target.checked })}
+              className="w-4 h-4 accent-[#2E3A87]"
+            />
+            <span className="font-bold text-[#1E2761]">جميع البيانات عريضة (Bold)</span>
+          </label>
+
+          <label className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border border-[#0E7CC4]/30 bg-sky-50/70 cursor-pointer self-end">
+            <input
+              type="checkbox"
+              checked={pt.singleLineName}
+              onChange={(e) => updatePrintTemplate({ singleLineName: e.target.checked })}
+              className="w-4 h-4 accent-[#0E7CC4]"
+            />
+            <span className="font-bold text-slate-900">الاسم والكود على سطر واحد</span>
+          </label>
+        </div>
+
+        <div className="pt-3 border-t border-slate-100 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-slate-800">الأعمدة الظاهرة والمسميات وعرض كل عمود (%)</span>
+            <span className="font-mono font-bold text-[#2E3A87] bg-[#E8EBF7] px-2.5 py-0.5 rounded-md tabular-nums">
+              المجموع:{' '}
+              {Math.round(
+                ((pt.showSeq ? pt.widthSeq : 0) +
+                  (pt.showCode ? pt.widthCode : 0) +
+                  (pt.showName ? pt.widthName : 0) +
+                  (pt.showLocation ? pt.widthLocation : 0) +
+                  (pt.showBalance ? pt.widthBalance : 0) +
+                  (pt.showQty ? pt.widthQty : 0) +
+                  (pt.showNotes ? pt.widthNotes : 0)) *
+                  10
+              ) / 10}
+              %
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+            {(
+              [
+                ['showSeq', 'labelSeq', 'widthSeq', 'المسلسل', 2, 20],
+                ['showCode', 'labelCode', 'widthCode', 'الكود', 5, 30],
+                ['showName', 'labelName', 'widthName', 'اسم الصنف', 15, 70],
+                ['showLocation', 'labelLocation', 'widthLocation', 'الموقع', 8, 35],
+                ['showBalance', 'labelBalance', 'widthBalance', 'الرصيد', 4, 25],
+                ['showQty', 'labelQty', 'widthQty', 'الكمية الفعلية', 4, 25],
+                ['showNotes', 'labelNotes', 'widthNotes', 'الملاحظات', 5, 35],
+              ] as const
+            ).map(([showKey, labelKey, widthKey, arHint, minW, maxW]) => (
+              <div key={showKey} className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={pt[showKey]}
+                    onChange={(e) => updatePrintTemplate({ [showKey]: e.target.checked })}
+                    className="w-4 h-4 accent-[#2E3A87] shrink-0"
+                  />
+                  <span className="font-bold text-slate-800 truncate">{arHint}</span>
+                </div>
+                <div className="grid grid-cols-5 gap-1.5">
+                  <input
+                    value={pt[labelKey]}
+                    onChange={(e) => updatePrintTemplate({ [labelKey]: e.target.value })}
+                    className="col-span-3 px-2 py-1 rounded border border-slate-300 bg-white font-bold text-[11px]"
+                    dir="ltr"
+                    aria-label={`عنوان عمود ${arHint}`}
+                  />
+                  <div className="col-span-2 flex items-center gap-0.5 bg-white border border-slate-300 rounded px-1" dir="ltr">
+                    <input
+                      type="number"
+                      min={minW}
+                      max={maxW}
+                      step={0.5}
+                      value={pt[widthKey]}
+                      onChange={(e) =>
+                        updatePrintTemplate({
+                          [widthKey]: Math.max(minW, Math.min(maxW, Number(e.target.value) || pt[widthKey])),
+                        })
+                      }
+                      className="w-full py-1 text-center font-mono font-bold text-[11px] focus:outline-none"
+                      aria-label={`عرض عمود ${arHint}`}
+                    />
+                    <span className="text-[10px] font-bold text-slate-400">%</span>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       </section>
 

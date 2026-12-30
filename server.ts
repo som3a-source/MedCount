@@ -19,6 +19,7 @@ import {
   calculateIncentiveDeterministic,
   classifyLocationZone,
   DEFAULT_INCENTIVE_FORMULA,
+  DEFAULT_PRINT_TEMPLATE,
   LOC_STATUSES,
   mergePermissions,
   ROLE_LABELS,
@@ -1543,6 +1544,7 @@ function buildPrintSheetsPayload(
     line: string;
     perPage: number;
     splitByLoc: boolean;
+    splitMode?: 'prefix5' | 'none' | 'exact';
     consolidate: boolean;
     showQtyFlag: boolean;
   },
@@ -1550,11 +1552,18 @@ function buildPrintSheetsPayload(
 ) {
   const cycle = getCycleRow(params.cycle);
   const settings = getAppSettings();
+  const printTemplate = settings.printTemplate || DEFAULT_PRINT_TEMPLATE;
   const blind = isBlind(user, cycle);
   const showQty = !blind && params.showQtyFlag;
   const line = params.line.trim().toUpperCase();
   const perPage = params.perPage > 0 && params.perPage <= 200 ? params.perPage : 0;
   const prefixes = params.prefixes.map((p) => p.trim().toUpperCase()).filter(Boolean);
+  const effectiveSplitMode: 'prefix5' | 'none' | 'exact' =
+    params.splitMode && ['prefix5', 'none', 'exact'].includes(params.splitMode)
+      ? params.splitMode
+      : params.splitByLoc
+        ? 'exact'
+        : printTemplate.splitMode || 'prefix5';
 
   const where = ["cycle = ? AND error = '' AND extra = 0"];
   const args: unknown[] = [params.cycle];
@@ -1593,6 +1602,8 @@ function buildPrintSheetsPayload(
       expiry: String(r.expiry || ''),
       unit: String(r.unit || ''),
       qtyNum: parseNumber(r.qty) ?? 0,
+      shelfQtyNum: undefined as number | undefined,
+      stockEntries: undefined as { location: string; qty: number }[] | undefined,
       mergedStockNote: '',
     }));
 
@@ -1622,22 +1633,36 @@ function buildPrintSheetsPayload(
     return fastAlpha(a.code, b.code);
   });
 
-  const mappedRows = processed.map((r) => ({
-    row: r.row,
-    code: r.code,
-    name: r.name,
-    location: r.location,
-    batch: r.batch,
-    expiry: r.expiry,
-    unit: r.unit,
-    qty: showQty ? String(Math.round(r.qtyNum * 1000) / 1000) : null,
-    mergedStockNote: r.mergedStockNote || '',
-  }));
+  const mappedRows = processed.map((r) => {
+    const hasStockPairs = Boolean(r.stockEntries && r.stockEntries.length > 0);
+    const shelfQtyVal = hasStockPairs
+      ? Math.round((r.shelfQtyNum ?? 0) * 1000) / 1000
+      : Math.round(r.qtyNum * 1000) / 1000;
+    const cleanStockEntries = hasStockPairs
+      ? r.stockEntries!.map((s) => ({
+          location: s.location,
+          qty: showQty ? String(Math.round(s.qty * 1000) / 1000) : null,
+        }))
+      : [];
+    return {
+      row: r.row,
+      code: r.code,
+      name: r.name,
+      location: r.location,
+      batch: r.batch,
+      expiry: r.expiry,
+      unit: r.unit,
+      qty: showQty ? String(Math.round(r.qtyNum * 1000) / 1000) : null,
+      shelfQty: showQty ? String(shelfQtyVal) : null,
+      stockEntries: cleanStockEntries,
+      mergedStockNote: r.mergedStockNote || '',
+    };
+  });
 
   const totalLocations = new Set(mappedRows.map((r) => r.location).filter(Boolean)).size;
 
   const groups = new Map<string, typeof mappedRows>();
-  if (!params.splitByLoc || params.scope === 'warehouse') {
+  if (effectiveSplitMode === 'none') {
     const label =
       prefixes.length > 0
         ? prefixes.join(', ')
@@ -1647,21 +1672,25 @@ function buildPrintSheetsPayload(
             ? `Line ${line}`
             : 'All Warehouse';
     groups.set(label, mappedRows);
-  } else if (params.scope === 'line' && params.selectedLocations.length === 0 && prefixes.length === 0) {
+  } else if (effectiveSplitMode === 'prefix5') {
     for (const r of mappedRows) {
-      const key = extractLine(r.location);
+      const cleanLoc = r.location.trim().toUpperCase();
+      const key = cleanLoc.length >= 5 ? cleanLoc.slice(0, 5) : cleanLoc || 'UNASSIGNED';
       const list = groups.get(key) || [];
       list.push(r);
       groups.set(key, list);
     }
   } else {
+    // exact full location split
     for (const r of mappedRows) {
-      const loc = r.location;
+      const loc = r.location || 'UNASSIGNED';
       const list = groups.get(loc) || [];
       list.push(r);
       groups.set(loc, list);
     }
   }
+
+  const orderedEntries = Array.from(groups.entries()).sort((a, b) => fastAlpha(a[0], b[0]));
 
   const sheets: {
     location: string;
@@ -1671,7 +1700,7 @@ function buildPrintSheetsPayload(
     groupPages: number;
     items: typeof mappedRows;
   }[] = [];
-  for (const [loc, list] of groups.entries()) {
+  for (const [loc, list] of orderedEntries) {
     if (perPage > 0 && list.length > perPage) {
       const totalChunks = Math.ceil(list.length / perPage);
       for (let i = 0; i < totalChunks; i++) {
@@ -1697,20 +1726,27 @@ function buildPrintSheetsPayload(
     }
   }
 
+  const globalFromLocation = sheets[0]?.fromLocation || mappedRows[0]?.location || '';
+  const globalToLocation = sheets[sheets.length - 1]?.toLocation || mappedRows[mappedRows.length - 1]?.location || '';
+
   return {
     cycle,
     scope: params.scope,
     showQty,
     perPage,
-    splitByLoc: params.splitByLoc,
+    splitByLoc: effectiveSplitMode !== 'none',
+    splitMode: effectiveSplitMode,
     consolidate: params.consolidate,
     companyName: settings.companyName || cycle.company || '',
     branchName: settings.branchName || '',
     companyLogo: settings.companyLogo || '',
+    printTemplate,
     preparedBy: user.name || user.username,
     printDate: nowStr().slice(0, 10),
     totalLocations,
     totalItems: mappedRows.length,
+    globalFromLocation,
+    globalToLocation,
     sheets,
   };
 }
@@ -1719,6 +1755,10 @@ app.get('/api/print/sheets', requireAuth, (req: AuthedRequest, res) => {
   try {
     const locationsParam = String(req.query.locations || '').trim();
     const prefixesParam = String(req.query.prefixes || '').trim();
+    const rawSplitMode = String(req.query.split_mode || req.query.splitMode || '').trim();
+    const splitMode = ['prefix5', 'none', 'exact'].includes(rawSplitMode)
+      ? (rawSplitMode as 'prefix5' | 'none' | 'exact')
+      : undefined;
     const payload = buildPrintSheetsPayload(
       {
         cycle: Number(req.query.cycle),
@@ -1729,6 +1769,7 @@ app.get('/api/print/sheets', requireAuth, (req: AuthedRequest, res) => {
         line: String(req.query.line || '').trim(),
         perPage: Number(req.query.per_page || 0),
         splitByLoc: req.query.split_by_loc === '1',
+        splitMode,
         consolidate: req.query.consolidate === '1',
         showQtyFlag: req.query.show_qty !== '0',
       },
@@ -1743,6 +1784,10 @@ app.get('/api/print/sheets', requireAuth, (req: AuthedRequest, res) => {
 app.post('/api/print/sheets', requireAuth, (req: AuthedRequest, res) => {
   try {
     const b = req.body || {};
+    const rawSplitMode = String(b.splitMode || b.split_mode || '').trim();
+    const splitMode = ['prefix5', 'none', 'exact'].includes(rawSplitMode)
+      ? (rawSplitMode as 'prefix5' | 'none' | 'exact')
+      : undefined;
     const payload = buildPrintSheetsPayload(
       {
         cycle: Number(b.cycle),
@@ -1753,6 +1798,7 @@ app.post('/api/print/sheets', requireAuth, (req: AuthedRequest, res) => {
         line: String(b.line || '').trim(),
         perPage: Number(b.perPage ?? b.per_page ?? 0),
         splitByLoc: b.splitByLoc !== undefined ? Boolean(b.splitByLoc) : b.split_by_loc === '1',
+        splitMode,
         consolidate: Boolean(b.consolidate),
         showQtyFlag: b.showQty !== undefined ? Boolean(b.showQty) : b.show_qty !== '0',
       },
@@ -3465,6 +3511,54 @@ async function startServer() {
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
+    });
+    // Prevent Vite 8 @vite/client from opening a failing HMR WebSocket when ws/hmr are disabled.
+    app.get('/@vite/client', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(`
+const sheetsMap = new Map();
+export function injectQuery(url, queryToInject) {
+  if (!url.startsWith('.') && !url.startsWith('/')) return url;
+  const parts = url.split('?');
+  const path = parts[0];
+  const rest = parts[1] ? '?' + parts[1] : '';
+  return path + '?' + queryToInject + (rest ? '&' + rest.slice(1) : '');
+}
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  }
+  style.textContent = content;
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    document.head.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export class ErrorOverlay extends HTMLElement {}
+`);
     });
     app.use(vite.middlewares);
   } else {

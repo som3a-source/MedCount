@@ -434,7 +434,17 @@ export function HoneywellView({
             </button>
           )}
           <div className="min-w-0">
-            <div className="text-sm font-bold truncate">الجرد بالاسكنر</div>
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-bold truncate">جرد الهاند هيلد</span>
+              {selectedPrefixes.length > 0 && (
+                <span
+                  dir="ltr"
+                  className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-white/15 text-sky-200 shrink-0"
+                >
+                  {selectedPrefixes.join(', ')}
+                </span>
+              )}
+            </div>
             <div className="text-[11px] text-slate-300 font-mono tabular-nums" dir="ltr">
               {countedInList} / {filteredItems.length} · +{sessionCount}
             </div>
@@ -446,7 +456,7 @@ export function HoneywellView({
             <button
               type="button"
               onClick={onOpenBarcodes}
-              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-teal-600/90 hover:bg-teal-500 text-white text-[11px] font-bold cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0E7CC4] hover:bg-[#0B67A4] text-white text-[11px] font-bold cursor-pointer"
               title="إدارة باركود الأصناف"
             >
               <QrCode className="w-3.5 h-3.5" />
@@ -465,7 +475,7 @@ export function HoneywellView({
             <option value={2} className="text-slate-900">عد 2</option>
             <option value={3} className="text-slate-900">عد 3</option>
           </select>
-          <div className={online ? 'text-teal-300' : 'text-rose-300'}>
+          <div className={online ? 'text-sky-300' : 'text-rose-300'}>
             {online ? <Wifi className="w-4 h-4" /> : <WifiOff className="w-4 h-4" />}
           </div>
         </div>
@@ -476,7 +486,7 @@ export function HoneywellView({
         <div className="bg-white border border-slate-300 rounded-xl p-2.5 flex flex-wrap items-center gap-2.5">
           <div className="flex-1 min-w-[120px] h-2 bg-slate-200 rounded-full overflow-hidden">
             <div
-              className="h-full bg-brand transition-all"
+              className="h-full bg-[#2E3A87] transition-all"
               style={{
                 width: `${filteredItems.length ? Math.min(100, Math.round((countedInList / filteredItems.length) * 100)) : 0}%`,
               }}
@@ -485,7 +495,7 @@ export function HoneywellView({
           <span className="ltr-code text-xs font-mono font-bold text-slate-900 tabular-nums">
             {filteredItems.length ? Math.round((countedInList / filteredItems.length) * 100) : 0}%
           </span>
-          <label className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-teal-50 border border-teal-200 text-[11px] font-bold text-teal-900 cursor-pointer">
+          <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#E8EBF7] border border-[#2E3A87]/25 text-[11px] font-bold text-[#1E2761] cursor-pointer">
             <input
               type="checkbox"
               checked={consolidate}
@@ -493,7 +503,7 @@ export function HoneywellView({
                 setConsolidate(e.target.checked);
                 resetCardState();
               }}
-              className="w-3.5 h-3.5 accent-teal-700"
+              className="w-3.5 h-3.5 accent-[#2E3A87]"
             />
             <Layers className="w-3.5 h-3.5" />
             <span>دمج</span>

@@ -22,6 +22,7 @@ import {
   ClipboardList,
   FolderUp,
   ShieldCheck,
+  Tag,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -47,6 +48,7 @@ import { HoneywellView } from './components/HoneywellView.tsx';
 import { PaperManualView } from './components/PaperManualView.tsx';
 import { ItemLookupView } from './components/ItemLookupView.tsx';
 import { ItemBarcodesView } from './components/ItemBarcodesView.tsx';
+import { ItemLabelsView } from './components/ItemLabelsView.tsx';
 import { LocationsView } from './components/LocationsView.tsx';
 import { ManualCountView } from './components/ManualCountView.tsx';
 import { VarianceReviewView } from './components/VarianceReviewView.tsx';
@@ -65,6 +67,7 @@ type ViewId =
   | 'paper'
   | 'lookup'
   | 'barcodes'
+  | 'labels'
   | 'variance'
   | 'locations'
   | 'manual'
@@ -419,11 +422,12 @@ export default function App() {
       icon: ClipboardList,
       items: [
         { id: 'method', label: 'اختيار نطاق الجرد', shortLabel: 'الجرد', icon: Compass, screen: 'inventory', show: can('inventory', 'view'), needsCycle: true },
-        { id: 'honeywell', label: 'جرد السكنر', shortLabel: 'سكنر', icon: ScanBarcode, screen: 'inventory', show: features.handheld && can('inventory', 'view'), needsCycle: true },
+        { id: 'honeywell', label: 'جرد الهاند هيلد', shortLabel: 'هاند هيلد', icon: ScanBarcode, screen: 'inventory', show: features.handheld && can('inventory', 'view'), needsCycle: true },
         { id: 'paper', label: 'كشوف الجرد والطباعة', shortLabel: 'ورقي', icon: Printer, screen: 'paper', show: features.paper && can('paper', 'view'), needsCycle: true },
         { id: 'lookup', label: 'بحث الصنف والموقع', shortLabel: 'بحث', icon: Search, screen: 'lookup', show: features.lookup && can('lookup', 'view'), needsCycle: true },
         { id: 'locations', label: 'إدارة اللوكيشنات', shortLabel: 'مواقع', icon: MapPin, screen: 'locations', show: can('locations', 'view'), needsCycle: true },
         { id: 'barcodes', label: 'إدارة الباركود', shortLabel: 'باركود', icon: QrCode, screen: 'barcodes', show: can('barcodes', 'view') },
+        { id: 'labels', label: 'ليبل وكروت الأصناف', shortLabel: 'ليبل', icon: Tag, screen: 'barcodes', show: can('barcodes', 'view') || can('paper', 'view') || can('lookup', 'view') },
       ],
     },
     {
@@ -554,7 +558,7 @@ export default function App() {
           sidebarOpen ? 'translate-x-0' : 'translate-x-full lg:translate-x-0'
         }`}
       >
-        <div className="h-16 px-4 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
+        <div className="h-20 px-4 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
           <button
             type="button"
             onClick={() => goTo(isPreparerOnly ? 'honeywell' : 'overview')}
@@ -563,7 +567,7 @@ export default function App() {
             <img
               src={activeLogo}
               alt={activeBrand}
-              className="h-9 w-auto max-w-[140px] object-contain shrink-0"
+              className="h-14 w-auto max-w-[215px] object-contain shrink-0"
             />
           </button>
           <button
@@ -666,7 +670,7 @@ export default function App() {
 
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="no-print sticky top-0 z-20 h-16 bg-white border-b border-slate-200 px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-3">
+        <header className="no-print sticky top-0 z-20 h-[70px] bg-white border-b border-slate-200 px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 flex-1 min-w-0">
             <button
               type="button"
@@ -680,7 +684,7 @@ export default function App() {
             <img
               src={activeLogo}
               alt={activeBrand}
-              className="h-8 w-auto max-w-[125px] object-contain lg:hidden shrink-0"
+              className="h-12 w-auto max-w-[190px] object-contain lg:hidden shrink-0"
             />
           </div>
 
@@ -779,6 +783,7 @@ export default function App() {
               companyNameOverride={settings.companyName}
               branchName={settings.branchName}
               companyLogo={activeLogo}
+              printTemplate={settings.printTemplate}
               onNotice={showNotice}
               onRefreshCycle={() => loadCycles(cycleInfo.cycle.id, true)}
               onOpenVariance={() => goTo('variance')}
@@ -804,6 +809,15 @@ export default function App() {
             <ItemBarcodesView
               user={user}
               cycleInfo={cycleInfo}
+              onNotice={showNotice}
+            />
+          )}
+
+          {view === 'labels' && (can('barcodes', 'view') || can('paper', 'view') || can('lookup', 'view')) && (
+            <ItemLabelsView
+              cycleInfo={cycleInfo}
+              zones={settings.zones}
+              companyLogo={activeLogo}
               onNotice={showNotice}
             />
           )}

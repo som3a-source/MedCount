@@ -403,6 +403,88 @@ export interface AppFeatures {
   consolidateShelfStockDefault: boolean;
 }
 
+export type PrintSplitMode = 'prefix5' | 'none' | 'exact';
+export type PrintLogoSize = 'sm' | 'md' | 'lg';
+export type PrintNameAlign = 'left' | 'center' | 'right';
+
+export interface PrintTemplateConfig {
+  titlePrefix: string;
+  headerNote: string;
+  footerNote: string;
+  splitMode: PrintSplitMode;
+  defaultPerPage: number;
+  defaultOrientation: 'landscape' | 'portrait';
+  logoSize: PrintLogoSize;
+  fontSizePx: number;
+  headerFontSizePx: number;
+  rowPaddingY: number;
+  allBold: boolean;
+  singleLineName: boolean;
+  nameAlign: PrintNameAlign;
+  showSeq: boolean;
+  showCode: boolean;
+  showName: boolean;
+  showLocation: boolean;
+  showBalance: boolean;
+  showQty: boolean;
+  showNotes: boolean;
+  widthSeq: number;
+  widthCode: number;
+  widthName: number;
+  widthLocation: number;
+  widthBalance: number;
+  widthQty: number;
+  widthNotes: number;
+  labelSeq: string;
+  labelCode: string;
+  labelName: string;
+  labelLocation: string;
+  labelBalance: string;
+  labelQty: string;
+  labelNotes: string;
+  sigRightLabel: string;
+  sigLeftLabel: string;
+}
+
+export const DEFAULT_PRINT_TEMPLATE: PrintTemplateConfig = {
+  titlePrefix: 'جرد',
+  headerNote: '',
+  footerNote: '',
+  splitMode: 'prefix5',
+  defaultPerPage: 25,
+  defaultOrientation: 'landscape',
+  logoSize: 'lg',
+  fontSizePx: 10,
+  headerFontSizePx: 10,
+  rowPaddingY: 4,
+  allBold: true,
+  singleLineName: true,
+  nameAlign: 'left',
+  showSeq: true,
+  showCode: true,
+  showName: true,
+  showLocation: true,
+  showBalance: true,
+  showQty: true,
+  showNotes: true,
+  widthSeq: 4,
+  widthCode: 10,
+  widthName: 40,
+  widthLocation: 18,
+  widthBalance: 8,
+  widthQty: 7,
+  widthNotes: 13,
+  labelSeq: '#',
+  labelCode: 'Code',
+  labelName: 'Name',
+  labelLocation: 'Location',
+  labelBalance: 'Bal',
+  labelQty: 'Qty',
+  labelNotes: 'Notes',
+  sigRightLabel: 'توقيع المحضر',
+  sigLeftLabel: 'توقيع المراجع',
+};
+
 export interface AppSettings {
   brandName: string;
   companyName: string;
@@ -415,6 +497,7 @@ export interface AppSettings {
   customFields: CustomFieldDef[];
   zones: ZoneDefinition[];
   features: AppFeatures;
+  printTemplate?: PrintTemplateConfig;
 }
 
 export const OFFICIAL_LOGO_PATH = '/ibn-sina-logo.jpg';
@@ -447,6 +530,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     beepOnScan: true,
     consolidateShelfStockDefault: false,
   },
+  printTemplate: DEFAULT_PRINT_TEMPLATE,
 };
 
 // --- Granular RBAC Permissions ---
@@ -483,7 +567,7 @@ export const PERMISSION_SCREENS: { id: PermissionScreen; label: string }[] = [
   { id: 'overview', label: 'لوحة التحكم' },
   { id: 'import', label: 'الملفات والبيانات (Excel)' },
   { id: 'inventory', label: 'إدارة الجرد' },
-  { id: 'handheld', label: 'جرد الاسكنر (Handheld)' },
+  { id: 'handheld', label: 'جرد الهاند هيلد (Handheld)' },
   { id: 'paper', label: 'كشوف الجرد (ورقي / PDF)' },
   { id: 'lookup', label: 'بحث الصنف' },
   { id: 'barcodes', label: 'إدارة الباركود' },

@@ -96,11 +96,11 @@ export function AuthScreen({
     <div className="min-h-screen bg-[#F4F6FA] flex flex-col items-center justify-center p-4">
       <div className="w-full max-w-sm bg-white border border-slate-200 rounded-2xl p-6 space-y-5 shadow-sm">
         <div className="flex flex-col items-center gap-2 text-center">
-          <div className="w-full max-w-[220px] h-16 flex items-center justify-center bg-white rounded-xl px-2">
+          <div className="w-full max-w-[270px] h-22 flex items-center justify-center bg-white rounded-xl px-2">
             <img
               src={resolvedLogo}
               alt={resolvedBrand}
-              className="max-h-14 w-auto object-contain"
+              className="max-h-20 w-auto object-contain"
             />
           </div>
           <h1 className="text-base font-bold text-[#2E3A87] tracking-tight">

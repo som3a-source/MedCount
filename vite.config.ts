@@ -13,17 +13,17 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
         includeAssets: ['apple-touch-icon.png', 'ibn-sina-logo.jpg'],
         manifest: {
           id: '/',
-          name: 'MedCount Pro — ابن سينا فارما',
-          short_name: 'MedCount',
-          description: 'نظام الجرد الذكي للمستودعات — ابن سينا فارما',
-          theme_color: '#0F766E',
-          background_color: '#EEF2F6',
+          name: 'ibnsina pharma — نظام إدارة وجرد المخازن',
+          short_name: 'ibnsina pharma',
+          description: 'نظام إدارة وتنفيذ جرد المخازن — ibnsina pharma',
+          theme_color: '#2E3A87',
+          background_color: '#F4F6FA',
           display: 'standalone',
           orientation: 'portrait-primary',
           lang: 'ar',

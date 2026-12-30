@@ -477,8 +477,8 @@ export function resolveSafeFile(fileId: string): string {
   return resolved;
 }
 
-import type { AppSettings, ZoneDefinition } from '../src/shared/types.ts';
-import { DEFAULT_APP_SETTINGS, DEFAULT_ZONE_DEFINITIONS } from '../src/shared/types.ts';
+import type { AppSettings, PrintTemplateConfig, ZoneDefinition } from '../src/shared/types.ts';
+import { DEFAULT_APP_SETTINGS, DEFAULT_PRINT_TEMPLATE, DEFAULT_ZONE_DEFINITIONS } from '../src/shared/types.ts';
 
 function sanitizeLogoDataUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -527,10 +527,83 @@ function sanitizeZones(raw: unknown, fallback: ZoneDefinition[]): ZoneDefinition
   return out;
 }
 
+function sanitizePrintTemplate(raw: unknown, fallback: PrintTemplateConfig): PrintTemplateConfig {
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const str = (v: unknown, fb: string, max = 80) =>
+    v !== undefined && v !== null ? String(v).trim().slice(0, max) : fb;
+  const bool = (v: unknown, fb: boolean) => (typeof v === 'boolean' ? v : fb);
+  const splitMode = ['prefix5', 'none', 'exact'].includes(String(src.splitMode ?? fallback.splitMode))
+    ? (String(src.splitMode ?? fallback.splitMode) as PrintTemplateConfig['splitMode'])
+    : fallback.splitMode;
+  const defaultOrientation = ['landscape', 'portrait'].includes(String(src.defaultOrientation ?? fallback.defaultOrientation))
+    ? (String(src.defaultOrientation ?? fallback.defaultOrientation) as PrintTemplateConfig['defaultOrientation'])
+    : fallback.defaultOrientation;
+  const logoSize = ['sm', 'md', 'lg'].includes(String(src.logoSize ?? fallback.logoSize))
+    ? (String(src.logoSize ?? fallback.logoSize) as PrintTemplateConfig['logoSize'])
+    : fallback.logoSize;
+  const nameAlign = ['left', 'center', 'right'].includes(String(src.nameAlign ?? fallback.nameAlign))
+    ? (String(src.nameAlign ?? fallback.nameAlign) as PrintTemplateConfig['nameAlign'])
+    : fallback.nameAlign;
+  const clampNum = (v: unknown, fb: number, min: number, max: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= min && n <= max ? Math.round(n * 10) / 10 : fb;
+  };
+  const perPageNum = Number(src.defaultPerPage);
+  const defaultPerPage = Number.isFinite(perPageNum) && perPageNum >= 0 && perPageNum <= 200 ? Math.round(perPageNum) : fallback.defaultPerPage;
+  const fontSizePx = Math.round(clampNum(src.fontSizePx, fallback.fontSizePx, 7, 16));
+  const headerFontSizePx = Math.round(clampNum(src.headerFontSizePx, fallback.headerFontSizePx, 7, 16));
+  const rowPaddingY = Math.round(clampNum(src.rowPaddingY, fallback.rowPaddingY, 1, 12));
+
+  return {
+    titlePrefix: str(src.titlePrefix, fallback.titlePrefix, 60) || DEFAULT_PRINT_TEMPLATE.titlePrefix,
+    headerNote: str(src.headerNote, fallback.headerNote, 160),
+    footerNote: str(src.footerNote, fallback.footerNote, 160),
+    splitMode,
+    defaultPerPage,
+    defaultOrientation,
+    logoSize,
+    fontSizePx,
+    headerFontSizePx,
+    rowPaddingY,
+    allBold: bool(src.allBold, fallback.allBold),
+    singleLineName: bool(src.singleLineName, fallback.singleLineName),
+    nameAlign,
+    showSeq: bool(src.showSeq, fallback.showSeq),
+    showCode: bool(src.showCode, fallback.showCode),
+    showName: bool(src.showName, fallback.showName),
+    showLocation: bool(src.showLocation, fallback.showLocation),
+    showBalance: bool(src.showBalance, fallback.showBalance),
+    showQty: bool(src.showQty, fallback.showQty),
+    showNotes: bool(src.showNotes, fallback.showNotes),
+    widthSeq: clampNum(src.widthSeq, fallback.widthSeq, 2, 20),
+    widthCode: clampNum(src.widthCode, fallback.widthCode, 5, 30),
+    widthName: clampNum(src.widthName, fallback.widthName, 15, 70),
+    widthLocation: clampNum(src.widthLocation, fallback.widthLocation, 8, 35),
+    widthBalance: clampNum(src.widthBalance, fallback.widthBalance, 4, 25),
+    widthQty: clampNum(src.widthQty, fallback.widthQty, 4, 25),
+    widthNotes: clampNum(src.widthNotes, fallback.widthNotes, 5, 35),
+    labelSeq: str(src.labelSeq, fallback.labelSeq, 16) || '#',
+    labelCode: str(src.labelCode, fallback.labelCode, 20) || 'Code',
+    labelName: str(src.labelName, fallback.labelName, 24) || 'Name',
+    labelLocation: str(src.labelLocation, fallback.labelLocation, 24) || 'Location',
+    labelBalance: str(src.labelBalance, fallback.labelBalance, 16) || 'Bal',
+    labelQty: str(src.labelQty, fallback.labelQty, 16) || 'Qty',
+    labelNotes: str(src.labelNotes, fallback.labelNotes, 20) || 'Notes',
+    sigRightLabel: str(src.sigRightLabel, fallback.sigRightLabel, 40) || DEFAULT_PRINT_TEMPLATE.sigRightLabel,
+    sigLeftLabel: str(src.sigLeftLabel, fallback.sigLeftLabel, 40) || DEFAULT_PRINT_TEMPLATE.sigLeftLabel,
+  };
+}
+
 export function getAppSettings(): AppSettings {
   try {
     const row = db.prepare("SELECT value FROM app_settings WHERE key = 'owner_settings'").get();
-    if (!row || !row.value) return { ...DEFAULT_APP_SETTINGS, zones: DEFAULT_ZONE_DEFINITIONS };
+    if (!row || !row.value) {
+      return {
+        ...DEFAULT_APP_SETTINGS,
+        zones: DEFAULT_ZONE_DEFINITIONS,
+        printTemplate: { ...DEFAULT_PRINT_TEMPLATE },
+      };
+    }
     const parsed = JSON.parse(String(row.value)) as Partial<AppSettings>;
     return {
       ...DEFAULT_APP_SETTINGS,
@@ -550,9 +623,14 @@ export function getAppSettings(): AppSettings {
         Array.isArray(parsed.zones) && parsed.zones.length > 0
           ? sanitizeZones(parsed.zones, DEFAULT_ZONE_DEFINITIONS)
           : DEFAULT_ZONE_DEFINITIONS,
+      printTemplate: sanitizePrintTemplate(parsed.printTemplate, DEFAULT_PRINT_TEMPLATE),
     };
   } catch {
-    return { ...DEFAULT_APP_SETTINGS, zones: DEFAULT_ZONE_DEFINITIONS };
+    return {
+      ...DEFAULT_APP_SETTINGS,
+      zones: DEFAULT_ZONE_DEFINITIONS,
+      printTemplate: { ...DEFAULT_PRINT_TEMPLATE },
+    };
   }
 }
 
@@ -576,6 +654,10 @@ export function saveAppSettings(next: Partial<AppSettings>): AppSettings {
     customLinks: Array.isArray(next.customLinks) ? next.customLinks : cur.customLinks,
     customFields: Array.isArray(next.customFields) ? next.customFields : cur.customFields,
     zones: next.zones !== undefined ? sanitizeZones(next.zones, cur.zones) : cur.zones,
+    printTemplate:
+      next.printTemplate !== undefined
+        ? sanitizePrintTemplate(next.printTemplate, cur.printTemplate || DEFAULT_PRINT_TEMPLATE)
+        : cur.printTemplate || { ...DEFAULT_PRINT_TEMPLATE },
   };
   db.prepare(`
     INSERT INTO app_settings(key, value) VALUES('owner_settings', ?)

@@ -53,8 +53,20 @@ export function invalidateCycleCache(cycleId?: number): void {
   }
 }
 
+export interface StockPairEntry {
+  location: string;
+  qty: number;
+}
+
 export function consolidateShelfStockRows<
-  T extends { code: string; location: string; qtyNum: number; mergedStockNote?: string }
+  T extends {
+    code: string;
+    location: string;
+    qtyNum: number;
+    shelfQtyNum?: number;
+    stockEntries?: StockPairEntry[];
+    mergedStockNote?: string;
+  }
 >(rows: T[], zones: ZoneDefinition[]): T[] {
   const byCode = new Map<string, T[]>();
   for (const r of rows) {
@@ -89,12 +101,19 @@ export function consolidateShelfStockRows<
       continue;
     }
     const primary = { ...shelves[0] };
-    const extraStockQty = stocks.reduce((sum, s) => sum + (Number.isFinite(s.qtyNum) ? s.qtyNum : 0), 0);
-    primary.qtyNum = Math.round(((Number.isFinite(primary.qtyNum) ? primary.qtyNum : 0) + extraStockQty) * 1000) / 1000;
-    const stockSummary = stocks
-      .map((s) => `${s.location}${Number.isFinite(s.qtyNum) ? `(${s.qtyNum})` : ''}`)
-      .join('+');
-    primary.mergedStockNote = stockSummary ? `+Stock: ${stockSummary}` : '';
+    const shelfOwnQty = Number.isFinite(primary.qtyNum) ? primary.qtyNum : 0;
+    const stockEntries: StockPairEntry[] = stocks.map((s) => ({
+      location: String(s.location || ''),
+      qty: Math.round((Number.isFinite(s.qtyNum) ? s.qtyNum : 0) * 1000) / 1000,
+    }));
+    const extraStockQty = stockEntries.reduce((sum, s) => sum + s.qty, 0);
+    primary.shelfQtyNum = Math.round(shelfOwnQty * 1000) / 1000;
+    primary.stockEntries = stockEntries;
+    primary.qtyNum = Math.round((shelfOwnQty + extraStockQty) * 1000) / 1000;
+    // Keep mergedStockNote clean (no "Stock:" label)
+    primary.mergedStockNote = stockEntries
+      .map((s) => `${s.location} (${s.qty})`)
+      .join(' · ');
     out.push(primary);
     // Keep any additional distinct shelves or unclassified locations so nothing is dropped
     for (let i = 1; i < shelves.length; i++) out.push(shelves[i]);
@@ -540,15 +559,30 @@ export function queryItems(params: {
   const where = ["r.cycle = ?", "r.error = ''"];
   const args: unknown[] = [cycleId];
   // When consolidating shelf+stock, load full matching code sets before filtering by selected shelf locations
+  const normalizedPrefixes = prefixes.map((p) => p.trim().toUpperCase()).filter(Boolean);
   if (!consolidate) {
-    if (prefixes.length > 0 && locations.length > 0) {
-      where.push(
-        `(substr(upper(r.location), 1, 5) IN (${prefixes.map(() => '?').join(',')}) OR r.location IN (${locations.map(() => '?').join(',')}))`
-      );
-      args.push(...prefixes.map((p) => p.toUpperCase()), ...locations);
-    } else if (prefixes.length > 0) {
-      where.push(`substr(upper(r.location), 1, 5) IN (${prefixes.map(() => '?').join(',')})`);
-      args.push(...prefixes.map((p) => p.toUpperCase()));
+    const buildPrefixClause = (list: string[]) => {
+      const conds: string[] = [];
+      const pArgs: unknown[] = [];
+      for (const p of list) {
+        if (p.length <= 2) {
+          conds.push('UPPER(r.location) LIKE ?');
+          pArgs.push(`${p}%`);
+        } else {
+          conds.push('substr(UPPER(r.location), 1, ?) = ?');
+          pArgs.push(p.length, p);
+        }
+      }
+      return { sql: `(${conds.join(' OR ')})`, pArgs };
+    };
+    if (normalizedPrefixes.length > 0 && locations.length > 0) {
+      const pc = buildPrefixClause(normalizedPrefixes);
+      where.push(`(${pc.sql} OR r.location IN (${locations.map(() => '?').join(',')}))`);
+      args.push(...pc.pArgs, ...locations);
+    } else if (normalizedPrefixes.length > 0) {
+      const pc = buildPrefixClause(normalizedPrefixes);
+      where.push(pc.sql);
+      args.push(...pc.pArgs);
     } else if (locations.length > 0) {
       where.push(`r.location IN (${locations.map(() => '?').join(',')})`);
       args.push(...locations);
@@ -652,14 +686,14 @@ export function queryItems(params: {
 
   const consolidated = consolidate ? consolidateShelfStockRows(rawItems, zones) : rawItems;
   const locSet = locations.length > 0 ? new Set(locations) : null;
-  const prefixSet = prefixes.length > 0 ? new Set(prefixes.map((p) => p.toUpperCase())) : null;
   const items: InventoryItem[] = [];
   for (const it of consolidated) {
     if (consolidate) {
-      const pMatch = prefixSet ? prefixSet.has(it.location.slice(0, 5).toUpperCase()) : false;
+      const up = it.location.toUpperCase();
+      const pMatch = normalizedPrefixes.length > 0 ? normalizedPrefixes.some((p) => up.startsWith(p)) : false;
       const lMatch = locSet ? locSet.has(it.location) : false;
-      if ((prefixSet || locSet) && !pMatch && !lMatch) continue;
-      if (!prefixSet && !locSet && location && it.location !== location) continue;
+      if ((normalizedPrefixes.length > 0 || locSet) && !pMatch && !lMatch) continue;
+      if (normalizedPrefixes.length === 0 && !locSet && location && it.location !== location) continue;
     }
     if (line && extractLine(it.location) !== line.toUpperCase()) continue;
 

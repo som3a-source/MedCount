@@ -94,7 +94,7 @@ export function MethodSelectionView({
           <img
             src={logoUrl || OFFICIAL_LOGO_PATH}
             alt="ibnsina pharma"
-            className="h-7 w-auto object-contain hidden sm:block shrink-0"
+            className="h-12 w-auto max-w-[195px] object-contain hidden sm:block shrink-0"
           />
           <h1 className="text-sm sm:text-base font-bold text-slate-900 truncate">
             اختيار نطاق وطريقة الجرد
@@ -180,7 +180,7 @@ export function MethodSelectionView({
           onChange={onSelectedLocationsChange}
           selectedPrefixes={selectedPrefixes}
           onSelectedPrefixesChange={onSelectedPrefixesChange}
-          title="حدد نطاق الجرد (المخزن بالكامل أو لاين محدد)"
+          title="حدد نطاق الجرد (المخزن بالكامل أو منطقة / عدة مناطق)"
         />
 
         <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -195,8 +195,8 @@ export function MethodSelectionView({
                   <ScanBarcode className="w-6 h-6" />
                 </div>
                 <div>
-                  <h4 className="text-base font-bold text-slate-900">جرد السكنر والهاند هيلد</h4>
-                  <p className="text-xs text-slate-500 mt-0.5">مسح باركود اللوكيشن والصنف</p>
+                  <h4 className="text-base font-bold text-slate-900">جرد الهاند هيلد (Handheld)</h4>
+                  <p className="text-xs text-slate-500 mt-0.5">مرتب باللوكيشن بالكامل وترتيب أبجدي</p>
                 </div>
               </div>
               <ArrowLeft className="w-5 h-5 text-[#2E3A87] shrink-0" />
