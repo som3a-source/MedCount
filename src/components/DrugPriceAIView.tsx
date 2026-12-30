@@ -45,6 +45,8 @@ function buildQuickLinks(q: string): { label: string; url: string }[] {
   ];
 }
 
+const sessionDrugCache = new Map<string, DrugAIInfo>();
+
 export function DrugPriceAIView({ initialQuery = '', initialCode = '', onNotice }: DrugPriceAIViewProps) {
   const [query, setQuery] = useState(initialQuery);
   const [loading, setLoading] = useState(false);
@@ -60,15 +62,23 @@ export function DrugPriceAIView({ initialQuery = '', initialCode = '', onNotice 
       return;
     }
     setQuery(q);
-    setLoading(true);
     setError('');
     setImgFailed(false);
+
+    const cacheKey = q.toLowerCase().replace(/\s+/g, ' ');
+    if (!force && sessionDrugCache.has(cacheKey)) {
+      setInfo(sessionDrugCache.get(cacheKey)!);
+      return;
+    }
+
+    setLoading(true);
     try {
       const res = await apiPost<DrugAIInfo>('/api/ai/drug-info', {
         query: q,
         code: codeHint || undefined,
         force,
       });
+      if (res.found) sessionDrugCache.set(cacheKey, res);
       setInfo(res);
       setHistory((prev) => {
         const next = [q, ...prev.filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 8);
@@ -119,9 +129,6 @@ export function DrugPriceAIView({ initialQuery = '', initialCode = '', onNotice 
           </div>
           <div>
             <h1 className="text-lg sm:text-xl font-bold text-slate-900">بحث أسعار وبدائل الأدوية (مصر)</h1>
-            <p className="text-xs text-slate-600">
-              مباشر وسريع عبر تسعيرة السوق المصري (DwaPrices / Drug Eye) · صورة الصنف · المادة الفعالة · البدائل تلقائياً
-            </p>
           </div>
         </div>
       </div>
@@ -154,23 +161,6 @@ export function DrugPriceAIView({ initialQuery = '', initialCode = '', onNotice 
           </button>
         </form>
 
-        {/* Direct Pharmacy Reference Sources (Always Available) */}
-        <div className="flex flex-wrap items-center gap-1.5 text-xs pt-1">
-          <span className="text-[11px] font-bold text-slate-500 ml-1">بحث مباشر في:</span>
-          {quickLinks.map((lk) => (
-            <a
-              key={lk.label}
-              href={lk.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#2E3A87]/25 bg-[#E8EBF7]/50 hover:bg-[#E8EBF7] text-[11px] font-bold text-[#1E2761]"
-            >
-              <span>{lk.label}</span>
-              <ExternalLink className="w-3 h-3 shrink-0" />
-            </a>
-          ))}
-        </div>
-
         {history.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5 text-xs pt-1 border-t border-slate-100">
             <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -192,8 +182,7 @@ export function DrugPriceAIView({ initialQuery = '', initialCode = '', onNotice 
       {loading && (
         <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-2">
           <RefreshCw className="w-7 h-7 text-[#2E3A87] mx-auto animate-spin" />
-          <div className="text-sm font-bold text-slate-900">جارٍ جلب السعر الحالي والمادة الفعالة والبدائل...</div>
-          <div className="text-xs text-slate-500">اتصال سريع بمصادر سوق الدواء المصري (DwaPrices / Drug Eye)</div>
+          <div className="text-sm font-bold text-slate-900">جارٍ جلب السعر والصورة والبدائل...</div>
         </div>
       )}
 

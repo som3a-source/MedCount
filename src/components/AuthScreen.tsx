@@ -123,7 +123,7 @@ export function AuthScreen({
               }`}
             >
               <ShieldCheck className="w-4 h-4 shrink-0" />
-              <span>الأدمن</span>
+              <span>أمين المخزن</span>
             </button>
             <button
               type="button"

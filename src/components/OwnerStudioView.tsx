@@ -570,6 +570,24 @@ export function OwnerStudioView({ settings, onSaved, onNotice, onRestored }: Own
             </label>
           ))}
         </div>
+
+        <div className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">جهاز الهاند هيلد الافتراضي</span>
+            <select
+              value={draft.defaultHandheldModel || 'eda52'}
+              onChange={(e) => setDraft({ ...draft, defaultHandheldModel: e.target.value })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+            >
+              <option value="eda52">Honeywell ScanPal EDA52</option>
+              <option value="eda51">Honeywell ScanPal EDA51</option>
+              <option value="eda61k">Honeywell ScanPal EDA61K</option>
+              <option value="ck65">Honeywell Dolphin CK65</option>
+              <option value="zebra_tc21">Zebra TC21 / TC26</option>
+              <option value="generic">ماسح عام / كاميرا الهاتف</option>
+            </select>
+          </label>
+        </div>
       </section>
 
       {/* 3b. Print Sheet / PDF Template Customization */}
@@ -638,24 +656,39 @@ export function OwnerStudioView({ settings, onSaved, onNotice, onRestored }: Own
               onChange={(e) => updatePrintTemplate({ defaultOrientation: e.target.value as PrintTemplateConfig['defaultOrientation'] })}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
             >
-              <option value="landscape">بالعرض (Landscape)</option>
               <option value="portrait">بالطول (Portrait)</option>
+              <option value="landscape">بالعرض (Landscape)</option>
             </select>
           </label>
 
           <label className="block">
-            <span className="block font-semibold text-slate-600 mb-1">عدد الأصناف بالصفحة</span>
+            <span className="block font-semibold text-slate-600 mb-1">طريقة تقسيم الورقة الافتراضية</span>
+            <select
+              value={pt.defaultPageUnit || 'lines'}
+              onChange={(e) => updatePrintTemplate({ defaultPageUnit: e.target.value as PrintTemplateConfig['defaultPageUnit'] })}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+            >
+              <option value="lines">حسب عدد السطور (الشلف + الاستوك)</option>
+              <option value="items">حسب عدد الأصناف</option>
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">
+              {pt.defaultPageUnit === 'items' ? 'عدد الأصناف بالصفحة' : 'عدد السطور بالصفحة'}
+            </span>
             <select
               value={pt.defaultPerPage}
               onChange={(e) => updatePrintTemplate({ defaultPerPage: Number(e.target.value) })}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono font-bold"
             >
-              <option value={15}>15 صنف</option>
-              <option value={20}>20 صنف</option>
-              <option value={25}>25 صنف</option>
-              <option value={30}>30 صنف</option>
-              <option value={40}>40 صنف</option>
-              <option value={50}>50 صنف</option>
+              <option value={15}>15 {pt.defaultPageUnit === 'items' ? 'صنف' : 'سطر'}</option>
+              <option value={20}>20 {pt.defaultPageUnit === 'items' ? 'صنف' : 'سطر'}</option>
+              <option value={25}>25 {pt.defaultPageUnit === 'items' ? 'صنف' : 'سطر'}</option>
+              <option value={30}>30 {pt.defaultPageUnit === 'items' ? 'صنف' : 'سطر'}</option>
+              <option value={35}>35 {pt.defaultPageUnit === 'items' ? 'صنف' : 'سطر'}</option>
+              <option value={40}>40 {pt.defaultPageUnit === 'items' ? 'صنف' : 'سطر'}</option>
+              <option value={50}>50 {pt.defaultPageUnit === 'items' ? 'صنف' : 'سطر'}</option>
               <option value={0}>الكل في ورقة واحدة</option>
             </select>
           </label>
@@ -675,36 +708,33 @@ export function OwnerStudioView({ settings, onSaved, onNotice, onRestored }: Own
 
           <label className="block">
             <span className="block font-semibold text-slate-600 mb-1">حجم خط البيانات (px)</span>
-            <input
-              type="number"
-              min={7}
-              max={16}
+            <FreeNumberInput
+              min={6}
+              max={20}
               value={pt.fontSizePx}
-              onChange={(e) => updatePrintTemplate({ fontSizePx: Math.max(7, Math.min(16, Number(e.target.value) || 10)) })}
+              onChange={(v) => updatePrintTemplate({ fontSizePx: v })}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
             />
           </label>
 
           <label className="block">
             <span className="block font-semibold text-slate-600 mb-1">حجم خط رؤوس الأعمدة (px)</span>
-            <input
-              type="number"
-              min={7}
-              max={16}
+            <FreeNumberInput
+              min={6}
+              max={20}
               value={pt.headerFontSizePx}
-              onChange={(e) => updatePrintTemplate({ headerFontSizePx: Math.max(7, Math.min(16, Number(e.target.value) || 10)) })}
+              onChange={(v) => updatePrintTemplate({ headerFontSizePx: v })}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
             />
           </label>
 
           <label className="block">
             <span className="block font-semibold text-slate-600 mb-1">ارتفاع الصف الداخلي (px)</span>
-            <input
-              type="number"
+            <FreeNumberInput
               min={1}
-              max={12}
+              max={16}
               value={pt.rowPaddingY}
-              onChange={(e) => updatePrintTemplate({ rowPaddingY: Math.max(1, Math.min(12, Number(e.target.value) || 4)) })}
+              onChange={(v) => updatePrintTemplate({ rowPaddingY: v })}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
             />
           </label>
@@ -758,6 +788,16 @@ export function OwnerStudioView({ settings, onSaved, onNotice, onRestored }: Own
               className="w-4 h-4 accent-[#0E7CC4]"
             />
             <span className="font-bold text-slate-900">الاسم والكود على سطر واحد</span>
+          </label>
+
+          <label className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-slate-100 cursor-pointer self-end">
+            <input
+              type="checkbox"
+              checked={pt.shadeStockRows !== false}
+              onChange={(e) => updatePrintTemplate({ shadeStockRows: e.target.checked })}
+              className="w-4 h-4 accent-slate-700"
+            />
+            <span className="font-bold text-slate-900">تظليل لوكيشن الاستوك رمادي فاتح</span>
           </label>
         </div>
 

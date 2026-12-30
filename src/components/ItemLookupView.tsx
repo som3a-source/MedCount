@@ -39,26 +39,48 @@ export function ItemLookupView({
   const [result, setResult] = useState<ItemLookupResult | null>(null);
   const [history, setHistory] = useState<string[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
+  const reqSeqRef = useRef(0);
 
-  async function runLookup(override?: string) {
+  async function runLookup(override?: string, keepFocus = true) {
     const q = (override !== undefined ? override : query).trim();
-    if (!q) return;
+    if (!q) {
+      setResult(null);
+      return;
+    }
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     try {
       const res = await apiFetch<ItemLookupResult>(
         `/api/item/lookup?cycle=${cycleInfo.cycle.id}&q=${encodeURIComponent(q)}`
       );
+      if (seq !== reqSeqRef.current) return;
       setResult(res);
-      setHistory((prev) => [q, ...prev.filter((x) => x !== q)].slice(0, 6));
+      if (keepFocus) {
+        setHistory((prev) => [q, ...prev.filter((x) => x !== q)].slice(0, 6));
+      }
     } catch (err) {
+      if (seq !== reqSeqRef.current) return;
       onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر البحث عن الصنف' });
     } finally {
-      setLoading(false);
-      setTimeout(() => {
-        inputRef.current?.select();
-      }, 40);
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+        if (keepFocus) {
+          setTimeout(() => {
+            inputRef.current?.select();
+          }, 40);
+        }
+      }
     }
   }
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (trimmed.length < 2) return;
+    const t = window.setTimeout(() => {
+      void runLookup(trimmed, false);
+    }, 220);
+    return () => window.clearTimeout(t);
+  }, [query, cycleInfo.cycle.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (initialQuery.trim()) {

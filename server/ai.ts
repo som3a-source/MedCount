@@ -31,6 +31,27 @@ interface DwaRecord {
 }
 
 let cachedSession: DwaSession | null = null;
+const MEM_CACHE_MAX = 300;
+const MEM_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const memDrugCache = new Map<string, { ts: number; data: DrugAIInfo }>();
+
+function readMemCache(key: string): DrugAIInfo | null {
+  const hit = memDrugCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.ts > MEM_CACHE_TTL_MS) {
+    memDrugCache.delete(key);
+    return null;
+  }
+  return { ...hit.data, sourceMode: 'cache' };
+}
+
+function writeMemCache(key: string, data: DrugAIInfo): void {
+  if (memDrugCache.size >= MEM_CACHE_MAX) {
+    const oldestKey = memDrugCache.keys().next().value;
+    if (oldestKey) memDrugCache.delete(oldestKey);
+  }
+  memDrugCache.set(key, { ts: Date.now(), data });
+}
 
 function safeHttpsUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -211,19 +232,53 @@ async function searchDwaPrices(query: string, retried = false): Promise<DwaRecor
 
 function buildSearchTerms(rawQuery: string): string[] {
   const clean = rawQuery
-    .replace(/[()[\],;]/g, ' ')
+    .replace(/[()[\],;/\\]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (!clean) return [];
-  const terms = [clean];
-  const words = clean.split(' ').filter((w) => w.length >= 2 && !/^\d+(mg|ml|gm|g|mcg|iu|tab|tabs|cap|caps|syr|amp)?$/i.test(w));
+  const terms: string[] = [clean];
+
+  const NOISE_RE = /^(\d+(\.\d+)?(mg|ml|gm|g|mcg|iu|l|%)?|tab|tabs|tablets?|cap|caps|capsules?|syr|syrup|susp|suspension|sol|solution|cream|gel|oint|ointment|drops?|amp|amps?|vial|vials?|f\.?c\.?|sr|xr|er|mr|od|bid|tid|box|pack|bottle|strip|gm|ml)$/i;
+  const words = clean.split(' ').filter((w) => w.length >= 2 && !NOISE_RE.test(w));
+
   if (words.length >= 2) {
     terms.push(words.slice(0, 2).join(' '));
   }
-  if (words.length >= 1 && words[0].length >= 3 && words[0].toLowerCase() !== clean.toLowerCase()) {
+  if (words.length >= 1 && words[0].length >= 2) {
     terms.push(words[0]);
   }
-  return Array.from(new Set(terms)).slice(0, 3);
+  // If mixed Arabic/English query, also try pure English or Arabic segments
+  const eng = clean.match(/[A-Za-z][A-Za-z0-9-]{2,}/g);
+  if (eng && eng.length > 0) {
+    terms.push(eng.slice(0, 2).join(' '));
+    terms.push(eng[0]);
+  }
+  const ar = clean.match(/[\u0600-\u06FF]{3,}/g);
+  if (ar && ar.length > 0) {
+    terms.push(ar.slice(0, 2).join(' '));
+    terms.push(ar[0]);
+  }
+  return Array.from(new Set(terms.map((t) => t.trim()).filter((t) => t.length >= 2))).slice(0, 5);
+}
+
+async function fetchMedPageImage(medId: string): Promise<string> {
+  if (!medId || !/^\d+$/.test(medId)) return '';
+  try {
+    const resp = await fetchWithTimeout(
+      `${DWA_BASE}/med.php?id=${medId}`,
+      { method: 'GET', headers: { 'User-Agent': DWA_UA } },
+      3000
+    );
+    if (!resp.ok) return '';
+    const html = await resp.text();
+    const og = html.match(/property=["']og:image["'][^>]*content=["']([^"']+)["']/i);
+    if (og?.[1]) return resolveDwaImage(og[1]);
+    const up = html.match(/src=["'](\/?upload\/[^"']+)["']/i);
+    if (up?.[1]) return resolveDwaImage(up[1]);
+    return '';
+  } catch {
+    return '';
+  }
 }
 
 function pickBestMatch(records: DwaRecord[], query: string): DwaRecord {
@@ -294,10 +349,19 @@ export async function lookupEgyptDrugWithAI(
   const externalLinks = buildExternalLinks(query);
   const nowStr = new Date().toISOString().slice(0, 16).replace('T', ' ');
 
-  // 1. Instant SQLite cache (unless user explicitly requested refresh)
+  // 1. Ultra-fast in-memory cache then SQLite cache (unless force refresh)
   if (!forceRefresh) {
+    const memHit = readMemCache(queryKey);
+    if (memHit && memHit.found) {
+      return {
+        ...memHit,
+        localPrice: localPrice || memHit.localPrice || '',
+        externalLinks,
+      };
+    }
     const cached = readCache(queryKey);
     if (cached && cached.found) {
+      writeMemCache(queryKey, cached);
       return {
         ...cached,
         localPrice: localPrice || cached.localPrice || '',
@@ -367,6 +431,11 @@ export async function lookupEgyptDrugWithAI(
     const oldPriceEgp = formatPriceEgp(primary.oldprice);
     const medUrl = primaryId ? `${DWA_BASE}/med.php?id=${primaryId}` : `${DWA_BASE}/`;
 
+    let resolvedImg = resolveDwaImage(primary.img);
+    if (!resolvedImg && primaryId) {
+      resolvedImg = await fetchMedPageImage(primaryId);
+    }
+
     const result: DrugAIInfo = {
       query,
       found: true,
@@ -378,11 +447,9 @@ export async function lookupEgyptDrugWithAI(
       priceEgp,
       oldPriceEgp: oldPriceEgp && oldPriceEgp !== priceEgp ? oldPriceEgp : undefined,
       localPrice: localPrice || undefined,
-      priceUpdatedNote: updatedDate
-        ? `سعر سوق الدواء المصري المباشر (آخر تحديث: ${updatedDate})`
-        : 'سعر سوق الدواء المصري المباشر (مطابق لتسعيرة Drug Eye / DwaPrices)',
+      priceUpdatedNote: updatedDate ? `آخر تحديث للسعر: ${updatedDate}` : '',
       indications: String(primary.description || '').trim(),
-      imageUrl: resolveDwaImage(primary.img),
+      imageUrl: resolvedImg,
       alternatives,
       sources: [
         { url: medUrl, title: 'DwaPrices مصر — صفحة الصنف' },
@@ -393,6 +460,7 @@ export async function lookupEgyptDrugWithAI(
       checkedAt: nowStr,
     };
 
+    writeMemCache(queryKey, result);
     writeCache(queryKey, result);
     return result;
   }

@@ -293,7 +293,7 @@ export interface CompareResult {
 
 export const ROLE_LABELS: Record<UserRole, string> = {
   owner: 'مدير النظام',
-  admin: 'الأدمن',
+  admin: 'أمين المخزن',
   supervisor: 'المشرف',
   counter1: 'المحضر',
   counter2: 'عد ثاني',
@@ -406,6 +406,7 @@ export interface AppFeatures {
 export type PrintSplitMode = 'prefix5' | 'none' | 'exact';
 export type PrintLogoSize = 'sm' | 'md' | 'lg';
 export type PrintNameAlign = 'left' | 'center' | 'right';
+export type PrintPageUnit = 'lines' | 'items';
 
 export interface PrintTemplateConfig {
   titlePrefix: string;
@@ -413,7 +414,9 @@ export interface PrintTemplateConfig {
   footerNote: string;
   splitMode: PrintSplitMode;
   defaultPerPage: number;
+  defaultPageUnit: PrintPageUnit;
   defaultOrientation: 'landscape' | 'portrait';
+  shadeStockRows: boolean;
   logoSize: PrintLogoSize;
   fontSizePx: number;
   headerFontSizePx: number;
@@ -451,8 +454,10 @@ export const DEFAULT_PRINT_TEMPLATE: PrintTemplateConfig = {
   headerNote: '',
   footerNote: '',
   splitMode: 'prefix5',
-  defaultPerPage: 25,
-  defaultOrientation: 'landscape',
+  defaultPerPage: 30,
+  defaultPageUnit: 'lines',
+  defaultOrientation: 'portrait',
+  shadeStockRows: true,
   logoSize: 'lg',
   fontSizePx: 10,
   headerFontSizePx: 10,

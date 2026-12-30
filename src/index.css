@@ -149,10 +149,19 @@
     word-break: break-word !important;
     overflow: visible !important;
   }
+  .stock-shade-row {
+    background-color: #e5e7eb !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
   .print-sheet:last-child {
     page-break-after: auto;
     break-after: auto;
   }
+}
+
+.stock-shade-row {
+  background-color: #e5e7eb;
 }
 
 @media (prefers-reduced-motion: reduce) {

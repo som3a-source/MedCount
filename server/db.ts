@@ -349,23 +349,27 @@ export function initDatabase(): void {
   }
 
   const envAdminPass = (process.env.ADMIN_PASS || '').trim();
-  const existingAdmin = db.prepare('SELECT id FROM users WHERE username = ?').get('admin');
+  const existingAdmin = db.prepare('SELECT id, name FROM users WHERE username = ?').get('admin') as
+    | { id: number; name?: string }
+    | undefined;
   if (envAdminPass) {
     const { hash, salt } = hashPassword(envAdminPass);
     if (!existingAdmin) {
       db.prepare(
         'INSERT INTO users(username, name, role, pass_hash, salt, active, can_see_sys_qty, created) VALUES(?,?,?,?,?,1,1,?)'
-      ).run('admin', 'الأدمن', 'admin', hash, salt, nowStr());
+      ).run('admin', 'أمين المخزن', 'admin', hash, salt, nowStr());
     } else {
       db.prepare(
-        'UPDATE users SET pass_hash = ?, salt = ?, role = ?, active = 1, can_see_sys_qty = 1 WHERE id = ?'
-      ).run(hash, salt, 'admin', existingAdmin.id);
+        'UPDATE users SET pass_hash = ?, salt = ?, role = ?, name = ?, active = 1, can_see_sys_qty = 1 WHERE id = ?'
+      ).run(hash, salt, 'admin', existingAdmin.name === 'الأدمن' || existingAdmin.name === 'مدير النظام' ? 'أمين المخزن' : (existingAdmin.name || 'أمين المخزن'), existingAdmin.id);
     }
   } else if (!existingAdmin) {
     const { hash, salt } = hashPassword('1111');
     db.prepare(
       'INSERT INTO users(username, name, role, pass_hash, salt, active, can_see_sys_qty, created) VALUES(?,?,?,?,?,1,1,?)'
-    ).run('admin', 'الأدمن', 'admin', hash, salt, nowStr());
+    ).run('admin', 'أمين المخزن', 'admin', hash, salt, nowStr());
+  } else if (existingAdmin.name === 'الأدمن' || existingAdmin.name === 'مدير النظام') {
+    db.prepare('UPDATE users SET name = ? WHERE id = ?').run('أمين المخزن', existingAdmin.id);
   }
 
   const existingPrep = db.prepare('SELECT id FROM users WHERE username = ?').get('prep');
@@ -565,13 +569,18 @@ function sanitizePrintTemplate(raw: unknown, fallback: PrintTemplateConfig): Pri
   const headerFontSizePx = Math.round(clampNum(src.headerFontSizePx, fallback.headerFontSizePx, 7, 16));
   const rowPaddingY = Math.round(clampNum(src.rowPaddingY, fallback.rowPaddingY, 1, 12));
 
+  const defaultPageUnit: PrintTemplateConfig['defaultPageUnit'] =
+    src.defaultPageUnit === 'items' ? 'items' : src.defaultPageUnit === 'lines' ? 'lines' : fallback.defaultPageUnit;
+
   return {
     titlePrefix: str(src.titlePrefix, fallback.titlePrefix, 60) || DEFAULT_PRINT_TEMPLATE.titlePrefix,
     headerNote: str(src.headerNote, fallback.headerNote, 160),
     footerNote: str(src.footerNote, fallback.footerNote, 160),
     splitMode,
     defaultPerPage,
+    defaultPageUnit,
     defaultOrientation,
+    shadeStockRows: bool(src.shadeStockRows, fallback.shadeStockRows),
     logoSize,
     fontSizePx,
     headerFontSizePx,

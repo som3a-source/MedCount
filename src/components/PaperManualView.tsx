@@ -23,6 +23,7 @@ import {
   type AuthUser,
   type Cycle,
   type CycleInfo,
+  type PrintPageUnit,
   type PrintSplitMode,
   type PrintTemplateConfig,
   type UploadResponse,
@@ -78,6 +79,7 @@ interface PrintSheet {
   toLocation?: string;
   pageInGroup: number;
   groupPages: number;
+  startSeq?: number;
   items: PrintSheetItem[];
 }
 
@@ -85,6 +87,7 @@ interface PrintSheetPayload {
   cycle: Cycle;
   showQty: boolean;
   perPage: number;
+  pageUnit?: PrintPageUnit;
   splitByLoc: boolean;
   splitMode?: PrintSplitMode;
   consolidate?: boolean;
@@ -125,11 +128,13 @@ export function PaperManualView({
     ...(printTemplate || {}),
   };
   const [tab, setTab] = useState<'pdf' | 'upload' | 'manual'>('pdf');
-  const [perPage, setPerPage] = useState(initialTpl.defaultPerPage);
+  const [perPage, setPerPage] = useState(initialTpl.defaultPerPage ?? 30);
+  const [pageUnit, setPageUnit] = useState<PrintPageUnit>(initialTpl.defaultPageUnit || 'lines');
   const [splitMode, setSplitMode] = useState<PrintSplitMode>(initialTpl.splitMode || 'prefix5');
   const [showQty, setShowQty] = useState(!cycleInfo.blind && defaultShowQty);
   const [consolidate, setConsolidate] = useState(defaultConsolidate);
-  const [orientation, setOrientation] = useState<'landscape' | 'portrait'>(initialTpl.defaultOrientation || 'landscape');
+  const [orientation, setOrientation] = useState<'landscape' | 'portrait'>(initialTpl.defaultOrientation || 'portrait');
+  const [shadeStock, setShadeStock] = useState<boolean>(initialTpl.shadeStockRows !== false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [printData, setPrintData] = useState<PrintSheetPayload | null>(null);
   const [loadingPrint, setLoadingPrint] = useState(false);
@@ -198,6 +203,7 @@ export function PaperManualView({
         locations: selectedLocations.length > 0 ? selectedLocations : [],
         prefixes: selectedLocations.length > 0 ? [] : selectedPrefixes,
         perPage,
+        pageUnit,
         splitMode,
         splitByLoc: splitMode !== 'none',
         showQty: showQty && !cycleInfo.blind,
@@ -362,44 +368,59 @@ export function PaperManualView({
                   onChange={(e) => setOrientation(e.target.value as 'landscape' | 'portrait')}
                   className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
                 >
-                  <option value="landscape">بالعرض (Landscape)</option>
                   <option value="portrait">بالطول (Portrait)</option>
+                  <option value="landscape">بالعرض (Landscape)</option>
                 </select>
               </label>
 
               <label className="block">
-                <span className="block text-xs font-bold text-slate-700 mb-1">عدد الأصناف بالصفحة</span>
+                <span className="block text-xs font-bold text-slate-700 mb-1">طريقة التقسيم</span>
+                <select
+                  value={pageUnit}
+                  onChange={(e) => setPageUnit(e.target.value as PrintPageUnit)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
+                >
+                  <option value="lines">حسب عدد السطور (الشلف + الاستوك)</option>
+                  <option value="items">حسب عدد الأصناف</option>
+                </select>
+              </label>
+
+              <label className="block">
+                <span className="block text-xs font-bold text-slate-700 mb-1">
+                  {pageUnit === 'lines' ? 'عدد السطور بالورقة' : 'عدد الأصناف بالورقة'}
+                </span>
                 <select
                   value={perPage}
                   onChange={(e) => setPerPage(Number(e.target.value))}
                   className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-mono font-bold"
                 >
-                  <option value={15}>15 صنف</option>
-                  <option value={20}>20 صنف</option>
-                  <option value={25}>25 صنف</option>
-                  <option value={30}>30 صنف</option>
-                  <option value={40}>40 صنف</option>
-                  <option value={50}>50 صنف</option>
+                  <option value={15}>15 {pageUnit === 'lines' ? 'سطر' : 'صنف'}</option>
+                  <option value={20}>20 {pageUnit === 'lines' ? 'سطر' : 'صنف'}</option>
+                  <option value={25}>25 {pageUnit === 'lines' ? 'سطر' : 'صنف'}</option>
+                  <option value={30}>30 {pageUnit === 'lines' ? 'سطر' : 'صنف'}</option>
+                  <option value={35}>35 {pageUnit === 'lines' ? 'سطر' : 'صنف'}</option>
+                  <option value={40}>40 {pageUnit === 'lines' ? 'سطر' : 'صنف'}</option>
+                  <option value={50}>50 {pageUnit === 'lines' ? 'سطر' : 'صنف'}</option>
                   <option value={0}>الكل في ورقة واحدة</option>
+                </select>
+              </label>
+
+              <label className="block">
+                <span className="block text-xs font-bold text-slate-700 mb-1">فصل المواقع في الأوراق</span>
+                <select
+                  value={splitMode}
+                  onChange={(e) => setSplitMode(e.target.value as PrintSplitMode)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
+                >
+                  <option value="prefix5">حسب أول 5 أحرف</option>
+                  <option value="exact">كل موقع منفصل</option>
+                  <option value="none">بدون فصل</option>
                 </select>
               </label>
             </div>
 
-            <label className="block">
-              <span className="block text-xs font-bold text-slate-700 mb-1">فصل المواقع في الأوراق</span>
-              <select
-                value={splitMode}
-                onChange={(e) => setSplitMode(e.target.value as PrintSplitMode)}
-                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
-              >
-                <option value="prefix5">حسب أول 5 أحرف</option>
-                <option value="exact">كل موقع منفصل</option>
-                <option value="none">بدون فصل</option>
-              </select>
-            </label>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <label className="flex items-center gap-2 p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={showQty && !cycleInfo.blind}
@@ -410,7 +431,7 @@ export function PaperManualView({
                 <span className="text-xs font-bold text-slate-800">إظهار الرصيد الدفتري</span>
               </label>
 
-              <label className="flex items-center gap-2.5 p-3 rounded-xl border border-[#2E3A87]/30 bg-[#E8EBF7]/60 cursor-pointer">
+              <label className="flex items-center gap-2 p-3 rounded-xl border border-[#2E3A87]/30 bg-[#E8EBF7]/60 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={consolidate}
@@ -418,6 +439,16 @@ export function PaperManualView({
                   className="w-4 h-4 accent-[#2E3A87]"
                 />
                 <span className="text-xs font-bold text-[#1E2761]">دمج الشلف + الاستوك</span>
+              </label>
+
+              <label className="flex items-center gap-2 p-3 rounded-xl border border-slate-300 bg-slate-100 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={shadeStock}
+                  onChange={(e) => setShadeStock(e.target.checked)}
+                  className="w-4 h-4 accent-slate-700"
+                />
+                <span className="text-xs font-bold text-slate-800">تظليل الاستوك رمادي فاتح</span>
               </label>
             </div>
           </div>
@@ -617,7 +648,7 @@ export function PaperManualView({
                               style={{ paddingTop: `${padY}px`, paddingBottom: `${padY}px` }}
                               className={`border border-slate-700 px-1 text-center align-middle font-mono tabular-nums whitespace-nowrap ${weightClass}`}
                             >
-                              {(sheet.pageInGroup - 1) * (pd.perPage || 0) + i + 1}
+                              {(sheet.startSeq ?? ((sheet.pageInGroup - 1) * (pd.perPage || 0) + 1)) + i}
                             </td>
                           );
                         }
@@ -674,7 +705,9 @@ export function PaperManualView({
                                 {stockList.map((st, sIdx) => (
                                   <div
                                     key={`${st.location}-${sIdx}`}
-                                    className="px-1.5 flex items-center justify-center text-slate-800 ltr-code"
+                                    className={`px-1.5 flex items-center justify-center text-slate-900 ltr-code ${
+                                      shadeStock ? 'stock-shade-row bg-slate-200/80' : ''
+                                    }`}
                                     style={{ minHeight: `${subLineHeight}px`, paddingTop: `${Math.max(1, padY - 1)}px`, paddingBottom: `${Math.max(1, padY - 1)}px` }}
                                     dir="ltr"
                                   >
@@ -713,7 +746,9 @@ export function PaperManualView({
                                 {stockList.map((st, sIdx) => (
                                   <div
                                     key={`bal-${st.location}-${sIdx}`}
-                                    className="px-1 flex items-center justify-center text-slate-800 ltr-code"
+                                    className={`px-1 flex items-center justify-center text-slate-900 ltr-code ${
+                                      shadeStock ? 'stock-shade-row bg-slate-200/80' : ''
+                                    }`}
                                     style={{ minHeight: `${subLineHeight}px`, paddingTop: `${Math.max(1, padY - 1)}px`, paddingBottom: `${Math.max(1, padY - 1)}px` }}
                                     dir="ltr"
                                   >
@@ -1108,7 +1143,7 @@ export function PaperManualView({
 
             <div className="text-xs font-bold text-slate-600 tabular-nums">
               {orientation === 'landscape' ? 'بالعرض' : 'بالطول'} ·{' '}
-              {perPage > 0 ? `${perPage} صنف/ورقة` : 'الكل في ورقة'} ·{' '}
+              {perPage > 0 ? `${perPage} ${pageUnit === 'lines' ? 'سطر' : 'صنف'}/ورقة` : 'الكل في ورقة'} ·{' '}
               {splitMode === 'prefix5' ? 'فصل بأول 5 أحرف' : splitMode === 'exact' ? 'فصل كل موقع' : 'بدون فصل'}
             </div>
           </section>

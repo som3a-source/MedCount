@@ -1560,6 +1560,7 @@ function buildPrintSheetsPayload(
     prefixes: string[];
     line: string;
     perPage: number;
+    pageUnit?: 'lines' | 'items';
     splitByLoc: boolean;
     splitMode?: 'prefix5' | 'none' | 'exact';
     consolidate: boolean;
@@ -1574,6 +1575,10 @@ function buildPrintSheetsPayload(
   const showQty = !blind && params.showQtyFlag;
   const line = params.line.trim().toUpperCase();
   const perPage = params.perPage > 0 && params.perPage <= 200 ? params.perPage : 0;
+  const pageUnit: 'lines' | 'items' =
+    params.pageUnit === 'items' || params.pageUnit === 'lines'
+      ? params.pageUnit
+      : printTemplate.defaultPageUnit || 'lines';
   const prefixes = params.prefixes.map((p) => p.trim().toUpperCase()).filter(Boolean);
   const effectiveSplitMode: 'prefix5' | 'none' | 'exact' =
     params.splitMode && ['prefix5', 'none', 'exact'].includes(params.splitMode)
@@ -1715,32 +1720,50 @@ function buildPrintSheetsPayload(
     toLocation: string;
     pageInGroup: number;
     groupPages: number;
+    startSeq: number;
     items: typeof mappedRows;
   }[] = [];
+
   for (const [loc, list] of orderedEntries) {
-    if (perPage > 0 && list.length > perPage) {
-      const totalChunks = Math.ceil(list.length / perPage);
-      for (let i = 0; i < totalChunks; i++) {
-        const chunk = list.slice(i * perPage, (i + 1) * perPage);
-        sheets.push({
-          location: loc,
-          fromLocation: chunk[0]?.location || loc,
-          toLocation: chunk[chunk.length - 1]?.location || loc,
-          pageInGroup: i + 1,
-          groupPages: totalChunks,
-          items: chunk,
-        });
+    const chunks: (typeof mappedRows)[] = [];
+    if (perPage > 0) {
+      if (pageUnit === 'lines') {
+        let cur: typeof mappedRows = [];
+        let curLines = 0;
+        for (const item of list) {
+          const itemLines = 1 + (Array.isArray(item.stockEntries) ? item.stockEntries.length : 0);
+          if (cur.length > 0 && curLines + itemLines > perPage) {
+            chunks.push(cur);
+            cur = [item];
+            curLines = itemLines;
+          } else {
+            cur.push(item);
+            curLines += itemLines;
+          }
+        }
+        if (cur.length > 0) chunks.push(cur);
+      } else {
+        for (let i = 0; i < list.length; i += perPage) {
+          chunks.push(list.slice(i, i + perPage));
+        }
       }
     } else {
+      chunks.push(list);
+    }
+
+    let runningSeq = 1;
+    chunks.forEach((chunk, i) => {
       sheets.push({
         location: loc,
-        fromLocation: list[0]?.location || loc,
-        toLocation: list[list.length - 1]?.location || loc,
-        pageInGroup: 1,
-        groupPages: 1,
-        items: list,
+        fromLocation: chunk[0]?.location || loc,
+        toLocation: chunk[chunk.length - 1]?.location || loc,
+        pageInGroup: i + 1,
+        groupPages: chunks.length,
+        startSeq: runningSeq,
+        items: chunk,
       });
-    }
+      runningSeq += chunk.length;
+    });
   }
 
   const globalFromLocation = sheets[0]?.fromLocation || mappedRows[0]?.location || '';
@@ -1751,6 +1774,7 @@ function buildPrintSheetsPayload(
     scope: params.scope,
     showQty,
     perPage,
+    pageUnit,
     splitByLoc: effectiveSplitMode !== 'none',
     splitMode: effectiveSplitMode,
     consolidate: params.consolidate,
@@ -1776,6 +1800,8 @@ app.get('/api/print/sheets', requireAuth, (req: AuthedRequest, res) => {
     const splitMode = ['prefix5', 'none', 'exact'].includes(rawSplitMode)
       ? (rawSplitMode as 'prefix5' | 'none' | 'exact')
       : undefined;
+    const rawPageUnit = String(req.query.page_unit || req.query.pageUnit || '').trim();
+    const pageUnit = rawPageUnit === 'items' || rawPageUnit === 'lines' ? rawPageUnit : undefined;
     const payload = buildPrintSheetsPayload(
       {
         cycle: Number(req.query.cycle),
@@ -1785,6 +1811,7 @@ app.get('/api/print/sheets', requireAuth, (req: AuthedRequest, res) => {
         prefixes: prefixesParam ? prefixesParam.split(',').map((s) => s.trim()).filter(Boolean) : [],
         line: String(req.query.line || '').trim(),
         perPage: Number(req.query.per_page || 0),
+        pageUnit,
         splitByLoc: req.query.split_by_loc === '1',
         splitMode,
         consolidate: req.query.consolidate === '1',
@@ -1805,6 +1832,8 @@ app.post('/api/print/sheets', requireAuth, (req: AuthedRequest, res) => {
     const splitMode = ['prefix5', 'none', 'exact'].includes(rawSplitMode)
       ? (rawSplitMode as 'prefix5' | 'none' | 'exact')
       : undefined;
+    const rawPageUnit = String(b.pageUnit || b.page_unit || '').trim();
+    const pageUnit = rawPageUnit === 'items' || rawPageUnit === 'lines' ? rawPageUnit : undefined;
     const payload = buildPrintSheetsPayload(
       {
         cycle: Number(b.cycle),
@@ -1814,6 +1843,7 @@ app.post('/api/print/sheets', requireAuth, (req: AuthedRequest, res) => {
         prefixes: Array.isArray(b.prefixes) ? b.prefixes.map((s: unknown) => String(s || '').trim()).filter(Boolean) : [],
         line: String(b.line || '').trim(),
         perPage: Number(b.perPage ?? b.per_page ?? 0),
+        pageUnit,
         splitByLoc: b.splitByLoc !== undefined ? Boolean(b.splitByLoc) : b.split_by_loc === '1',
         splitMode,
         consolidate: Boolean(b.consolidate),
