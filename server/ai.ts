@@ -1,5 +1,36 @@
 import { GoogleGenAI } from '@google/genai';
+import { db } from './db.ts';
 import type { DrugAIAlternative, DrugAIInfo } from '../src/shared/types.ts';
+
+const DWA_BASE = 'https://dwaprices.com';
+const DWA_UA =
+  'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
+const CACHE_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+const SESSION_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
+interface DwaSession {
+  cookie: string;
+  csrf: string;
+  fetchedAt: number;
+}
+
+interface DwaRecord {
+  id?: number | string;
+  name?: string;
+  arabic?: string;
+  active?: string;
+  description?: string;
+  company?: string;
+  img?: string;
+  price?: number | string;
+  oldprice?: number | string;
+  units?: number | string;
+  Date_updated?: number | string;
+  visits?: number | string;
+  sold_times?: number | string;
+}
+
+let cachedSession: DwaSession | null = null;
 
 function safeHttpsUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -7,13 +38,214 @@ function safeHttpsUrl(raw: unknown): string {
   if (!trimmed) return '';
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-      return parsed.protocol === 'https:' ? parsed.toString() : '';
-    }
-    return '';
+    return parsed.protocol === 'https:' ? parsed.toString() : '';
   } catch {
     return '';
   }
+}
+
+function buildExternalLinks(query: string): { label: string; url: string }[] {
+  const enc = encodeURIComponent(query.trim());
+  return [
+    { label: 'Drug Eye', url: 'https://www.drugeye.pharorg.com/' },
+    { label: 'DwaPrices', url: `${DWA_BASE}/?q=${enc}` },
+    { label: 'Chefaa شفاء', url: `https://chefaa.com/eg-ar/now/search?q=${enc}` },
+    { label: 'Vezeeta فيزيتا', url: `https://www.vezeeta.com/ar/pharmacy/search?keyword=${enc}` },
+  ];
+}
+
+function formatPriceEgp(raw: unknown): string {
+  const n = Number(String(raw ?? '').replace(/[^0-9.]/g, ''));
+  if (!Number.isFinite(n) || n <= 0) return '';
+  return `${Number.isInteger(n) ? n : n.toFixed(2)} جنيه مصري`;
+}
+
+function formatDwaDate(raw: unknown): string {
+  const ts = Number(raw);
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  const d = new Date(ts * 1000);
+  const year = d.getUTCFullYear();
+  const maxYear = new Date().getUTCFullYear() + 1;
+  if (year < 2015 || year > maxYear) return '';
+  return d.toISOString().slice(0, 10);
+}
+
+function resolveDwaImage(imgRaw: unknown): string {
+  if (typeof imgRaw !== 'string') return '';
+  const clean = imgRaw.trim().replace(/^\/+/, '');
+  if (!clean) return '';
+  if (/^https?:\/\//i.test(clean)) return safeHttpsUrl(clean);
+  if (clean.includes('noimg') || clean.includes('default')) return '';
+  return safeHttpsUrl(`${DWA_BASE}/${clean}`);
+}
+
+function findLocalExcelPrice(query: string, itemCode?: string): string {
+  try {
+    const code = String(itemCode || '').trim();
+    if (code) {
+      const byCode = db
+        .prepare("SELECT last_price FROM items_master WHERE item_code = ? AND last_price <> '' LIMIT 1")
+        .get(code) as { last_price?: string } | undefined;
+      if (byCode?.last_price) return formatPriceEgp(byCode.last_price) || `${byCode.last_price} ج.م`;
+    }
+    const q = query.trim();
+    if (q.length >= 2) {
+      const byName = db
+        .prepare("SELECT last_price FROM items_master WHERE lower(name) LIKE lower(?) AND last_price <> '' LIMIT 1")
+        .get(`%${q.slice(0, 60)}%`) as { last_price?: string } | undefined;
+      if (byName?.last_price) return formatPriceEgp(byName.last_price) || `${byName.last_price} ج.م`;
+    }
+  } catch {
+    // ignore if table empty
+  }
+  return '';
+}
+
+function readCache(queryKey: string): DrugAIInfo | null {
+  try {
+    const row = db
+      .prepare('SELECT payload_json, updated_at FROM drug_price_cache WHERE query_key = ?')
+      .get(queryKey) as { payload_json?: string; updated_at?: number } | undefined;
+    if (!row?.payload_json || !row?.updated_at) return null;
+    if (Date.now() - row.updated_at > CACHE_TTL_MS) return null;
+    const parsed = JSON.parse(row.payload_json) as DrugAIInfo;
+    return { ...parsed, sourceMode: 'cache' };
+  } catch {
+    return null;
+  }
+}
+
+function writeCache(queryKey: string, payload: DrugAIInfo): void {
+  try {
+    db.prepare(
+      `INSERT INTO drug_price_cache(query_key, payload_json, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(query_key) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`
+    ).run(queryKey, JSON.stringify(payload), Date.now());
+  } catch {
+    // ignore cache write errors
+  }
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 5500): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function getDwaSession(forceNew = false): Promise<DwaSession> {
+  if (!forceNew && cachedSession && Date.now() - cachedSession.fetchedAt < SESSION_TTL_MS) {
+    return cachedSession;
+  }
+  const resp = await fetchWithTimeout(
+    `${DWA_BASE}/`,
+    {
+      method: 'GET',
+      headers: {
+        'User-Agent': DWA_UA,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      },
+    },
+    5500
+  );
+  if (!resp.ok) throw new Error(`DwaPrices HTTP ${resp.status}`);
+  const html = await resp.text();
+  const csrfMatch = html.match(/CSRF_TOKEN\s*=\s*["']([^"']+)["']/i);
+  const csrf = csrfMatch?.[1] || '';
+  if (!csrf) throw new Error('DwaPrices CSRF token missing');
+
+  const rawCookies =
+    typeof resp.headers.getSetCookie === 'function'
+      ? resp.headers.getSetCookie()
+      : (resp.headers.get('set-cookie') || '').split(/,(?=\s*[a-zA-Z0-9_-]+=)/);
+  const cookie = rawCookies
+    .map((c) => String(c || '').split(';')[0].trim())
+    .filter(Boolean)
+    .join('; ');
+
+  cachedSession = { cookie, csrf, fetchedAt: Date.now() };
+  return cachedSession;
+}
+
+async function searchDwaPrices(query: string, retried = false): Promise<DwaRecord[]> {
+  const q = query.trim().slice(0, 100);
+  if (q.length < 2) return [];
+  const sess = await getDwaSession(retried);
+
+  const body = new URLSearchParams({
+    action: 'search',
+    q,
+    csrf_token: sess.csrf,
+  });
+
+  const resp = await fetchWithTimeout(
+    `${DWA_BASE}/mainsearchz_api.php`,
+    {
+      method: 'POST',
+      headers: {
+        'User-Agent': DWA_UA,
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'X-Requested-With': 'XMLHttpRequest',
+        Origin: DWA_BASE,
+        Referer: `${DWA_BASE}/`,
+        ...(sess.cookie ? { Cookie: sess.cookie } : {}),
+      },
+      body: body.toString(),
+    },
+    5500
+  );
+
+  if (resp.status === 403 && !retried) {
+    return searchDwaPrices(q, true);
+  }
+  if (!resp.ok) {
+    throw new Error(`DwaPrices search HTTP ${resp.status}`);
+  }
+  const json = (await resp.json()) as { data?: DwaRecord[] };
+  return Array.isArray(json?.data) ? json.data : [];
+}
+
+function buildSearchTerms(rawQuery: string): string[] {
+  const clean = rawQuery
+    .replace(/[()[\],;]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return [];
+  const terms = [clean];
+  const words = clean.split(' ').filter((w) => w.length >= 2 && !/^\d+(mg|ml|gm|g|mcg|iu|tab|tabs|cap|caps|syr|amp)?$/i.test(w));
+  if (words.length >= 2) {
+    terms.push(words.slice(0, 2).join(' '));
+  }
+  if (words.length >= 1 && words[0].length >= 3 && words[0].toLowerCase() !== clean.toLowerCase()) {
+    terms.push(words[0]);
+  }
+  return Array.from(new Set(terms)).slice(0, 3);
+}
+
+function pickBestMatch(records: DwaRecord[], query: string): DwaRecord {
+  const qLower = query.toLowerCase().trim();
+  const exact = records.find(
+    (r) => String(r.name || '').toLowerCase() === qLower || String(r.arabic || '').toLowerCase() === qLower
+  );
+  if (exact) return exact;
+  const starts = records.find(
+    (r) =>
+      String(r.name || '').toLowerCase().startsWith(qLower) ||
+      String(r.arabic || '').toLowerCase().startsWith(qLower)
+  );
+  if (starts) return starts;
+  return records[0];
+}
+
+function extractPrimaryIngredientQuery(activeRaw: string): string {
+  const cleaned = String(activeRaw || '').trim();
+  if (!cleaned) return '';
+  const first = cleaned.split(/[+,/]/)[0] || '';
+  return first.replace(/\(.*?\)/g, '').replace(/\d+\s*(mg|ml|gm|g|mcg|iu)/gi, '').trim();
 }
 
 function extractJsonObject(text: string): Record<string, unknown> | null {
@@ -21,19 +253,15 @@ function extractJsonObject(text: string): Record<string, unknown> | null {
   if (!cleaned) return null;
   try {
     const direct = JSON.parse(cleaned);
-    if (direct && typeof direct === 'object' && !Array.isArray(direct)) {
-      return direct as Record<string, unknown>;
-    }
+    if (direct && typeof direct === 'object' && !Array.isArray(direct)) return direct as Record<string, unknown>;
   } catch {
-    // fallback to fence/brace extraction
+    // fallback
   }
   const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenced?.[1]) {
     try {
       const parsed = JSON.parse(fenced[1].trim());
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
     } catch {
       // continue
     }
@@ -43,9 +271,7 @@ function extractJsonObject(text: string): Record<string, unknown> | null {
   if (start !== -1 && end > start) {
     try {
       const parsed = JSON.parse(cleaned.slice(start, end + 1));
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
     } catch {
       return null;
     }
@@ -53,121 +279,237 @@ function extractJsonObject(text: string): Record<string, unknown> | null {
   return null;
 }
 
-export async function lookupEgyptDrugWithAI(queryRaw: string, itemCode?: string): Promise<DrugAIInfo> {
+export async function lookupEgyptDrugWithAI(
+  queryRaw: string,
+  itemCode?: string,
+  forceRefresh = false
+): Promise<DrugAIInfo> {
   const query = String(queryRaw || '').trim().slice(0, 140);
   if (!query) {
     throw new Error('يرجى إدخال اسم الصنف للبحث');
   }
 
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey) {
-    throw new Error('مفتاح الذكاء الاصطناعي (GEMINI_API_KEY) غير مهيأ على الخادم. يرجى التحقق من Settings > Secrets.');
+  const queryKey = query.toLowerCase().replace(/\s+/g, ' ');
+  const localPrice = findLocalExcelPrice(query, itemCode);
+  const externalLinks = buildExternalLinks(query);
+  const nowStr = new Date().toISOString().slice(0, 16).replace('T', ' ');
+
+  // 1. Instant SQLite cache (unless user explicitly requested refresh)
+  if (!forceRefresh) {
+    const cached = readCache(queryKey);
+    if (cached && cached.found) {
+      return {
+        ...cached,
+        localPrice: localPrice || cached.localPrice || '',
+        externalLinks,
+      };
+    }
   }
 
-  const ai = new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
-
-  const codeHint = itemCode && String(itemCode).trim() ? ` (Internal item code: ${String(itemCode).trim()})` : '';
-  const today = new Date().toISOString().slice(0, 10);
-
-  const prompt = `
-ابحث في مصادر سوق الدواء المصري الحالية (مثل dwaprices، chefaa، vezeeta، 19011، هيئة الدواء المصرية) عن أحدث معلومات رسمية ومتاحة حتى اليوم (${today}) للصنف الدوائي التالي في مصر:
-"${query}"${codeHint}
-
-أعد النتيجة كـ JSON فقط بدون أي نص خارج JSON، بالهيكل التالي بدقة:
-{
-  "found": true,
-  "tradeName": "الاسم التجاري الكامل بالإنجليزية مع التركيز والشكل",
-  "arabicName": "الاسم التجاري بالعربية",
-  "activeIngredient": "المادة الفعالة الدقيقة مع التركيز",
-  "dosageForm": "الشكل الصيدلي وحجم العبوة (مثال: 20 قرص / شراب 120 مل)",
-  "manufacturer": "الشركة المنتجة",
-  "priceEgp": "أحدث سعر رسمي في مصر بالجنيه المصري (مثال: 85 جنيه مصري)",
-  "priceUpdatedNote": "تاريخ أو ملاحظة آخر تحديث للسعر في مصر",
-  "indications": "ملخص مختصر بالعربية لدواعي الاستعمال",
-  "imageUrl": "رابط HTTPS مباشر لصورة عبوة الدواء من موقع موثوق (مثل chefaa أو dwaprices أو الموقع الرسمي) إن وجد، وإلا اتركه فارغاً",
-  "alternatives": [
-    {
-      "name": "اسم البديل التجاري في مصر",
-      "activeIngredient": "نفس المادة الفعالة والتركيز",
-      "priceEgp": "السعر التقريبي الأحدث في مصر بالجنيه",
-      "form": "الشكل الصيدلي",
-      "manufacturer": "الشركة",
-      "note": "مثيل مباشر أو بديل علاجي"
-    }
-  ]
-}
-
-شروط هامة:
-- ركّز حصراً على السوق المصري والأسعار الحديثة بالجنيه المصري (EGP).
-- أضف من 3 إلى 6 بدائل/مثائل حقيقية ومتوفرة في مصر بنفس المادة الفعالة (أو بديل علاجي قريب إذا لم يوجد مثيل).
-- لا تخترع رابط صورة غير حقيقي؛ إذا لم تعثر على رابط HTTPS مباشر لصورة العبوة فاجعل imageUrl نصاً فارغاً "".
-- إذا كان الصنف غير دوائي أو غير موجود بالسوق المصري فاجعل found: false واشرح ذلك بإيجاز في priceUpdatedNote.
-`.trim();
-
-  const interaction = await ai.interactions.create({
-    model: 'gemini-helium',
-    input: prompt,
-    system_instruction:
-      'You are an expert Egyptian pharmaceutical reference assistant. Always use Google Search to verify the latest Egyptian Drug Authority (EDA) / pharmacy market price in EGP, active ingredients, and available Egyptian substitutes. Output valid JSON only matching the requested schema.',
-    tools: [{ type: 'google_search' }],
-    generation_config: { thinking_level: 'low' },
-    store: false,
-  });
-
-  const rawText = interaction.output_text || '';
-  const parsed = extractJsonObject(rawText);
-
-  const sourcesMap = new Map<string, { url: string; title?: string }>();
-  for (const step of interaction.steps ?? []) {
-    if (step.type === 'model_output') {
-      for (const block of step.content ?? []) {
-        if (block.type === 'text') {
-          for (const ann of block.annotations ?? []) {
-            if (ann.type === 'url_citation' && ann.url) {
-              const safe = safeHttpsUrl(ann.url);
-              if (safe && !sourcesMap.has(safe)) {
-                sourcesMap.set(safe, { url: safe, title: ann.title ? String(ann.title).slice(0, 120) : undefined });
-              }
-            }
-          }
-        }
+  // 2. Live fast Egypt Drug Prices source (DwaPrices API — matches Drug Eye market prices, zero AI quota!)
+  let dwaRecords: DwaRecord[] = [];
+  let dwaError = '';
+  try {
+    const terms = buildSearchTerms(query);
+    for (const term of terms) {
+      const hits = await searchDwaPrices(term);
+      if (hits.length > 0) {
+        dwaRecords = hits;
+        break;
       }
     }
+  } catch (err) {
+    dwaError = err instanceof Error ? err.message : 'live_source_unavailable';
   }
 
-  const rawAlts = Array.isArray(parsed?.alternatives) ? parsed.alternatives : [];
-  const alternatives: DrugAIAlternative[] = rawAlts
-    .slice(0, 8)
-    .map((entry) => {
-      const a = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
+  if (dwaRecords.length > 0) {
+    const primary = pickBestMatch(dwaRecords, query);
+    const active = String(primary.active || '').trim();
+    const primaryId = String(primary.id ?? '');
+    const primaryNameLower = String(primary.name || '').toLowerCase();
+
+    // Fetch real Egyptian substitutes using the active ingredient (fast, non-blocking fallback)
+    let altRecords: DwaRecord[] = [];
+    const activeQuery = extractPrimaryIngredientQuery(active);
+    if (activeQuery && activeQuery.length >= 4) {
+      try {
+        altRecords = await searchDwaPrices(activeQuery);
+      } catch {
+        altRecords = [];
+      }
+    }
+
+    const seenNames = new Set<string>([primaryNameLower]);
+    const alternatives: DrugAIAlternative[] = [];
+
+    // First prefer true same-active-ingredient matches from the same company database
+    const combinedPool = [...dwaRecords, ...altRecords];
+    for (const r of combinedPool) {
+      const name = String(r.name || '').trim();
+      const id = String(r.id ?? '');
+      if (!name || id === primaryId || seenNames.has(name.toLowerCase())) continue;
+      seenNames.add(name.toLowerCase());
+      const sameActive =
+        active && String(r.active || '').trim().toLowerCase() === active.toLowerCase();
+      alternatives.push({
+        name,
+        activeIngredient: String(r.active || '').trim().slice(0, 160),
+        priceEgp: formatPriceEgp(r.price) || '—',
+        form: r.units ? `${r.units} وحدة` : '',
+        manufacturer: String(r.company || '').trim().slice(0, 80),
+        note: sameActive ? 'مثيل بنفس المادة الفعالة' : String(r.arabic || '').trim().slice(0, 90),
+      });
+      if (alternatives.length >= 8) break;
+    }
+
+    const updatedDate = formatDwaDate(primary.Date_updated);
+    const priceEgp = formatPriceEgp(primary.price) || 'غير محدد';
+    const oldPriceEgp = formatPriceEgp(primary.oldprice);
+    const medUrl = primaryId ? `${DWA_BASE}/med.php?id=${primaryId}` : `${DWA_BASE}/`;
+
+    const result: DrugAIInfo = {
+      query,
+      found: true,
+      tradeName: String(primary.name || query).trim(),
+      arabicName: String(primary.arabic || '').trim(),
+      activeIngredient: active,
+      dosageForm: primary.units ? `عدد الوحدات / الشرائط بالعبوة: ${primary.units}` : '',
+      manufacturer: String(primary.company || '').trim(),
+      priceEgp,
+      oldPriceEgp: oldPriceEgp && oldPriceEgp !== priceEgp ? oldPriceEgp : undefined,
+      localPrice: localPrice || undefined,
+      priceUpdatedNote: updatedDate
+        ? `سعر سوق الدواء المصري المباشر (آخر تحديث: ${updatedDate})`
+        : 'سعر سوق الدواء المصري المباشر (مطابق لتسعيرة Drug Eye / DwaPrices)',
+      indications: String(primary.description || '').trim(),
+      imageUrl: resolveDwaImage(primary.img),
+      alternatives,
+      sources: [
+        { url: medUrl, title: 'DwaPrices مصر — صفحة الصنف' },
+        { url: 'https://www.drugeye.pharorg.com/', title: 'Drug Eye' },
+      ],
+      externalLinks,
+      sourceMode: 'live',
+      checkedAt: nowStr,
+    };
+
+    writeCache(queryKey, result);
+    return result;
+  }
+
+  // 3. Optional Gemini fallback ONLY when live DwaPrices returned no match
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (apiKey) {
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+      const codeHint = itemCode && String(itemCode).trim() ? ` (Internal item code: ${String(itemCode).trim()})` : '';
+      const interaction = await ai.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        input: `أجب بـ JSON فقط عن الدواء في مصر: "${query}"${codeHint}.
+الهيكل:
+{"found":true,"tradeName":"","arabicName":"","activeIngredient":"","dosageForm":"","manufacturer":"","priceEgp":"","priceUpdatedNote":"","indications":"","alternatives":[{"name":"","activeIngredient":"","priceEgp":"","form":"","manufacturer":"","note":""}]}
+ملاحظة: لا تخترع روابط صور.`,
+        system_instruction:
+          'You are an Egyptian pharmaceutical reference assistant. Return valid JSON only with concise accurate Egypt market info and substitutes. If uncertain of exact current price, say so clearly in priceUpdatedNote.',
+        generation_config: { thinking_level: 'minimal' },
+        store: false,
+      });
+
+      const rawText = interaction.output_text || '';
+      const parsed = extractJsonObject(rawText);
+      if (parsed && parsed.found !== false) {
+        const rawAlts = Array.isArray(parsed.alternatives) ? parsed.alternatives : [];
+        const alternatives: DrugAIAlternative[] = rawAlts
+          .slice(0, 6)
+          .map((entry) => {
+            const a = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
+            return {
+              name: String(a.name || '').trim().slice(0, 120),
+              activeIngredient: String(a.activeIngredient || '').trim().slice(0, 160),
+              priceEgp: String(a.priceEgp || '').trim().slice(0, 80),
+              form: String(a.form || '').trim().slice(0, 80),
+              manufacturer: String(a.manufacturer || '').trim().slice(0, 80),
+              note: String(a.note || '').trim().slice(0, 120),
+            };
+          })
+          .filter((a) => Boolean(a.name));
+
+        const aiResult: DrugAIInfo = {
+          query,
+          found: true,
+          tradeName: String(parsed.tradeName || query).trim().slice(0, 160),
+          arabicName: String(parsed.arabicName || '').trim().slice(0, 160),
+          activeIngredient: String(parsed.activeIngredient || '').trim().slice(0, 240),
+          dosageForm: String(parsed.dosageForm || '').trim().slice(0, 160),
+          manufacturer: String(parsed.manufacturer || '').trim().slice(0, 120),
+          priceEgp: String(parsed.priceEgp || localPrice || 'غير متوفر حالياً').trim().slice(0, 100),
+          localPrice: localPrice || undefined,
+          priceUpdatedNote:
+            String(parsed.priceUpdatedNote || '').trim().slice(0, 260) ||
+            'بيانات مرجعية — يُنصح بمطابقة أحدث تسعيرة من Drug Eye أو DwaPrices',
+          indications: String(parsed.indications || '').trim().slice(0, 500),
+          imageUrl: '',
+          alternatives,
+          sources: [{ url: 'https://www.drugeye.pharorg.com/', title: 'Drug Eye' }],
+          externalLinks,
+          sourceMode: 'ai',
+          checkedAt: nowStr,
+        };
+        writeCache(queryKey, aiResult);
+        return aiResult;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      const isQuota = /429|RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(msg);
       return {
-        name: String(a.name || '').trim().slice(0, 120),
-        activeIngredient: String(a.activeIngredient || '').trim().slice(0, 160),
-        priceEgp: String(a.priceEgp || '').trim().slice(0, 80),
-        form: String(a.form || '').trim().slice(0, 80),
-        manufacturer: String(a.manufacturer || '').trim().slice(0, 80),
-        note: String(a.note || '').trim().slice(0, 120),
+        query,
+        found: Boolean(localPrice),
+        tradeName: query,
+        arabicName: '',
+        activeIngredient: '',
+        dosageForm: '',
+        manufacturer: '',
+        priceEgp: localPrice || 'غير متوفر حالياً',
+        localPrice: localPrice || undefined,
+        priceUpdatedNote: isQuota
+          ? 'تم الوصول للحد الأقصى المؤقت لخدمة الذكاء الاصطناعي حالياً — يمكنك البحث مباشرة عبر روابط Drug Eye و DwaPrices بالأسفل.'
+          : 'لم يتم العثور على الصنف مباشرة في قاعدة الأسعار السريعة — جرّب اسم الصنف بالإنجليزية بدون تركيز أو افتح Drug Eye بالأسفل.',
+        indications: '',
+        imageUrl: '',
+        alternatives: [],
+        sources: [],
+        externalLinks,
+        sourceMode: 'local',
+        noticeMessage: isQuota
+          ? 'الحد اليومي لمفتاح الذكاء الاصطناعي مكتمل حالياً (429). استخدم البحث السريع بأسماء الأدوية الإنجليزية (مثل Panadol) للوصول المباشر لتسعيرة السوق المصري بدون استهلاك رصيد AI، أو افتح الروابط المباشرة بالأسفل.'
+          : undefined,
+        checkedAt: nowStr,
       };
-    })
-    .filter((a) => Boolean(a.name));
+    }
+  }
 
   return {
     query,
-    found: parsed ? Boolean(parsed.found !== false) : Boolean(rawText.trim()),
-    tradeName: String(parsed?.tradeName || query).trim().slice(0, 160),
-    arabicName: String(parsed?.arabicName || '').trim().slice(0, 160),
-    activeIngredient: String(parsed?.activeIngredient || '').trim().slice(0, 240),
-    dosageForm: String(parsed?.dosageForm || '').trim().slice(0, 160),
-    manufacturer: String(parsed?.manufacturer || '').trim().slice(0, 120),
-    priceEgp: String(parsed?.priceEgp || '').trim().slice(0, 100),
-    priceUpdatedNote: String(parsed?.priceUpdatedNote || (parsed ? '' : rawText.slice(0, 260))).trim().slice(0, 260),
-    indications: String(parsed?.indications || '').trim().slice(0, 500),
-    imageUrl: safeHttpsUrl(parsed?.imageUrl),
-    alternatives,
-    sources: Array.from(sourcesMap.values()).slice(0, 8),
-    checkedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+    found: Boolean(localPrice),
+    tradeName: query,
+    arabicName: '',
+    activeIngredient: '',
+    dosageForm: '',
+    manufacturer: '',
+    priceEgp: localPrice || 'غير متوفر',
+    localPrice: localPrice || undefined,
+    priceUpdatedNote: dwaError
+      ? 'تعذر الاتصال مؤقتاً بمصدر الأسعار المباشر — يمكنك الفتح مباشرة من الروابط بالأسفل.'
+      : 'لم يتم العثور على مطابقة مباشرة لهذا الاسم — جرّب كتابة الاسم التجاري بالإنجليزية (مثال: Panadol أو Augmentin) أو ابحث عبر Drug Eye.',
+    indications: '',
+    imageUrl: '',
+    alternatives: [],
+    sources: [],
+    externalLinks,
+    sourceMode: 'local',
+    checkedAt: nowStr,
   };
 }

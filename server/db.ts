@@ -213,6 +213,12 @@ export function initDatabase(): void {
       created TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS drug_price_cache (
+      query_key TEXT PRIMARY KEY,
+      payload_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_rows_loc ON rows(cycle, location);
     CREATE INDEX IF NOT EXISTS idx_rows_cycle_loc_prefix ON rows(cycle, substr(location, 1, 5));
     CREATE INDEX IF NOT EXISTS idx_rows_code ON rows(cycle, code);
@@ -617,6 +623,23 @@ function sanitizeLabelTemplate(raw: unknown, fallback: LabelTemplateConfig): Lab
     ['left', 'center', 'right'].includes(String(v ?? fb))
       ? (String(v ?? fb) as LabelTemplateConfig['nameAlign'])
       : fb;
+  const allowedFormats: LabelTemplateConfig['barcodeFormat'][] = [
+    'CODE128',
+    'CODE128B',
+    'CODE39',
+    'CODE93',
+    'EAN13',
+    'CODABAR',
+    'ITF',
+    'PDF417',
+    'QRCODE',
+    'DATAMATRIX',
+  ];
+  const rawFmt = String(src.barcodeFormat ?? fallback.barcodeFormat).toUpperCase();
+  const barcodeFormat = allowedFormats.includes(rawFmt as LabelTemplateConfig['barcodeFormat'])
+    ? (rawFmt as LabelTemplateConfig['barcodeFormat'])
+    : fallback.barcodeFormat;
+
   const colorRaw = String(src.borderColor ?? fallback.borderColor).trim();
   const borderColor = /^#[0-9a-fA-F]{3,8}$/.test(colorRaw) ? colorRaw : fallback.borderColor;
 
@@ -625,28 +648,29 @@ function sanitizeLabelTemplate(raw: unknown, fallback: LabelTemplateConfig): Lab
     borderWidth: clampNum(src.borderWidth, fallback.borderWidth, 0.5, 5),
     borderColor,
     innerDividers: bool(src.innerDividers, fallback.innerDividers),
-    gapMm: clampNum(src.gapMm, fallback.gapMm, 0, 6),
-    paddingMm: clampNum(src.paddingMm, fallback.paddingMm, 0.5, 8),
+    gapMm: clampNum(src.gapMm, fallback.gapMm, 0, 10),
+    paddingMm: clampNum(src.paddingMm, fallback.paddingMm, 0.5, 10),
     nameZone: pickZone(src.nameZone, fallback.nameZone),
     codeZone: pickZone(src.codeZone, fallback.codeZone),
     locationZone: pickZone(src.locationZone, fallback.locationZone),
     nameAlign: pickAlign(src.nameAlign, fallback.nameAlign),
     codeAlign: pickAlign(src.codeAlign, fallback.codeAlign),
     locationAlign: pickAlign(src.locationAlign, fallback.locationAlign),
+    barcodeFormat,
     showName: bool(src.showName, fallback.showName),
     showCode: bool(src.showCode, fallback.showCode),
     showLocation: bool(src.showLocation, fallback.showLocation),
     showCodeText: bool(src.showCodeText, fallback.showCodeText),
     showLocationText: bool(src.showLocationText, fallback.showLocationText),
     showLogo: bool(src.showLogo, fallback.showLogo),
-    logoHeightPx: Math.round(clampNum(src.logoHeightPx, fallback.logoHeightPx, 10, 48)),
-    nameFontSizePx: Math.round(clampNum(src.nameFontSizePx, fallback.nameFontSizePx, 7, 24)),
-    codeTextSizePx: Math.round(clampNum(src.codeTextSizePx, fallback.codeTextSizePx, 6, 18)),
-    locationTextSizePx: Math.round(clampNum(src.locationTextSizePx, fallback.locationTextSizePx, 6, 18)),
-    codeBarcodeHeightPx: Math.round(clampNum(src.codeBarcodeHeightPx, fallback.codeBarcodeHeightPx, 12, 65)),
-    codeBarcodeWidth: clampNum(src.codeBarcodeWidth, fallback.codeBarcodeWidth, 0.8, 2.8),
-    locBarcodeHeightPx: Math.round(clampNum(src.locBarcodeHeightPx, fallback.locBarcodeHeightPx, 12, 65)),
-    locBarcodeWidth: clampNum(src.locBarcodeWidth, fallback.locBarcodeWidth, 0.8, 2.8),
+    logoHeightPx: Math.round(clampNum(src.logoHeightPx, fallback.logoHeightPx, 8, 60)),
+    nameFontSizePx: Math.round(clampNum(src.nameFontSizePx, fallback.nameFontSizePx, 6, 36)),
+    codeTextSizePx: Math.round(clampNum(src.codeTextSizePx, fallback.codeTextSizePx, 6, 28)),
+    locationTextSizePx: Math.round(clampNum(src.locationTextSizePx, fallback.locationTextSizePx, 6, 28)),
+    codeBarcodeHeightPx: Math.round(clampNum(src.codeBarcodeHeightPx, fallback.codeBarcodeHeightPx, 10, 90)),
+    codeBarcodeWidth: clampNum(src.codeBarcodeWidth, fallback.codeBarcodeWidth, 0.5, 4),
+    locBarcodeHeightPx: Math.round(clampNum(src.locBarcodeHeightPx, fallback.locBarcodeHeightPx, 10, 90)),
+    locBarcodeWidth: clampNum(src.locBarcodeWidth, fallback.locBarcodeWidth, 0.5, 4),
     singleLineName: bool(src.singleLineName, fallback.singleLineName),
   };
 }

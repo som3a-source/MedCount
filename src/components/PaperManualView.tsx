@@ -465,8 +465,6 @@ export function PaperManualView({
     const branchDisplay = pd.branchName || branchName || '';
     const logoSrc = (pd.companyLogo || companyLogo || '').trim() || OFFICIAL_LOGO_PATH;
     const sheetDate = pd.printDate || (pd.cycle.created ? pd.cycle.created.slice(0, 10) : '');
-    const preparerName = pd.preparedBy || user.name || user.username;
-    const totalLocCount = pd.totalLocations ?? new Set(pd.sheets.flatMap((s) => s.items.map((i) => i.location))).size;
     const globalFrom = pd.globalFromLocation || pd.sheets[0]?.fromLocation || pd.sheets[0]?.items[0]?.location || '';
     const globalTo =
       pd.globalToLocation ||
@@ -484,8 +482,8 @@ export function PaperManualView({
     const colDefs: { key: string; label: string; baseWeight: number; show: boolean }[] = [
       { key: 'seq', label: tpl.labelSeq || '#', baseWeight: tpl.widthSeq || 4, show: tpl.showSeq },
       { key: 'code', label: tpl.labelCode || 'Code', baseWeight: tpl.widthCode || 10, show: tpl.showCode },
-      { key: 'name', label: tpl.labelName || 'Name', baseWeight: tpl.widthName || 40, show: tpl.showName },
-      { key: 'location', label: tpl.labelLocation || 'Location', baseWeight: tpl.widthLocation || 18, show: tpl.showLocation },
+      { key: 'name', label: tpl.labelName || 'Name', baseWeight: tpl.widthName || 45, show: tpl.showName },
+      { key: 'location', label: tpl.labelLocation || 'Location', baseWeight: tpl.widthLocation || 13, show: tpl.showLocation },
       { key: 'balance', label: tpl.labelBalance || 'Bal', baseWeight: tpl.widthBalance || 8, show: tpl.showBalance && pd.showQty },
       { key: 'qty', label: tpl.labelQty || 'Qty', baseWeight: tpl.widthQty || 7, show: tpl.showQty },
       { key: 'notes', label: tpl.labelNotes || 'Notes', baseWeight: tpl.widthNotes || 13, show: tpl.showNotes },
@@ -520,14 +518,14 @@ export function PaperManualView({
           className="print-sheet box-border w-full bg-white shadow-sm border-2 border-slate-900 p-3 sm:p-4 rounded-sm text-slate-900 flex flex-col justify-between"
         >
           <div className="w-full min-w-0">
-            {/* Strict 3-Column Grid Header: Logo Far-Left (Zero Overlap), Global Range Center, Meta Right */}
-            <header className="w-full border border-slate-900 bg-slate-50 px-3 py-2 mb-2.5 grid grid-cols-[auto_1fr_auto] items-center gap-4">
+            {/* Strict 3-Column Grid Header: Logo Far-Left, Clean Range Center, Date & Page Right */}
+            <header className="w-full border border-slate-900 bg-slate-50 px-3 py-2 mb-2.5 grid grid-cols-[auto_1fr_auto] items-center gap-3">
               {/* Far-Left: Logo strictly isolated */}
               <div className="justify-self-start flex flex-col items-center justify-center shrink-0 pr-2 border-r border-slate-300">
                 <img
                   src={logoSrc}
                   alt={companyDisplay}
-                  className={`${logoHeightClass} w-auto object-contain bg-white px-2 py-0.5 rounded`}
+                  className={`${logoHeightClass} w-auto max-w-[160px] object-contain bg-white px-2 py-0.5 rounded`}
                 />
                 {branchDisplay && (
                   <div className="text-[10px] font-bold text-slate-700 mt-0.5 whitespace-nowrap" dir="rtl">
@@ -536,8 +534,8 @@ export function PaperManualView({
                 )}
               </div>
 
-              {/* Center: Global First-to-Last Location Range (Across Entire Print Job) */}
-              <div className="text-center min-w-0 px-2 space-y-1">
+              {/* Center: Global First-to-Last Location Range */}
+              <div className="text-center min-w-0 px-2 space-y-0.5">
                 <div className="text-xs sm:text-sm font-extrabold text-slate-900 leading-tight whitespace-nowrap" dir="rtl">
                   <span>{tpl.titlePrefix} </span>
                   {globalFrom && globalTo && globalFrom !== globalTo ? (
@@ -561,10 +559,6 @@ export function PaperManualView({
                   الموقع الحالي: <span className="ltr-code font-mono text-[#2E3A87]" dir="ltr">{sheet.location}</span>
                   <span className="mx-1.5">·</span>
                   أصناف الورقة: <span className="ltr-code font-mono">{sheet.items.length}</span>
-                  <span className="mx-1.5">·</span>
-                  الإجمالي: <span className="ltr-code font-mono">{pd.totalItems ?? sheet.items.length}</span>
-                  <span className="mx-1.5">·</span>
-                  المواقع: <span className="ltr-code font-mono">{totalLocCount}</span>
                 </div>
                 {tpl.headerNote && (
                   <div className="text-[10px] font-bold text-[#2E3A87]" dir="rtl">
@@ -573,15 +567,12 @@ export function PaperManualView({
                 )}
               </div>
 
-              {/* Far-Right: Date, Preparer & Page Number */}
+              {/* Far-Right: Date & Page Number only */}
               <div className="justify-self-end text-right shrink-0 pl-2 border-l border-slate-300 leading-snug text-[10px] font-mono font-bold tabular-nums text-slate-900 whitespace-nowrap">
                 <div dir="rtl">
                   التاريخ: <span className="ltr-code" dir="ltr">{sheetDate}</span>
                 </div>
-                <div className="font-sans text-[10px] font-bold text-slate-700 max-w-[160px] truncate" dir="rtl">
-                  المحضر: {preparerName}
-                </div>
-                <div className="text-xs font-extrabold text-[#2E3A87]">
+                <div className="text-xs font-extrabold text-[#2E3A87] mt-0.5">
                   Page {idx + 1} / {totalPages}
                 </div>
               </div>

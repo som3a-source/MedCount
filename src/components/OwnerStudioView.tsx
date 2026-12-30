@@ -20,6 +20,7 @@ import type {
   AccentTheme,
   AppSettings,
   FieldMapping,
+  LabelBarcodeFormat,
   LabelBorderStyle,
   LabelFieldAlign,
   LabelTemplateConfig,
@@ -35,6 +36,7 @@ import {
   OFFICIAL_LOGO_PATH,
 } from '../shared/types.ts';
 import { apiDelete, apiPost, apiPut, apiUploadField, downloadWithAuth } from '../lib/api.ts';
+import { FreeNumberInput } from './FreeNumberInput.tsx';
 import type { Notice } from './Banner.tsx';
 
 interface OwnerStudioViewProps {
@@ -864,134 +866,160 @@ export function OwnerStudioView({ settings, onSaved, onNotice, onRestored }: Own
           </label>
           <label className="block">
             <span className="block font-semibold text-slate-600 mb-1">سُمك الخط (px)</span>
-            <input
-              type="number"
+            <FreeNumberInput
               min={0.5}
               max={5}
-              step={0.5}
+              allowDecimal
               value={lt.borderWidth}
-              onChange={(e) => updateLabelTemplate({ borderWidth: Math.max(0.5, Math.min(5, Number(e.target.value) || 1.5)) })}
+              onChange={(v) => updateLabelTemplate({ borderWidth: v })}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
             />
           </label>
           <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">نوع الباركود</span>
+            <select
+              value={lt.barcodeFormat || 'CODE128'}
+              onChange={(e) => updateLabelTemplate({ barcodeFormat: e.target.value as LabelBarcodeFormat })}
+              className="w-full px-3 py-2 rounded-lg border border-[#2E3A87]/40 bg-white font-bold text-[#1E2761]"
+            >
+              <option value="CODE128">CODE 128 (قياسي)</option>
+              <option value="CODE128B">CODE 128B</option>
+              <option value="CODE39">CODE 39</option>
+              <option value="CODE93">CODE 93</option>
+              <option value="PDF417">PDF417 (2D)</option>
+              <option value="QRCODE">QR Code</option>
+              <option value="DATAMATRIX">DataMatrix</option>
+              <option value="EAN13">EAN-13</option>
+              <option value="CODABAR">Codabar</option>
+              <option value="ITF">ITF</option>
+            </select>
+          </label>
+          <label className="block">
             <span className="block font-semibold text-slate-600 mb-1">خط اسم الصنف (px)</span>
-            <input
-              type="number"
-              min={7}
-              max={24}
+            <FreeNumberInput
+              min={6}
+              max={36}
               value={lt.nameFontSizePx}
-              onChange={(e) => updateLabelTemplate({ nameFontSizePx: Math.max(7, Math.min(24, Number(e.target.value) || 11)) })}
+              onChange={(v) => updateLabelTemplate({ nameFontSizePx: v })}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
             />
           </label>
           <label className="block">
             <span className="block font-semibold text-slate-600 mb-1">حجم الشعار (px)</span>
-            <input
-              type="number"
-              min={10}
-              max={48}
+            <FreeNumberInput
+              min={8}
+              max={60}
               value={lt.logoHeightPx}
-              onChange={(e) => updateLabelTemplate({ logoHeightPx: Math.max(10, Math.min(48, Number(e.target.value) || 18)) })}
+              onChange={(v) => updateLabelTemplate({ logoHeightPx: v })}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
             />
           </label>
           <label className="block">
             <span className="block font-semibold text-slate-600 mb-1">ارتفاع باركود الكود</span>
-            <input
-              type="number"
-              min={12}
-              max={65}
+            <FreeNumberInput
+              min={10}
+              max={90}
               value={lt.codeBarcodeHeightPx}
-              onChange={(e) => updateLabelTemplate({ codeBarcodeHeightPx: Math.max(12, Math.min(65, Number(e.target.value) || 24)) })}
+              onChange={(v) => updateLabelTemplate({ codeBarcodeHeightPx: v })}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
             />
           </label>
           <label className="block">
             <span className="block font-semibold text-slate-600 mb-1">عرض باركود الكود</span>
-            <input
-              type="number"
-              min={0.8}
-              max={2.8}
-              step={0.1}
+            <FreeNumberInput
+              min={0.5}
+              max={4}
+              allowDecimal
               value={lt.codeBarcodeWidth}
-              onChange={(e) => updateLabelTemplate({ codeBarcodeWidth: Math.max(0.8, Math.min(2.8, Number(e.target.value) || 1.25)) })}
+              onChange={(v) => updateLabelTemplate({ codeBarcodeWidth: v })}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
             />
           </label>
           <label className="block">
             <span className="block font-semibold text-slate-600 mb-1">ارتفاع باركود اللوكيشن</span>
-            <input
-              type="number"
-              min={12}
-              max={65}
+            <FreeNumberInput
+              min={10}
+              max={90}
               value={lt.locBarcodeHeightPx}
-              onChange={(e) => updateLabelTemplate({ locBarcodeHeightPx: Math.max(12, Math.min(65, Number(e.target.value) || 24)) })}
+              onChange={(v) => updateLabelTemplate({ locBarcodeHeightPx: v })}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
             />
           </label>
           <label className="block">
             <span className="block font-semibold text-slate-600 mb-1">عرض باركود اللوكيشن</span>
-            <input
-              type="number"
-              min={0.8}
-              max={2.8}
-              step={0.1}
+            <FreeNumberInput
+              min={0.5}
+              max={4}
+              allowDecimal
               value={lt.locBarcodeWidth}
-              onChange={(e) => updateLabelTemplate({ locBarcodeWidth: Math.max(0.8, Math.min(2.8, Number(e.target.value) || 1.25)) })}
+              onChange={(v) => updateLabelTemplate({ locBarcodeWidth: v })}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
             />
           </label>
           <label className="block">
             <span className="block font-semibold text-slate-600 mb-1">حجم رقم الكود (px)</span>
-            <input
-              type="number"
+            <FreeNumberInput
               min={6}
-              max={18}
+              max={28}
               value={lt.codeTextSizePx}
-              onChange={(e) => updateLabelTemplate({ codeTextSizePx: Math.max(6, Math.min(18, Number(e.target.value) || 9)) })}
+              onChange={(v) => updateLabelTemplate({ codeTextSizePx: v })}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
             />
           </label>
           <label className="block">
             <span className="block font-semibold text-slate-600 mb-1">حجم نص اللوكيشن</span>
-            <input
-              type="number"
+            <FreeNumberInput
               min={6}
-              max={18}
+              max={28}
               value={lt.locationTextSizePx}
-              onChange={(e) => updateLabelTemplate({ locationTextSizePx: Math.max(6, Math.min(18, Number(e.target.value) || 9)) })}
+              onChange={(v) => updateLabelTemplate({ locationTextSizePx: v })}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
             />
           </label>
           <label className="block">
             <span className="block font-semibold text-slate-600 mb-1">الحشوة الداخلية (mm)</span>
-            <input
-              type="number"
+            <FreeNumberInput
               min={0.5}
-              max={8}
-              step={0.5}
+              max={10}
+              allowDecimal
               value={lt.paddingMm}
-              onChange={(e) => updateLabelTemplate({ paddingMm: Math.max(0.5, Math.min(8, Number(e.target.value) || 2)) })}
+              onChange={(v) => updateLabelTemplate({ paddingMm: v })}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
             />
           </label>
           <label className="block">
             <span className="block font-semibold text-slate-600 mb-1">المسافة بين الكروت</span>
-            <input
-              type="number"
+            <FreeNumberInput
               min={0}
-              max={6}
-              step={0.5}
+              max={10}
+              allowDecimal
               value={lt.gapMm}
-              onChange={(e) => updateLabelTemplate({ gapMm: Math.max(0, Math.min(6, Number(e.target.value) || 0)) })}
+              onChange={(v) => updateLabelTemplate({ gapMm: v })}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
             />
           </label>
         </div>
 
         <div className="pt-3 border-t border-slate-100 space-y-2 text-xs">
-          <div className="font-bold text-slate-800">مكان كل عنصر داخل الكارت (أعلى / وسط / أسفل / يسار / يمين)</div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-bold text-slate-800">مكان كل عنصر داخل الكارت (أعلى / وسط / أسفل / يسار / يمين)</div>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => updateLabelTemplate({ nameZone: 'top', codeZone: 'middle', locationZone: 'bottom' })}
+                className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700 cursor-pointer"
+              >
+                فوق بعض
+              </button>
+              <button
+                type="button"
+                onClick={() => updateLabelTemplate({ nameZone: 'top', codeZone: 'left', locationZone: 'right' })}
+                className="px-2.5 py-1 rounded-lg border border-[#2E3A87]/40 bg-[#E8EBF7] text-[11px] font-bold text-[#1E2761] cursor-pointer"
+              >
+                الباركودان بجانب بعض
+              </button>
+            </div>
+          </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
             {(
               [

@@ -25,6 +25,7 @@ import {
   type AppSettings,
   type CycleInfo,
   type InventoryItem,
+  type LabelBarcodeFormat,
   type LabelBorderStyle,
   type LabelFieldAlign,
   type LabelTemplateConfig,
@@ -33,6 +34,7 @@ import {
 } from '../shared/types.ts';
 import { apiPost, apiPut } from '../lib/api.ts';
 import { BarcodeSvg } from './BarcodeSvg.tsx';
+import { FreeNumberInput } from './FreeNumberInput.tsx';
 import type { Notice } from './Banner.tsx';
 
 type LabelFieldKey = 'name' | 'code' | 'location';
@@ -63,6 +65,19 @@ const ZONE_OPTIONS: { value: LabelZone; label: string }[] = [
   { value: 'bottom', label: 'أسفل (Bottom)' },
   { value: 'left', label: 'يسار (Left)' },
   { value: 'right', label: 'يمين (Right)' },
+];
+
+const BARCODE_FORMAT_OPTIONS: { value: LabelBarcodeFormat; label: string }[] = [
+  { value: 'CODE128', label: 'CODE 128 (قياسي)' },
+  { value: 'CODE128B', label: 'CODE 128B (نصوص وأرقام)' },
+  { value: 'CODE39', label: 'CODE 39' },
+  { value: 'CODE93', label: 'CODE 93' },
+  { value: 'PDF417', label: 'PDF417 (ثنائي الأبعاد)' },
+  { value: 'QRCODE', label: 'QR Code' },
+  { value: 'DATAMATRIX', label: 'DataMatrix (دوائي)' },
+  { value: 'EAN13', label: 'EAN-13 (أرقام)' },
+  { value: 'CODABAR', label: 'Codabar' },
+  { value: 'ITF', label: 'ITF (أرقام زوجية)' },
 ];
 
 function loadSavedLabels(): LabelItem[] {
@@ -413,8 +428,9 @@ export function ItemLabelsView({
           >
             <BarcodeSvg
               value={slot.code}
+              format={tpl.barcodeFormat || 'CODE128'}
               height={tpl.codeBarcodeHeightPx}
-              width={compact ? Math.max(0.85, tpl.codeBarcodeWidth - 0.2) : tpl.codeBarcodeWidth}
+              width={compact ? Math.max(0.7, tpl.codeBarcodeWidth - 0.25) : tpl.codeBarcodeWidth}
               displayValue={tpl.showCodeText}
               fontSize={tpl.codeTextSizePx}
             />
@@ -432,8 +448,9 @@ export function ItemLabelsView({
         >
           <BarcodeSvg
             value={slot.location}
+            format={tpl.barcodeFormat || 'CODE128'}
             height={tpl.locBarcodeHeightPx}
-            width={compact ? Math.max(0.85, tpl.locBarcodeWidth - 0.2) : tpl.locBarcodeWidth}
+            width={compact ? Math.max(0.7, tpl.locBarcodeWidth - 0.25) : tpl.locBarcodeWidth}
             displayValue={tpl.showLocationText}
             fontSize={tpl.locationTextSizePx}
           />
@@ -646,9 +663,61 @@ export function ItemLabelsView({
               </div>
             </div>
 
-            {/* 2. Full 5-Zone Placement for Every Element */}
+            {/* 2. Quick Layout Presets + Barcode Format + 5-Zone Placement */}
             <div className="space-y-2.5 pt-3 border-t border-slate-100">
-              <div className="font-bold text-slate-900">مكان كل عنصر داخل الكارت (أعلى / وسط / أسفل / يسار / يمين)</div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-slate-900">توزيع جاهز ونوع الباركود</div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => updateTpl({ nameZone: 'top', codeZone: 'middle', locationZone: 'bottom' })}
+                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                      tpl.nameZone === 'top' && tpl.codeZone === 'middle' && tpl.locationZone === 'bottom'
+                        ? 'border-[#2E3A87] bg-[#E8EBF7] text-[#1E2761]'
+                        : 'border-slate-300 bg-white text-slate-700'
+                    }`}
+                  >
+                    فوق بعض
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateTpl({ nameZone: 'top', codeZone: 'left', locationZone: 'right' })}
+                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                      tpl.codeZone === 'left' && tpl.locationZone === 'right'
+                        ? 'border-[#2E3A87] bg-[#E8EBF7] text-[#1E2761]'
+                        : 'border-slate-300 bg-white text-slate-700'
+                    }`}
+                  >
+                    الباركودان بجانب بعض
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateTpl({ codeZone: 'top', nameZone: 'middle', locationZone: 'bottom' })}
+                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                      tpl.codeZone === 'top' && tpl.nameZone === 'middle' && tpl.locationZone === 'bottom'
+                        ? 'border-[#2E3A87] bg-[#E8EBF7] text-[#1E2761]'
+                        : 'border-slate-300 bg-white text-slate-700'
+                    }`}
+                  >
+                    الاسم بالمنتصف
+                  </button>
+                </div>
+              </div>
+
+              <label className="block">
+                <span className="block text-[11px] font-semibold text-slate-600 mb-1">نوع الباركود</span>
+                <select
+                  value={tpl.barcodeFormat || 'CODE128'}
+                  onChange={(e) => updateTpl({ barcodeFormat: e.target.value as LabelBarcodeFormat })}
+                  className="w-full px-2.5 py-2 rounded-lg border border-[#2E3A87]/40 bg-white text-xs font-bold text-[#1E2761]"
+                >
+                  {BARCODE_FORMAT_OPTIONS.map((f) => (
+                    <option key={f.value} value={f.value}>{f.label}</option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="font-bold text-slate-900 pt-1">مكان كل عنصر داخل الكارت (أعلى / وسط / أسفل / يسار / يمين)</div>
               <div className="space-y-2">
                 {(
                   [
@@ -719,97 +788,89 @@ export function ItemLabelsView({
               </div>
             </div>
 
-            {/* 3. Granular Sizes (Owner Full Control) */}
+            {/* 3. Granular Sizes (Free Typing Any Number) */}
             <div className="space-y-2 pt-3 border-t border-slate-100">
-              <div className="font-bold text-slate-900">التحكم الكامل في المقاسات وأحجام الخط والباركود</div>
+              <div className="font-bold text-slate-900">التحكم الكامل في المقاسات وأحجام الخط والباركود (اكتب أي رقم بحرية)</div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <label className="block">
                   <span className="block text-[11px] font-semibold text-slate-600 mb-1">خط الاسم (px)</span>
-                  <input
-                    type="number"
-                    min={7}
-                    max={24}
+                  <FreeNumberInput
+                    min={6}
+                    max={36}
                     value={tpl.nameFontSizePx}
-                    onChange={(e) => updateTpl({ nameFontSizePx: Math.max(7, Math.min(24, Number(e.target.value) || 11)) })}
+                    onChange={(v) => updateTpl({ nameFontSizePx: v })}
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
                   />
                 </label>
                 <label className="block">
                   <span className="block text-[11px] font-semibold text-slate-600 mb-1">حجم رقم الكود (px)</span>
-                  <input
-                    type="number"
+                  <FreeNumberInput
                     min={6}
-                    max={18}
+                    max={28}
                     value={tpl.codeTextSizePx}
-                    onChange={(e) => updateTpl({ codeTextSizePx: Math.max(6, Math.min(18, Number(e.target.value) || 9)) })}
+                    onChange={(v) => updateTpl({ codeTextSizePx: v })}
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
                   />
                 </label>
                 <label className="block">
                   <span className="block text-[11px] font-semibold text-slate-600 mb-1">حجم نص اللوكيشن</span>
-                  <input
-                    type="number"
+                  <FreeNumberInput
                     min={6}
-                    max={18}
+                    max={28}
                     value={tpl.locationTextSizePx}
-                    onChange={(e) => updateTpl({ locationTextSizePx: Math.max(6, Math.min(18, Number(e.target.value) || 9)) })}
+                    onChange={(v) => updateTpl({ locationTextSizePx: v })}
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
                   />
                 </label>
                 <label className="block">
                   <span className="block text-[11px] font-semibold text-slate-600 mb-1">حجم الشعار (px)</span>
-                  <input
-                    type="number"
-                    min={10}
-                    max={48}
+                  <FreeNumberInput
+                    min={8}
+                    max={60}
                     value={tpl.logoHeightPx}
-                    onChange={(e) => updateTpl({ logoHeightPx: Math.max(10, Math.min(48, Number(e.target.value) || 18)) })}
+                    onChange={(v) => updateTpl({ logoHeightPx: v })}
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
                   />
                 </label>
                 <label className="block">
                   <span className="block text-[11px] font-semibold text-slate-600 mb-1">ارتفاع باركود الكود</span>
-                  <input
-                    type="number"
-                    min={12}
-                    max={65}
+                  <FreeNumberInput
+                    min={10}
+                    max={90}
                     value={tpl.codeBarcodeHeightPx}
-                    onChange={(e) => updateTpl({ codeBarcodeHeightPx: Math.max(12, Math.min(65, Number(e.target.value) || 24)) })}
+                    onChange={(v) => updateTpl({ codeBarcodeHeightPx: v })}
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
                   />
                 </label>
                 <label className="block">
                   <span className="block text-[11px] font-semibold text-slate-600 mb-1">عرض باركود الكود</span>
-                  <input
-                    type="number"
-                    min={0.8}
-                    max={2.8}
-                    step={0.1}
+                  <FreeNumberInput
+                    min={0.5}
+                    max={4}
+                    allowDecimal
                     value={tpl.codeBarcodeWidth}
-                    onChange={(e) => updateTpl({ codeBarcodeWidth: Math.max(0.8, Math.min(2.8, Number(e.target.value) || 1.25)) })}
+                    onChange={(v) => updateTpl({ codeBarcodeWidth: v })}
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
                   />
                 </label>
                 <label className="block">
                   <span className="block text-[11px] font-semibold text-slate-600 mb-1">ارتفاع باركود اللوكيشن</span>
-                  <input
-                    type="number"
-                    min={12}
-                    max={65}
+                  <FreeNumberInput
+                    min={10}
+                    max={90}
                     value={tpl.locBarcodeHeightPx}
-                    onChange={(e) => updateTpl({ locBarcodeHeightPx: Math.max(12, Math.min(65, Number(e.target.value) || 24)) })}
+                    onChange={(v) => updateTpl({ locBarcodeHeightPx: v })}
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
                   />
                 </label>
                 <label className="block">
                   <span className="block text-[11px] font-semibold text-slate-600 mb-1">عرض باركود اللوكيشن</span>
-                  <input
-                    type="number"
-                    min={0.8}
-                    max={2.8}
-                    step={0.1}
+                  <FreeNumberInput
+                    min={0.5}
+                    max={4}
+                    allowDecimal
                     value={tpl.locBarcodeWidth}
-                    onChange={(e) => updateTpl({ locBarcodeWidth: Math.max(0.8, Math.min(2.8, Number(e.target.value) || 1.25)) })}
+                    onChange={(v) => updateTpl({ locBarcodeWidth: v })}
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
                   />
                 </label>

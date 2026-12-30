@@ -422,8 +422,8 @@ export default function App() {
       icon: LayoutDashboard,
       items: [
         { id: 'overview', label: 'الرئيسية والتنبيهات', shortLabel: 'الرئيسية', icon: LayoutDashboard, screen: 'overview', show: can('overview', 'view') },
-        { id: 'method', label: 'اختيار نطاق الجرد', shortLabel: 'الجرد', icon: Compass, screen: 'inventory', show: can('inventory', 'view'), needsCycle: true },
-        { id: 'honeywell', label: 'جرد الهاند هيلد', shortLabel: 'هاند هيلد', icon: ScanBarcode, screen: 'inventory', show: features.handheld && can('inventory', 'view'), needsCycle: true },
+        { id: 'method', label: 'اختيار نطاق الجرد', shortLabel: 'الجرد', icon: Compass, screen: 'inventory', show: can('inventory', 'view') || can('handheld', 'view'), needsCycle: true },
+        { id: 'honeywell', label: 'جرد الهاند هيلد', shortLabel: 'هاند هيلد', icon: ScanBarcode, screen: 'handheld', show: features.handheld && (can('handheld', 'view') || can('inventory', 'view')), needsCycle: true },
         { id: 'paper', label: 'كشوف الجرد والطباعة', shortLabel: 'ورقي', icon: Printer, screen: 'paper', show: features.paper && can('paper', 'view'), needsCycle: true },
         { id: 'lookup', label: 'بحث الصنف والموقع', shortLabel: 'بحث', icon: Search, screen: 'lookup', show: features.lookup && can('lookup', 'view'), needsCycle: true },
         { id: 'drug-ai', label: 'السعر والبدائل (AI)', shortLabel: 'أسعار AI', icon: Sparkles, screen: 'lookup', show: features.lookup || can('lookup', 'view') || can('overview', 'view') },
@@ -524,7 +524,7 @@ export default function App() {
     : flatVisibleItems.filter((n) => ['overview', 'method', 'drug-ai', 'more'].includes(n.id));
 
   // Dedicated Full-Screen Views
-  if (view === 'method' && cycleInfo && can('inventory', 'view')) {
+  if (view === 'method' && cycleInfo && (can('inventory', 'view') || can('handheld', 'view'))) {
     return (
       <>
         <OfflineIndicator />
@@ -559,7 +559,7 @@ export default function App() {
     );
   }
 
-  if (view === 'honeywell' && cycleInfo && can('inventory', 'view')) {
+  if (view === 'honeywell' && cycleInfo && (can('handheld', 'view') || can('inventory', 'view'))) {
     return (
       <>
         <OfflineIndicator />

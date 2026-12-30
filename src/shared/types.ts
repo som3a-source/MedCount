@@ -469,8 +469,8 @@ export const DEFAULT_PRINT_TEMPLATE: PrintTemplateConfig = {
   showNotes: true,
   widthSeq: 4,
   widthCode: 10,
-  widthName: 40,
-  widthLocation: 18,
+  widthName: 45,
+  widthLocation: 13,
   widthBalance: 8,
   widthQty: 7,
   widthNotes: 13,
@@ -488,6 +488,17 @@ export const DEFAULT_PRINT_TEMPLATE: PrintTemplateConfig = {
 export type LabelBorderStyle = 'solid' | 'dashed' | 'dotted' | 'none';
 export type LabelFieldAlign = 'left' | 'center' | 'right';
 export type LabelZone = 'top' | 'middle' | 'bottom' | 'left' | 'right';
+export type LabelBarcodeFormat =
+  | 'CODE128'
+  | 'CODE128B'
+  | 'CODE39'
+  | 'CODE93'
+  | 'EAN13'
+  | 'CODABAR'
+  | 'ITF'
+  | 'PDF417'
+  | 'QRCODE'
+  | 'DATAMATRIX';
 
 export interface LabelTemplateConfig {
   borderStyle: LabelBorderStyle;
@@ -502,6 +513,7 @@ export interface LabelTemplateConfig {
   nameAlign: LabelFieldAlign;
   codeAlign: LabelFieldAlign;
   locationAlign: LabelFieldAlign;
+  barcodeFormat: LabelBarcodeFormat;
   showName: boolean;
   showCode: boolean;
   showLocation: boolean;
@@ -532,6 +544,7 @@ export const DEFAULT_LABEL_TEMPLATE: LabelTemplateConfig = {
   nameAlign: 'center',
   codeAlign: 'center',
   locationAlign: 'center',
+  barcodeFormat: 'CODE128',
   showName: true,
   showCode: true,
   showLocation: true,
@@ -567,11 +580,16 @@ export interface DrugAIInfo {
   dosageForm: string;
   manufacturer: string;
   priceEgp: string;
+  oldPriceEgp?: string;
+  localPrice?: string;
   priceUpdatedNote: string;
   indications: string;
   imageUrl: string;
   alternatives: DrugAIAlternative[];
   sources: { url: string; title?: string }[];
+  externalLinks?: { label: string; url: string }[];
+  sourceMode?: 'live' | 'cache' | 'ai' | 'local';
+  noticeMessage?: string;
   checkedAt: string;
 }
 
@@ -739,6 +757,7 @@ export function getRoleTemplatePermissions(role: UserRole): UserPermissions {
     return base;
   }
   // counter1 / counter2 (Preparer default)
+  base.inventory = makePerm({ view: true, add: true, edit: true });
   base.handheld = makePerm({ view: true, add: true, edit: true });
   base.lookup = makePerm({ view: true });
   base.barcodes = makePerm({ view: true, add: true });

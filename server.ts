@@ -906,11 +906,12 @@ app.post('/api/ai/drug-info', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const query = String(req.body?.query || '').trim();
     const code = String(req.body?.code || '').trim();
+    const force = Boolean(req.body?.force);
     if (!query) {
       res.status(400).json({ error: 'يرجى إدخال اسم الدواء أو الصنف' });
       return;
     }
-    const info = await lookupEgyptDrugWithAI(query, code || undefined);
+    const info = await lookupEgyptDrugWithAI(query, code || undefined, force);
     res.json(info);
   } catch (err) {
     handleErr(res, err, 500);
