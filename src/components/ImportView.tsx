@@ -449,16 +449,16 @@ export function ImportView({
                     className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>تحديث بيانات الدورة الحالية</span>
+                    <span>تحديث أرصدة الجرد الحالي</span>
                   </button>
                 )}
                 <button
                   type="button"
                   disabled={importing}
                   onClick={() => handleImport(false)}
-                  className="px-5 py-2.5 rounded-lg bg-[#0A66D8] hover:bg-[#0855B5] text-white text-sm font-semibold disabled:opacity-50 cursor-pointer"
+                  className="px-5 py-2.5 rounded-lg bg-brand text-white text-sm font-bold disabled:opacity-50 cursor-pointer"
                 >
-                  {importing ? 'جارٍ الاعتماد...' : 'اعتماد الملف والانتقال لنظام الجرد'}
+                  {importing ? 'جارٍ الاعتماد...' : 'حفظ السابق وبدء جرد جديد'}
                 </button>
               </div>
             </div>

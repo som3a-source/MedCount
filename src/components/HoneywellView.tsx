@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ScanBarcode,
   Wifi,
@@ -6,15 +6,14 @@ import {
   UploadCloud,
   AlertTriangle,
   CheckCircle2,
-  Plus,
   MapPin,
   ArrowRight,
-  PauseCircle,
-  Smartphone,
-  RefreshCw,
+  SkipForward,
+  ChevronRight,
+  ChevronLeft,
+  Layers,
 } from 'lucide-react';
-import type { AuthUser, CycleInfo } from '../shared/types.ts';
-import { HANDHELD_PROFILES } from '../shared/types.ts';
+import type { AuthUser, CycleInfo, InventoryItem } from '../shared/types.ts';
 import {
   apiFetch,
   apiPost,
@@ -30,7 +29,7 @@ interface HoneywellViewProps {
   user: AuthUser;
   cycleInfo: CycleInfo;
   selectedLocations?: string[];
-  defaultDeviceModel?: string;
+  defaultConsolidate?: boolean;
   beepOnScan?: boolean;
   fullScreen?: boolean;
   onExitFullScreen?: () => void;
@@ -38,26 +37,11 @@ interface HoneywellViewProps {
   onRefreshCycle: () => Promise<void>;
 }
 
-interface ScannedResult {
-  found: 'in_location' | 'wrong_location' | 'not_found';
-  code?: string;
-  blind?: boolean;
-  expectedLocations?: string[];
-  items?: {
-    row: number;
-    name: string;
-    code: string;
-    location: string;
-    batch: string;
-    unit?: string;
-    expiry?: string;
-    qty: string | null;
-  }[];
-}
-
 function playBeep(kind: 'ok' | 'warn') {
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
     const osc = ctx.createOscillator();
@@ -78,7 +62,7 @@ export function HoneywellView({
   user,
   cycleInfo,
   selectedLocations = [],
-  defaultDeviceModel = 'eda52',
+  defaultConsolidate = false,
   beepOnScan = true,
   fullScreen = true,
   onExitFullScreen,
@@ -88,42 +72,52 @@ export function HoneywellView({
   const defaultStage: 1 | 2 | 3 =
     user.role === 'counter2' ? 2 : user.role === 'reviewer' ? 3 : 1;
 
-  const availableLocs = useMemo(() => {
-    if (selectedLocations.length > 0) {
-      const set = new Set(selectedLocations);
-      const filtered = cycleInfo.locations.filter((l) => set.has(l.location));
-      if (filtered.length > 0) return filtered;
-    }
-    return cycleInfo.locations;
-  }, [cycleInfo.locations, selectedLocations]);
-
-  // Step 1: Device picker before scanning
-  const [deviceId, setDeviceId] = useState<string | null>(null);
   const [stage, setStage] = useState<1 | 2 | 3>(defaultStage);
-  // Active Location (sticky until user scans/changes to a new location!)
-  const [activeLoc, setActiveLoc] = useState('');
-  const [locInput, setLocInput] = useState('');
-  const [paused, setPaused] = useState(false);
+  const [consolidate, setConsolidate] = useState(defaultConsolidate);
+  const [items, setItems] = useState<InventoryItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [blind, setBlind] = useState(cycleInfo.blind);
+  const [idx, setIdx] = useState(0);
 
-  const [barcode, setBarcode] = useState('');
-  const [scanResult, setScanResult] = useState<ScannedResult | null>(null);
+  // Step 1: scan location matching current alphabetical item -> Step 2: show name & enter qty
+  const [locScan, setLocScan] = useState('');
+  const [unlocked, setUnlocked] = useState(false);
   const [qty, setQty] = useState('');
-  const [batch, setBatch] = useState('');
   const [note, setNote] = useState('');
-  const [extraName, setExtraName] = useState('');
-  const [showExtraForm, setShowExtraForm] = useState(false);
   const [conflictQty, setConflictQty] = useState<number | null>(null);
   const [lastSavedMsg, setLastSavedMsg] = useState('');
+  const [sessionCount, setSessionCount] = useState(0);
   const [online, setOnline] = useState(navigator.onLine);
   const [queueCount, setQueueCount] = useState(() => getOfflineQueue().length);
-  const [sessionCount, setSessionCount] = useState(0);
+  const [searchText, setSearchText] = useState('');
 
   const locRef = useRef<HTMLInputElement>(null);
-  const scanRef = useRef<HTMLInputElement>(null);
   const qtyRef = useRef<HTMLInputElement>(null);
 
-  const activeProfile = HANDHELD_PROFILES.find((p) => p.id === (deviceId || defaultDeviceModel)) || HANDHELD_PROFILES[0];
-  const activeLocMeta = availableLocs.find((l) => l.location === activeLoc) || cycleInfo.locations.find((l) => l.location === activeLoc);
+  const loadQueue = useCallback(async () => {
+    setLoading(true);
+    try {
+      const locsParam = selectedLocations.join(',');
+      const res = await apiFetch<{ total: number; blind: boolean; items: InventoryItem[] }>(
+        `/api/items?cycle=${cycleInfo.cycle.id}&locations=${encodeURIComponent(locsParam)}&stage=${stage}&consolidate=${consolidate ? '1' : '0'}&limit=2000`
+      );
+      setBlind(res.blind);
+      setItems(res.items);
+      // Jump to first uncounted item in alphabetical order
+      const firstUncounted = res.items.findIndex((it) =>
+        stage === 1 ? it.count1 === null : stage === 2 ? it.count2 === null : it.count3 === null
+      );
+      setIdx(firstUncounted >= 0 ? firstUncounted : 0);
+    } catch (err) {
+      onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر تحميل الأصناف' });
+    } finally {
+      setLoading(false);
+    }
+  }, [cycleInfo.cycle.id, selectedLocations, stage, consolidate, onNotice]);
+
+  useEffect(() => {
+    loadQueue();
+  }, [loadQueue]);
 
   useEffect(() => {
     const syncWhenOnline = () => {
@@ -134,8 +128,9 @@ export function HoneywellView({
           .then(() => {
             clearOfflineQueue();
             setQueueCount(0);
-            onNotice({ type: 'ok', text: `تمت مزامنة ${q.length} عملية تلقائياً بعد عودة الاتصال.` });
+            onNotice({ type: 'ok', text: `تمت مزامنة ${q.length} عملية.` });
             onRefreshCycle();
+            loadQueue();
           })
           .catch(() => {});
       }
@@ -147,57 +142,75 @@ export function HoneywellView({
       window.removeEventListener('online', syncWhenOnline);
       window.removeEventListener('offline', onOffline);
     };
-  }, [onNotice, onRefreshCycle]);
+  }, [onNotice, onRefreshCycle, loadQueue]);
 
-  function handleLockLocation(raw?: string) {
-    const code = (raw !== undefined ? raw : locInput).trim();
-    if (!code) return;
-    const matched = cycleInfo.locations.find(
-      (l) => l.location.toLowerCase() === code.toLowerCase()
+  const filteredItems = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(
+      (it) =>
+        it.location.toLowerCase().includes(q) ||
+        it.code.toLowerCase().includes(q) ||
+        it.name.toLowerCase().includes(q)
     );
-    if (!matched) {
-      if (beepOnScan) playBeep('warn');
-      onNotice({ type: 'warn', text: `الموقع (${code}) غير موجود في ملف Excel المرفوع.` });
+  }, [items, searchText]);
+
+  const currentItem = filteredItems[idx] || filteredItems[0] || null;
+
+  const isCurrentCounted = (it: InventoryItem | null) => {
+    if (!it) return false;
+    return stage === 1 ? it.count1 !== null : stage === 2 ? it.count2 !== null : it.count3 !== null;
+  };
+
+  function advanceNext(fromIdx: number, list: InventoryItem[]) {
+    for (let i = fromIdx + 1; i < list.length; i++) {
+      if (!isCurrentCounted(list[i])) {
+        setIdx(i);
+        return;
+      }
+    }
+    if (fromIdx + 1 < list.length) {
+      setIdx(fromIdx + 1);
+    }
+  }
+
+  function handleLocationScan(rawValue?: string) {
+    if (!currentItem) return;
+    const scanned = (rawValue !== undefined ? rawValue : locScan).trim();
+    if (!scanned) return;
+
+    const targetLoc = currentItem.location.trim().toLowerCase();
+    if (scanned.toLowerCase() === targetLoc) {
+      setUnlocked(true);
+      setLocScan('');
+      setConflictQty(null);
+      if (beepOnScan) playBeep('ok');
+      setTimeout(() => qtyRef.current?.focus(), 60);
       return;
     }
-    setActiveLoc(matched.location);
-    setLocInput('');
-    setScanResult(null);
-    setBarcode('');
-    setPaused(false);
-    if (beepOnScan) playBeep('ok');
-    setTimeout(() => scanRef.current?.focus(), 60);
-  }
 
-  async function handleLookup() {
-    const code = barcode.trim();
-    if (!code || !activeLoc) return;
-    setConflictQty(null);
-    setShowExtraForm(false);
-    setLastSavedMsg('');
-    try {
-      const res = await apiFetch<ScannedResult>(
-        `/api/scan?cycle=${cycleInfo.cycle.id}&location=${encodeURIComponent(activeLoc)}&code=${encodeURIComponent(code)}`
-      );
-      setScanResult(res);
-      if (res.found === 'in_location' && res.items?.[0]) {
-        if (beepOnScan) playBeep('ok');
-        setBatch(res.items[0].batch || '');
-        setQty('');
-        setNote('');
-        setTimeout(() => qtyRef.current?.focus(), 60);
-      } else {
-        if (beepOnScan) playBeep('warn');
-      }
-    } catch (err) {
-      if (beepOnScan) playBeep('warn');
-      onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر البحث عن الصنف' });
+    // If worker scanned another valid location/item in the list, jump directly to it
+    const otherIdx = filteredItems.findIndex(
+      (it) =>
+        it.location.trim().toLowerCase() === scanned.toLowerCase() ||
+        it.code.trim().toLowerCase() === scanned.toLowerCase()
+    );
+    if (otherIdx >= 0) {
+      setIdx(otherIdx);
+      setUnlocked(true);
+      setLocScan('');
+      setConflictQty(null);
+      if (beepOnScan) playBeep('ok');
+      setTimeout(() => qtyRef.current?.focus(), 60);
+      return;
     }
+
+    if (beepOnScan) playBeep('warn');
+    onNotice({ type: 'warn', text: `الباركود (${scanned}) لا يطابق الموقع (${currentItem.location})` });
   }
 
-  async function handleSaveCount(force = false, mode: 'replace' | 'add_batch' = 'replace') {
-    const item = scanResult?.items?.[0];
-    if (!item) return;
+  async function handleSave(force = false, mode: 'replace' | 'add_batch' = 'replace') {
+    if (!currentItem) return;
     const qtyNum = Number(qty);
     if (qty.trim() === '' || !Number.isFinite(qtyNum) || qtyNum < 0) {
       if (beepOnScan) playBeep('warn');
@@ -207,10 +220,10 @@ export function HoneywellView({
 
     const op = {
       cycle: cycleInfo.cycle.id,
-      row: item.row,
+      row: currentItem.row,
       stage,
       qty: qtyNum,
-      batch: batch.trim(),
+      batch: currentItem.batch || '',
       note: note.trim(),
       device: 'honeywell' as const,
       client_op_id: uid(),
@@ -218,18 +231,32 @@ export function HoneywellView({
       force,
     };
 
-    try {
-      await apiPost('/api/count', op);
-      if (beepOnScan) playBeep('ok');
+    const markCountedAndAdvance = () => {
+      const updated = items.map((it) => {
+        if (it.row !== currentItem.row) return it;
+        return stage === 1
+          ? { ...it, count1: qtyNum }
+          : stage === 2
+            ? { ...it, count2: qtyNum }
+            : { ...it, count3: qtyNum };
+      });
+      setItems(updated);
       setSessionCount((c) => c + 1);
-      setLastSavedMsg(`تم الحفظ: ${item.name} — الكمية: ${qtyNum}`);
-      setScanResult(null);
-      setBarcode('');
+      setLastSavedMsg(`${currentItem.location} — ${currentItem.name}: ${qtyNum}`);
       setQty('');
       setNote('');
       setConflictQty(null);
+      setUnlocked(false);
+      setLocScan('');
+      advanceNext(idx, filteredItems);
+      setTimeout(() => locRef.current?.focus(), 60);
+    };
+
+    try {
+      await apiPost('/api/count', op);
+      if (beepOnScan) playBeep('ok');
+      markCountedAndAdvance();
       onRefreshCycle();
-      setTimeout(() => scanRef.current?.focus(), 60);
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 409) {
@@ -241,535 +268,327 @@ export function HoneywellView({
       } else {
         pushOfflineOp({ ...op, type: 'count', createdAt: new Date().toISOString() });
         setQueueCount(getOfflineQueue().length);
-        setSessionCount((c) => c + 1);
-        setLastSavedMsg(`حُفظ محلياً (Offline): ${item.name} — الكمية: ${qtyNum}`);
-        setScanResult(null);
-        setBarcode('');
-        setQty('');
-        setNote('');
-        setTimeout(() => scanRef.current?.focus(), 60);
-      }
-    }
-  }
-
-  async function handleSaveExtra(isWrongLocation: boolean) {
-    const code = barcode.trim();
-    const qtyNum = Number(qty);
-    if (!code || qty.trim() === '' || !Number.isFinite(qtyNum) || qtyNum < 0) {
-      onNotice({ type: 'warn', text: 'أدخل الكمية الفعلية بشكل صحيح' });
-      return;
-    }
-    const op = {
-      cycle: cycleInfo.cycle.id,
-      stage,
-      code,
-      name: extraName.trim(),
-      location: activeLoc,
-      qty: qtyNum,
-      batch: batch.trim(),
-      note: note.trim(),
-      device: 'honeywell' as const,
-      client_op_id: uid(),
-      wrong_location: isWrongLocation,
-      expected_location: scanResult?.expectedLocations?.join(', ') || '',
-    };
-
-    try {
-      await apiPost('/api/count/extra', op);
-      if (beepOnScan) playBeep('ok');
-      setSessionCount((c) => c + 1);
-      setLastSavedMsg(
-        isWrongLocation
-          ? `تم تسجيل (${code}) كصنف في موقع غير صحيح للمراجعة`
-          : `تم تسجيل الصنف غير المسجل (${code}) للمراجعة`
-      );
-      setScanResult(null);
-      setShowExtraForm(false);
-      setBarcode('');
-      setQty('');
-      setExtraName('');
-      setNote('');
-      onRefreshCycle();
-      setTimeout(() => scanRef.current?.focus(), 60);
-    } catch (err) {
-      if (err instanceof ApiError) {
-        onNotice({ type: 'err', text: err.message });
-      } else {
-        pushOfflineOp({ ...op, type: 'extra', createdAt: new Date().toISOString() });
-        setQueueCount(getOfflineQueue().length);
-        setLastSavedMsg(`حُفظ محلياً (Offline): ${code}`);
-        setScanResult(null);
-        setShowExtraForm(false);
-        setBarcode('');
-        setQty('');
-        setTimeout(() => scanRef.current?.focus(), 60);
+        if (beepOnScan) playBeep('ok');
+        markCountedAndAdvance();
       }
     }
   }
 
   async function handleSyncNow() {
     const ops = getOfflineQueue();
-    if (!ops.length) {
-      onNotice({ type: 'ok', text: 'لا توجد عمليات بانتظار المزامنة' });
-      return;
-    }
+    if (!ops.length) return;
     try {
       await apiPost('/api/sync', { ops });
       clearOfflineQueue();
       setQueueCount(0);
-      onNotice({ type: 'ok', text: `تمت مزامنة ${ops.length} عملية بنجاح.` });
+      onNotice({ type: 'ok', text: `تمت مزامنة ${ops.length} عملية.` });
       onRefreshCycle();
+      loadQueue();
     } catch (err) {
       onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذرت المزامنة' });
     }
   }
 
+  const countedInList = useMemo(
+    () => filteredItems.filter((it) => isCurrentCounted(it)).length,
+    [filteredItems, stage] // eslint-disable-line react-hooks/exhaustive-deps
+  );
+
   const wrapperClass = fullScreen
-    ? 'fixed inset-0 z-40 bg-[#F5F7FA] overflow-y-auto flex flex-col'
+    ? 'fixed inset-0 z-40 bg-[#EEF2F6] overflow-y-auto flex flex-col'
     : 'space-y-4';
 
-  // Screen A: Device Profile Picker
-  if (!deviceId) {
-    return (
-      <div className={wrapperClass}>
-        <header className="sticky top-0 z-20 bg-white border-b border-[#E5E9F0] px-4 lg:px-6 h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            {onExitFullScreen && (
-              <button
-                type="button"
-                onClick={onExitFullScreen}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
-              >
-                <ArrowRight className="w-4 h-4" />
-                <span>رجوع</span>
-              </button>
-            )}
-            <h1 className="text-base font-bold text-slate-900">اختيار جهاز Handheld Barcode Scanner</h1>
-          </div>
-          <div className={`inline-flex items-center gap-1.5 text-xs font-semibold ${online ? 'text-teal-700' : 'text-rose-700'}`}>
-            {online ? <Wifi className="w-4 h-4" /> : <WifiOff className="w-4 h-4" />}
-            <span>{online ? 'متصل' : 'بدون اتصال'}</span>
-          </div>
-        </header>
-
-        <main className="max-w-4xl w-full mx-auto p-4 lg:p-8 space-y-6">
-          <div className="bg-white border border-slate-300 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-base font-bold text-slate-900">اختر الجهاز</h2>
-            {selectedLocations.length > 0 && (
-              <span className="text-xs font-bold text-brand-deep bg-brand-soft px-3 py-1.5 rounded-lg font-mono">
-                {selectedLocations.length} لوكيشن
-              </span>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {HANDHELD_PROFILES.map((p) => {
-              const isDefault = p.id === defaultDeviceModel;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => {
-                    setDeviceId(p.id);
-                    setTimeout(() => locRef.current?.focus(), 80);
-                  }}
-                  className={`text-right bg-white border-2 rounded-2xl p-5 transition-colors cursor-pointer space-y-3 ${
-                    isDefault ? 'border-brand' : 'border-[#E5E9F0] hover:border-brand'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <Smartphone className="w-6 h-6 text-brand" />
-                    <span className="text-[11px] font-mono text-slate-500">{p.screenHint}</span>
-                  </div>
-                  <div>
-                    <div className="text-sm font-bold text-slate-900">{p.label}</div>
-                  </div>
-                  <div className="text-xs font-bold text-brand">
-                    {isDefault ? 'الافتراضي' : 'اختيار'}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </main>
-      </div>
-    );
-  }
-
-  // Screen B: Active Full-Screen Honeywell Scanning Console
   return (
     <div className={wrapperClass}>
       <header className="sticky top-0 z-20 bg-slate-900 text-white px-4 h-16 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0">
           {onExitFullScreen && (
             <button
               type="button"
               onClick={onExitFullScreen}
-              className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-bold cursor-pointer whitespace-nowrap"
             >
               <ArrowRight className="w-4 h-4" />
               <span>إنهاء</span>
             </button>
           )}
           <div className="min-w-0">
-            <div className="text-xs font-bold truncate">{activeProfile.label}</div>
+            <div className="text-sm font-bold truncate">الجرد بالاسكنر</div>
             <div className="text-[11px] text-slate-300 font-mono tabular-nums">
-              {cycleInfo.cycle.ref} · تم حفظ {sessionCount} عملية
+              {countedInList} / {filteredItems.length} · حفظ: {sessionCount}
             </div>
           </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setDeviceId(null)}
-            className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-medium cursor-pointer"
+          <select
+            value={stage}
+            onChange={(e) => {
+              setStage(Number(e.target.value) as 1 | 2 | 3);
+              setUnlocked(false);
+            }}
+            className="h-9 px-2 rounded-lg bg-white/10 text-white border border-white/20 text-xs font-bold"
           >
-            تغيير الجهاز
-          </button>
-          <div className={`inline-flex items-center gap-1 text-xs font-semibold ${online ? 'text-teal-300' : 'text-rose-300'}`}>
+            <option value={1} className="text-slate-900">عد 1</option>
+            <option value={2} className="text-slate-900">عد 2</option>
+            <option value={3} className="text-slate-900">عد 3</option>
+          </select>
+          <div className={online ? 'text-teal-300' : 'text-rose-300'}>
             {online ? <Wifi className="w-4 h-4" /> : <WifiOff className="w-4 h-4" />}
           </div>
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-xl mx-auto p-4 space-y-4">
-        {/* Progress bar */}
-        <div className="bg-white border border-[#E5E9F0] rounded-xl p-3 flex items-center gap-3">
-          <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
+      <main className="flex-1 w-full max-w-xl mx-auto p-3.5 sm:p-4 space-y-3.5 pb-10">
+        {/* Progress & Consolidation Bar */}
+        <div className="bg-white border border-slate-300 rounded-xl p-3 flex flex-wrap items-center gap-3">
+          <div className="flex-1 min-w-[140px] h-2.5 bg-slate-200 rounded-full overflow-hidden">
             <div
               className="h-full bg-brand transition-all"
-              style={{ width: `${Math.min(100, cycleInfo.progress)}%` }}
+              style={{
+                width: `${filteredItems.length ? Math.min(100, Math.round((countedInList / filteredItems.length) * 100)) : 0}%`,
+              }}
             />
           </div>
-          <span className="text-xs font-mono tabular-nums font-bold text-slate-800">
-            {cycleInfo.progress}%
+          <span className="text-xs font-mono font-bold text-slate-900 tabular-nums">
+            {filteredItems.length ? Math.round((countedInList / filteredItems.length) * 100) : 0}%
           </span>
-          <select
-            value={stage}
-            onChange={(e) => setStage(Number(e.target.value) as 1 | 2 | 3)}
-            className="px-2 py-1 rounded-lg border border-slate-200 text-xs font-semibold bg-slate-50"
-          >
-            <option value={1}>عد 1</option>
-            <option value={2}>عد 2</option>
-            <option value={3}>عد 3</option>
-          </select>
+          <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-teal-50 border border-teal-200 text-[11px] font-bold text-teal-900 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={consolidate}
+              onChange={(e) => {
+                setConsolidate(e.target.checked);
+                setUnlocked(false);
+              }}
+              className="w-3.5 h-3.5 accent-teal-700"
+            />
+            <Layers className="w-3.5 h-3.5" />
+            <span>جمع الشلف + الاستوك</span>
+          </label>
         </div>
+
+        {/* Quick Search */}
+        <input
+          value={searchText}
+          onChange={(e) => {
+            setSearchText(e.target.value);
+            setIdx(0);
+            setUnlocked(false);
+          }}
+          placeholder="بحث سريع بالموقع أو الكود أو الاسم..."
+          className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-sm focus:outline-none focus:border-brand"
+        />
 
         {queueCount > 0 && (
           <button
             type="button"
             onClick={handleSyncNow}
-            className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-sm font-bold cursor-pointer"
+            className="w-full flex items-center justify-center gap-2 py-3 rounded-xl bg-amber-600 text-white text-sm font-bold cursor-pointer"
           >
             <UploadCloud className="w-5 h-5" />
-            <span>مزامنة العمليات المحفوظة دون إنترنت ({queueCount})</span>
+            <span>مزامنة ({queueCount})</span>
           </button>
         )}
 
-        {/* Step 1: Scan or Lock Location First */}
-        {!activeLoc ? (
-          <section className="bg-white border-2 border-brand rounded-2xl p-5 space-y-4">
-            <div className="flex items-center gap-2.5 text-slate-900">
-              <MapPin className="w-6 h-6 text-brand" />
-              <h2 className="text-base font-bold">امسح باركود اللوكيشن</h2>
-            </div>
+        {lastSavedMsg && (
+          <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold">
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700" />
+            <span className="truncate">{lastSavedMsg}</span>
+          </div>
+        )}
 
-            <input
-              ref={locRef}
-              value={locInput}
-              onChange={(e) => setLocInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleLockLocation();
-              }}
-              autoFocus
-              placeholder="امسح باركود الموقع (مثال: A-01)..."
-              className="w-full h-14 px-4 rounded-xl border-2 border-brand text-lg font-mono font-bold focus:outline-none"
-            />
-            <button
-              type="button"
-              onClick={() => handleLockLocation()}
-              className="w-full h-14 rounded-xl bg-brand text-white text-base font-bold cursor-pointer"
-            >
-              تثبيت اللوكيشن والبدء
-            </button>
-
-            <div className="pt-3 border-t border-slate-100">
-              <div className="text-xs text-slate-500 mb-2">أو اختر الموقع يدوياً من القائمة:</div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-56 overflow-y-auto">
-                {availableLocs.map((l) => (
-                  <button
-                    key={l.location}
-                    type="button"
-                    onClick={() => handleLockLocation(l.location)}
-                    className="p-3 rounded-xl border border-slate-200 bg-slate-50 hover:border-brand hover:bg-brand-soft/40 text-right cursor-pointer"
-                  >
-                    <div className="font-mono font-bold text-sm text-slate-900">{l.location}</div>
-                    <div className="text-[11px] text-slate-500 tabular-nums">{l.items} صنف</div>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </section>
+        {loading ? (
+          <div className="bg-white border border-slate-300 rounded-2xl p-10 text-center text-sm text-slate-500">
+            جارٍ تحميل القائمة الأبجدية...
+          </div>
+        ) : !currentItem ? (
+          <div className="bg-white border border-slate-300 rounded-2xl p-10 text-center text-sm font-bold text-slate-700">
+            لا توجد أصناف مطابقة
+          </div>
         ) : (
-          <section className="bg-white border border-[#E5E9F0] rounded-2xl p-5 space-y-4">
-            {/* Sticky Locked Location Header */}
-            <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-teal-50 border border-teal-200">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <MapPin className="w-5 h-5 text-teal-700 shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-[11px] text-teal-700 font-semibold">الموقع الحالي المثبّت</div>
-                  <div className="text-xl font-bold font-mono text-teal-950 truncate">
-                    {activeLoc}
-                    {activeLocMeta && (
-                      <span className="text-xs font-sans font-normal text-teal-800 mr-2">
-                        ({activeLocMeta.items} صنف)
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setPaused((v) => !v)}
-                  className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-white border border-teal-200 text-xs font-semibold text-slate-700 cursor-pointer"
-                >
-                  <PauseCircle className="w-4 h-4" />
-                  <span>{paused ? 'استكمال' : 'إيقاف'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveLoc('');
-                    setScanResult(null);
-                    setTimeout(() => locRef.current?.focus(), 60);
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-teal-700 text-white text-xs font-semibold cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>موقع جديد</span>
-                </button>
-              </div>
+          <section className="bg-white border-2 border-brand rounded-2xl p-4 sm:p-5 space-y-4">
+            {/* Navigation & Alphabetical Position */}
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <button
+                type="button"
+                disabled={idx <= 0}
+                onClick={() => {
+                  setIdx((i) => Math.max(0, i - 1));
+                  setUnlocked(false);
+                  setQty('');
+                  setConflictQty(null);
+                  setTimeout(() => locRef.current?.focus(), 40);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+                <span>السابق</span>
+              </button>
+
+              <span className="text-xs font-mono font-bold text-slate-600 tabular-nums">
+                {idx + 1} / {filteredItems.length}
+              </span>
+
+              <button
+                type="button"
+                disabled={idx >= filteredItems.length - 1}
+                onClick={() => {
+                  setIdx((i) => Math.min(filteredItems.length - 1, i + 1));
+                  setUnlocked(false);
+                  setQty('');
+                  setConflictQty(null);
+                  setTimeout(() => locRef.current?.focus(), 40);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-bold text-slate-700 disabled:opacity-40 cursor-pointer"
+              >
+                <span>التالي</span>
+                <ChevronLeft className="w-4 h-4" />
+              </button>
             </div>
 
-            {paused ? (
-              <div className="py-10 text-center space-y-3">
-                <PauseCircle className="w-10 h-10 text-amber-500 mx-auto" />
-                <div className="text-base font-bold text-slate-900">الجرد متوقف مؤقتاً</div>
-                <p className="text-xs text-slate-500">جميع الكميات السابقة محفوظة بأمان. اضغط استكمال للمتابعة.</p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPaused(false);
-                    setTimeout(() => scanRef.current?.focus(), 60);
-                  }}
-                  className="px-6 py-3 rounded-xl bg-brand text-white text-sm font-bold cursor-pointer"
-                >
-                  استكمال الجرد في {activeLoc}
-                </button>
-              </div>
-            ) : (
-              <>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    الخطوة 2: امسح باركود الصنف
-                  </label>
-                  <input
-                    ref={scanRef}
-                    value={barcode}
-                    onChange={(e) => setBarcode(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') handleLookup();
-                    }}
-                    enterKeyHint="search"
-                    autoFocus
-                    placeholder="وجّه قارئ Honeywell نحو باركود العلبة..."
-                    className="w-full h-14 px-4 rounded-xl border-2 border-brand bg-white text-lg font-mono focus:outline-none"
-                  />
+            {/* Required Location Card */}
+            <div className="p-4 rounded-xl bg-teal-50 border border-teal-200 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[11px] font-bold text-teal-800 flex items-center gap-1">
+                  <MapPin className="w-3.5 h-3.5" />
+                  <span>الموقع المطلوب مسحه</span>
                 </div>
+                <div className="text-3xl font-bold font-mono text-teal-950 mt-0.5 tracking-wide">
+                  {currentItem.location}
+                </div>
+                {currentItem.zoneName && (
+                  <div className="text-xs font-bold text-teal-800 mt-1">
+                    {currentItem.zoneName}
+                    {currentItem.locKind === 'shelf' ? ' · شلف' : currentItem.locKind === 'stock' ? ' · استوك' : ''}
+                  </div>
+                )}
+              </div>
+              {isCurrentCounted(currentItem) && (
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-xs font-bold shrink-0">
+                  تم جرده
+                </span>
+              )}
+            </div>
 
+            {!unlocked ? (
+              <div className="space-y-3">
+                <input
+                  ref={locRef}
+                  value={locScan}
+                  onChange={(e) => setLocScan(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleLocationScan();
+                  }}
+                  autoFocus
+                  placeholder="امسح باركود اللوكيشن..."
+                  className="w-full h-14 px-4 rounded-xl border-2 border-brand text-xl font-mono font-bold text-center focus:outline-none"
+                />
                 <button
                   type="button"
-                  onClick={handleLookup}
+                  onClick={() => handleLocationScan()}
                   className="w-full h-14 rounded-xl bg-brand text-white text-base font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <ScanBarcode className="w-5 h-5" />
-                  <span>قراءة بيانات الصنف</span>
+                  <span>تأكيد المسح</span>
                 </button>
-
-                {lastSavedMsg && (
-                  <div className="flex items-center gap-2 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm font-semibold">
-                    <CheckCircle2 className="w-5 h-5 shrink-0 text-emerald-700" />
-                    <span>{lastSavedMsg}</span>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleLocationScan(currentItem.location)}
+                    className="h-11 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800 cursor-pointer"
+                  >
+                    إظهار الصنف مباشرة
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      advanceNext(idx, filteredItems);
+                      setLocScan('');
+                      setTimeout(() => locRef.current?.focus(), 40);
+                    }}
+                    className="h-11 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <SkipForward className="w-4 h-4" />
+                    <span>تخطي</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3.5">
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                  <div className="text-xl font-bold text-slate-900 leading-snug">{currentItem.name}</div>
+                  <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-slate-600">
+                    <span>كود: <strong className="text-slate-900">{currentItem.code}</strong></span>
+                    {!blind && (
+                      <span>الرصيد: <strong className="text-brand-deep">{currentItem.sys_qty}</strong></span>
+                    )}
                   </div>
-                )}
-
-                {scanResult?.found === 'in_location' && scanResult.items?.[0] && (
-                  <div className="border-t border-slate-100 pt-4 space-y-3">
-                    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                      <div className="text-lg font-bold text-slate-900">{scanResult.items[0].name}</div>
-                      <div className="text-xs text-slate-500 font-mono mt-1">
-                        الكود: {scanResult.items[0].code}
-                        {scanResult.items[0].batch ? ` · التشغيلة: ${scanResult.items[0].batch}` : ''}
-                        {scanResult.items[0].unit ? ` · ${scanResult.items[0].unit}` : ''}
-                        {' · النظام: '}
-                        {scanResult.blind ? 'مخفي' : scanResult.items[0].qty}
-                      </div>
+                  {currentItem.merged_stock_locs && (
+                    <div className="text-xs font-mono font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1 inline-block">
+                      {currentItem.merged_stock_locs}
                     </div>
+                  )}
+                </div>
 
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        أدخل الكمية الفعلية فقط
-                      </label>
-                      <input
-                        ref={qtyRef}
-                        type="number"
-                        inputMode="decimal"
-                        step="any"
-                        min="0"
-                        value={qty}
-                        onChange={(e) => setQty(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') handleSaveCount();
-                        }}
-                        placeholder="0"
-                        className="w-full h-16 px-4 rounded-xl border-2 border-slate-300 focus:border-brand text-3xl font-mono tabular-nums font-bold text-center focus:outline-none"
-                      />
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">الكمية الفعلية</label>
+                  <input
+                    ref={qtyRef}
+                    type="number"
+                    inputMode="decimal"
+                    step="any"
+                    min="0"
+                    value={qty}
+                    onChange={(e) => setQty(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleSave();
+                    }}
+                    placeholder="0"
+                    className="w-full h-16 px-4 rounded-xl border-2 border-slate-300 focus:border-brand text-3xl font-mono tabular-nums font-bold text-center focus:outline-none"
+                  />
+                </div>
+
+                <input
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="ملاحظة (اختياري)"
+                  className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-sm"
+                />
+
+                {conflictQty !== null ? (
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 space-y-2">
+                    <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>مسجل مسبقاً بكمية ({conflictQty})</span>
                     </div>
-
                     <div className="grid grid-cols-2 gap-2">
-                      <input
-                        value={batch}
-                        onChange={(e) => setBatch(e.target.value)}
-                        placeholder="تشغيلة (اختياري)"
-                        className="h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono"
-                      />
-                      <input
-                        value={note}
-                        onChange={(e) => setNote(e.target.value)}
-                        placeholder="ملاحظة (اختياري)"
-                        className="h-11 px-3 rounded-xl border border-slate-200 text-sm"
-                      />
-                    </div>
-
-                    {conflictQty !== null ? (
-                      <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 space-y-2.5">
-                        <div className="flex items-center gap-2 text-sm font-semibold text-amber-900">
-                          <AlertTriangle className="w-5 h-5 shrink-0" />
-                          <span>تنبيه تكرار: تم تسجيل هذا الصنف مسبقاً بكمية ({conflictQty})</span>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            onClick={() => handleSaveCount(true, 'replace')}
-                            className="h-12 rounded-xl bg-slate-900 text-white text-sm font-bold cursor-pointer"
-                          >
-                            استبدال الكمية
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleSaveCount(true, 'add_batch')}
-                            className="h-12 rounded-xl bg-amber-700 text-white text-sm font-bold cursor-pointer"
-                          >
-                            إضافة كتشغيلة
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
                       <button
                         type="button"
-                        onClick={() => handleSaveCount()}
-                        className="w-full h-16 rounded-xl bg-brand text-white text-lg font-bold cursor-pointer"
+                        onClick={() => handleSave(true, 'replace')}
+                        className="h-12 rounded-xl bg-slate-900 text-white text-sm font-bold cursor-pointer"
                       >
-                        حفظ تلقائي للصنف التالي
+                        استبدال
                       </button>
-                    )}
-                  </div>
-                )}
-
-                {scanResult?.found === 'wrong_location' && (
-                  <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 space-y-3">
-                    <div className="flex items-start gap-2 text-sm font-semibold text-amber-900">
-                      <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
-                      <div>
-                        <div>تنبيه: هذا الصنف مسجل في موقع تخزين آخر!</div>
-                        <div className="font-mono text-xs mt-1">
-                          المواقع المتوقعة: {scanResult.expectedLocations?.join(' ، ')}
-                        </div>
-                      </div>
-                    </div>
-                    {!showExtraForm ? (
                       <button
                         type="button"
-                        onClick={() => {
-                          setExtraName(scanResult.items?.[0]?.name || '');
-                          setShowExtraForm(true);
-                        }}
-                        className="w-full h-12 rounded-xl bg-amber-700 text-white text-sm font-bold cursor-pointer"
+                        onClick={() => handleSave(true, 'add_batch')}
+                        className="h-12 rounded-xl bg-amber-700 text-white text-sm font-bold cursor-pointer"
                       >
-                        تسجيله في {activeLoc} للمراجعة
+                        إضافة للكمية
                       </button>
-                    ) : (
-                      <div className="space-y-2.5">
-                        <input
-                          value={qty}
-                          type="number"
-                          inputMode="decimal"
-                          min="0"
-                          onChange={(e) => setQty(e.target.value)}
-                          placeholder="الكمية الفعلية هنا"
-                          className="w-full h-12 px-4 rounded-xl border border-amber-300 bg-white font-mono text-base"
-                        />
-                        <input
-                          value={note}
-                          onChange={(e) => setNote(e.target.value)}
-                          placeholder="ملاحظات للمراجع"
-                          className="w-full h-11 px-4 rounded-xl border border-amber-300 bg-white text-sm"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleSaveExtra(true)}
-                          className="w-full h-12 rounded-xl bg-brand text-white text-sm font-bold cursor-pointer"
-                        >
-                          حفظ وإرسال للمراجعة
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {scanResult?.found === 'not_found' && (
-                  <div className="p-4 rounded-xl bg-rose-50 border border-rose-300 space-y-3">
-                    <div className="flex items-center gap-2 text-sm font-semibold text-rose-900">
-                      <Plus className="w-5 h-5 shrink-0" />
-                      <span>تنبيه: الصنف ({scanResult.code}) غير موجود في ملف Excel</span>
                     </div>
-                    <input
-                      value={extraName}
-                      onChange={(e) => setExtraName(e.target.value)}
-                      placeholder="اسم الصنف (اختياري)"
-                      className="w-full h-12 px-4 rounded-xl border border-rose-300 bg-white text-sm"
-                    />
-                    <input
-                      value={qty}
-                      type="number"
-                      inputMode="decimal"
-                      min="0"
-                      onChange={(e) => setQty(e.target.value)}
-                      placeholder="الكمية الفعلية"
-                      className="w-full h-12 px-4 rounded-xl border border-rose-300 bg-white font-mono text-base"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handleSaveExtra(false)}
-                      className="w-full h-12 rounded-xl bg-rose-700 text-white text-sm font-bold cursor-pointer"
-                    >
-                      تسجيل الصنف وإرساله للمراجعة
-                    </button>
                   </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleSave()}
+                    className="w-full h-16 rounded-xl bg-brand text-white text-lg font-bold cursor-pointer"
+                  >
+                    حفظ والتالي
+                  </button>
                 )}
-              </>
+              </div>
             )}
           </section>
         )}

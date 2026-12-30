@@ -78,6 +78,20 @@ export async function apiUpload<T = Record<string, unknown>>(
   return apiFetch<T>(url, { method: 'POST', body: form });
 }
 
+export async function apiUploadField<T = Record<string, unknown>>(
+  url: string,
+  fieldName: string,
+  file: File
+): Promise<T> {
+  const form = new FormData();
+  form.append(fieldName, file);
+  return apiFetch<T>(url, { method: 'POST', body: form });
+}
+
+export async function apiDelete<T = Record<string, unknown>>(url: string): Promise<T> {
+  return apiFetch<T>(url, { method: 'DELETE' });
+}
+
 export async function downloadWithAuth(url: string, fallbackName: string): Promise<void> {
   const headers = new Headers();
   if (memoryToken) headers.set('Authorization', `Bearer ${memoryToken}`);

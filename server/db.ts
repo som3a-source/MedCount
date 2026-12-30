@@ -54,11 +54,7 @@ export function qtyEqual(a: number | null | undefined, b: number | null | undefi
 export function extractLine(location: string): string {
   const s = String(location || '').trim();
   if (!s) return 'عام';
-  const sepMatch = s.match(/^([A-Za-z\u0600-\u06FF0-9]+)[-_/\s]/);
-  if (sepMatch) return sepMatch[1].toUpperCase();
-  const alphaMatch = s.match(/^([A-Za-z\u0600-\u06FF]+)/);
-  if (alphaMatch) return alphaMatch[1].toUpperCase();
-  return s;
+  return s.slice(0, 5).toUpperCase();
 }
 
 export function runTransaction<T>(fn: () => T): T {
@@ -257,17 +253,65 @@ export function resolveSafeFile(fileId: string): string {
   return resolved;
 }
 
-import type { AppSettings } from '../src/shared/types.ts';
-import { DEFAULT_APP_SETTINGS } from '../src/shared/types.ts';
+import type { AppSettings, ZoneDefinition } from '../src/shared/types.ts';
+import { DEFAULT_APP_SETTINGS, DEFAULT_ZONE_DEFINITIONS } from '../src/shared/types.ts';
+
+function sanitizeLogoDataUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.length > 3_500_000) return '';
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    return trimmed;
+  }
+  return '';
+}
+
+function sanitizeZones(raw: unknown, fallback: ZoneDefinition[]): ZoneDefinition[] {
+  if (!Array.isArray(raw)) return fallback;
+  const out: ZoneDefinition[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const z = entry as Record<string, unknown>;
+    const name = String(z.name || '').trim().slice(0, 80);
+    if (!name) continue;
+    const id = String(z.id || `z_${Date.now()}_${out.length}`).trim().slice(0, 60);
+    const parsePrefixes = (v: unknown): string[] => {
+      if (Array.isArray(v)) {
+        return Array.from(
+          new Set(
+            v.map((x) => String(x || '').trim().toUpperCase()).filter(Boolean)
+          )
+        );
+      }
+      if (typeof v === 'string') {
+        return Array.from(
+          new Set(
+            v.split(/[\s,;،+]+/).map((x) => x.trim().toUpperCase()).filter(Boolean)
+          )
+        );
+      }
+      return [];
+    };
+    out.push({
+      id,
+      name,
+      shelfPrefixes: parsePrefixes(z.shelfPrefixes),
+      stockPrefixes: parsePrefixes(z.stockPrefixes),
+    });
+  }
+  return out;
+}
 
 export function getAppSettings(): AppSettings {
   try {
     const row = db.prepare("SELECT value FROM app_settings WHERE key = 'owner_settings'").get();
-    if (!row || !row.value) return { ...DEFAULT_APP_SETTINGS };
+    if (!row || !row.value) return { ...DEFAULT_APP_SETTINGS, zones: DEFAULT_ZONE_DEFINITIONS };
     const parsed = JSON.parse(String(row.value)) as Partial<AppSettings>;
     return {
       ...DEFAULT_APP_SETTINGS,
       ...parsed,
+      companyLogo: sanitizeLogoDataUrl(parsed.companyLogo),
       columnAliases: {
         ...DEFAULT_APP_SETTINGS.columnAliases,
         ...(parsed.columnAliases || {}),
@@ -278,9 +322,13 @@ export function getAppSettings(): AppSettings {
       },
       customLinks: Array.isArray(parsed.customLinks) ? parsed.customLinks : [],
       customFields: Array.isArray(parsed.customFields) ? parsed.customFields : [],
+      zones:
+        Array.isArray(parsed.zones) && parsed.zones.length > 0
+          ? sanitizeZones(parsed.zones, DEFAULT_ZONE_DEFINITIONS)
+          : DEFAULT_ZONE_DEFINITIONS,
     };
   } catch {
-    return { ...DEFAULT_APP_SETTINGS };
+    return { ...DEFAULT_APP_SETTINGS, zones: DEFAULT_ZONE_DEFINITIONS };
   }
 }
 
@@ -291,6 +339,8 @@ export function saveAppSettings(next: Partial<AppSettings>): AppSettings {
     ...next,
     brandName: String(next.brandName ?? cur.brandName).trim().slice(0, 80) || DEFAULT_APP_SETTINGS.brandName,
     companyName: String(next.companyName ?? cur.companyName).trim().slice(0, 120),
+    companyLogo:
+      next.companyLogo !== undefined ? sanitizeLogoDataUrl(next.companyLogo) : cur.companyLogo,
     accentTheme: ['teal', 'blue', 'emerald', 'indigo'].includes(String(next.accentTheme ?? cur.accentTheme))
       ? (next.accentTheme ?? cur.accentTheme)
       : cur.accentTheme,
@@ -300,6 +350,7 @@ export function saveAppSettings(next: Partial<AppSettings>): AppSettings {
     features: next.features ? { ...cur.features, ...next.features } : cur.features,
     customLinks: Array.isArray(next.customLinks) ? next.customLinks : cur.customLinks,
     customFields: Array.isArray(next.customFields) ? next.customFields : cur.customFields,
+    zones: next.zones !== undefined ? sanitizeZones(next.zones, cur.zones) : cur.zones,
   };
   db.prepare(`
     INSERT INTO app_settings(key, value) VALUES('owner_settings', ?)

@@ -1,18 +1,21 @@
-import type {
-  AuthUser,
-  CompareResult,
-  Cycle,
-  CycleInfo,
-  FieldMapping,
-  InventoryItem,
-  ItemVarianceStatus,
-  LineSummary,
-  LocationSummary,
-  ProtocolSummary,
+import {
+  classifyLocationZone,
+  type AuthUser,
+  type CompareResult,
+  type Cycle,
+  type CycleInfo,
+  type FieldMapping,
+  type InventoryItem,
+  type ItemVarianceStatus,
+  type LineSummary,
+  type LocationSummary,
+  type ProtocolSummary,
+  type ZoneDefinition,
 } from '../src/shared/types.ts';
 import {
   db,
   extractLine,
+  getAppSettings,
   nowStr,
   parseNumber,
   qtyEqual,
@@ -20,6 +23,60 @@ import {
   writeAudit,
 } from './db.ts';
 import { iterateFileRows } from './excel.ts';
+
+function alphaCompare(a: string, b: string): number {
+  return String(a || '').localeCompare(String(b || ''), 'en', { numeric: true, sensitivity: 'base' });
+}
+
+export function consolidateShelfStockRows<
+  T extends { code: string; location: string; qtyNum: number; mergedStockNote?: string }
+>(rows: T[], zones: ZoneDefinition[]): T[] {
+  const byCode = new Map<string, T[]>();
+  for (const r of rows) {
+    const key = String(r.code || '').trim().toLowerCase();
+    if (!key) {
+      const uniqueKey = `__nocode_${Math.random()}`;
+      byCode.set(uniqueKey, [r]);
+      continue;
+    }
+    const list = byCode.get(key) || [];
+    list.push(r);
+    byCode.set(key, list);
+  }
+
+  const out: T[] = [];
+  for (const group of byCode.values()) {
+    if (group.length <= 1) {
+      out.push(group[0]);
+      continue;
+    }
+    const shelves: T[] = [];
+    const stocks: T[] = [];
+    const others: T[] = [];
+    for (const row of group) {
+      const cls = classifyLocationZone(row.location, zones);
+      if (cls.kind === 'shelf') shelves.push(row);
+      else if (cls.kind === 'stock') stocks.push(row);
+      else others.push(row);
+    }
+    if (shelves.length === 0 || stocks.length === 0) {
+      out.push(...group);
+      continue;
+    }
+    const primary = { ...shelves[0] };
+    const extraStockQty = stocks.reduce((sum, s) => sum + (Number.isFinite(s.qtyNum) ? s.qtyNum : 0), 0);
+    primary.qtyNum = Math.round(((Number.isFinite(primary.qtyNum) ? primary.qtyNum : 0) + extraStockQty) * 1000) / 1000;
+    const stockSummary = stocks
+      .map((s) => `${s.location}${Number.isFinite(s.qtyNum) ? `(${s.qtyNum})` : ''}`)
+      .join('+');
+    primary.mergedStockNote = stockSummary ? `+Stock: ${stockSummary}` : '';
+    out.push(primary);
+    // Keep any additional distinct shelves or unclassified locations so nothing is dropped
+    for (let i = 1; i < shelves.length; i++) out.push(shelves[i]);
+    for (const o of others) out.push(o);
+  }
+  return out;
+}
 
 export const MANAGE_ROLES = new Set(['admin', 'supervisor']);
 export const DECIDE_ROLES = new Set(['admin', 'supervisor', 'reviewer', 'approver']);
@@ -135,14 +192,18 @@ export function computeLocationStats(cycleId: number, user: AuthUser, cycle: Cyc
   let surplusCount = 0;
   let uncountedCount = 0;
 
+  const zones = getAppSettings().zones;
   for (const r of db.prepare(sql).all(cycleId)) {
     const loc = String(r.location);
     let l = locs.get(loc);
     if (!l) {
       const meta = locMeta.get(loc);
+      const cls = classifyLocationZone(loc, zones);
       l = {
         location: loc,
         line: extractLine(loc),
+        zoneName: cls.zone?.name || '',
+        locKind: cls.kind,
         items: 0,
         qty: 0,
         value: 0,
@@ -207,7 +268,7 @@ export function computeLocationStats(cycleId: number, user: AuthUser, cycle: Cyc
   }
 
   const locations: LocationSummary[] = Array.from(locs.values())
-    .sort((a, b) => a.location.localeCompare(b.location, 'ar'))
+    .sort((a, b) => alphaCompare(a.location, b.location))
     .map((l) => {
       const done = Math.max(l._c1, l.decided);
       const remaining = Math.max(0, l.items - done);
@@ -215,6 +276,8 @@ export function computeLocationStats(cycleId: number, user: AuthUser, cycle: Cyc
       return {
         location: l.location,
         line: l.line,
+        zoneName: l.zoneName,
+        locKind: l.locKind,
         items: l.items,
         qty: blind ? null : Math.round(l._qty * 1000) / 1000,
         value: blind ? null : Math.round(l._val * 100) / 100,
@@ -246,7 +309,7 @@ export function computeLocationStats(cycleId: number, user: AuthUser, cycle: Cyc
   }
 
   const lines: LineSummary[] = Array.from(lineMap.values())
-    .sort((a, b) => a.line.localeCompare(b.line, 'ar'))
+    .sort((a, b) => alphaCompare(a.line, b.line))
     .map((ln) => ({
       line: ln.line,
       locations: ln.locations,
@@ -410,19 +473,36 @@ export function queryItems(params: {
   stage?: number;
   page?: number;
   limit?: number;
+  consolidate?: boolean;
 }) {
-  const { cycleId, user, location = '', locations = [], line = '', q = '', filter = 'all', stage = 1, page = 1, limit = 100 } = params;
+  const {
+    cycleId,
+    user,
+    location = '',
+    locations = [],
+    line = '',
+    q = '',
+    filter = 'all',
+    stage = 1,
+    page = 1,
+    limit = 100,
+    consolidate = false,
+  } = params;
   const cycle = getCycleRow(cycleId);
   const blind = isBlind(user, cycle);
+  const zones = getAppSettings().zones;
 
   const where = ["r.cycle = ?", "r.error = ''"];
   const args: unknown[] = [cycleId];
-  if (locations.length > 0) {
-    where.push(`r.location IN (${locations.map(() => '?').join(',')})`);
-    args.push(...locations);
-  } else if (location) {
-    where.push('r.location = ?');
-    args.push(location);
+  // When consolidating shelf+stock, load full matching code sets before filtering by selected shelf locations
+  if (!consolidate) {
+    if (locations.length > 0) {
+      where.push(`r.location IN (${locations.map(() => '?').join(',')})`);
+      args.push(...locations);
+    } else if (location) {
+      where.push('r.location = ?');
+      args.push(location);
+    }
   }
   if (q.trim()) {
     const like = `%${q.trim()}%`;
@@ -449,11 +529,8 @@ export function queryItems(params: {
     ORDER BY r.location, r.name, r.row
   `;
 
-  const items: InventoryItem[] = [];
+  const rawItems: (InventoryItem & { qtyNum: number; mergedStockNote?: string })[] = [];
   for (const r of db.prepare(sql).all(...args)) {
-    if (line && extractLine(String(r.location || '')) !== line.toUpperCase()) {
-      continue;
-    }
     const extra = Number(r.extra || 0);
     const wrongLoc = Number(r.wrong_location || 0);
     const sysQty = extra ? 0 : parseNumber(r.qty) ?? 0;
@@ -473,25 +550,11 @@ export function queryItems(params: {
       finalQty
     );
 
-    const hasCurStage = stage === 1 ? c1 !== null : stage === 2 ? c2 !== null : c3 !== null;
-    if (filter === 'uncounted' && hasCurStage) continue;
-    if (filter === 'counted' && !hasCurStage) continue;
-    if (filter === 'needs_recount' && !needsRecount) continue;
-    if (filter === 'extra' && extra !== 1) continue;
-    if (filter === 'wrong_location' && wrongLoc !== 1) continue;
-    if (filter === 'match' && status !== 'مطابق') continue;
-    if (filter === 'shortage' && status !== 'عجز') continue;
-    if (filter === 'surplus' && status !== 'زيادة') continue;
-    if (filter === 'stage_diff' && status !== 'اختلاف بين مراحل العد') continue;
-    if (filter === 'not_counted_any' && status !== 'لم يتم جرده') continue;
-    if (filter === 'variance') {
-      if (effectiveQty === null || (!extra && !wrongLoc && qtyEqual(effectiveQty, sysQty))) continue;
-    }
-
     const diff = blind || effectiveQty === null ? null : Math.round((effectiveQty - sysQty) * 1000) / 1000;
     const valueDiff = blind || diff === null ? null : Math.round(diff * price * 100) / 100;
+    const cls = classifyLocationZone(String(r.location || ''), zones);
 
-    items.push({
+    rawItems.push({
       row: Number(r.row),
       name: String(r.name || ''),
       code: String(r.code || ''),
@@ -500,7 +563,9 @@ export function queryItems(params: {
       expiry: String(r.expiry || ''),
       unit: String(r.unit || ''),
       warehouse: String(r.warehouse || ''),
-      zone: String(r.zone || ''),
+      zone: String(r.zone || cls.zone?.name || ''),
+      zoneName: cls.zone?.name || '',
+      locKind: cls.kind,
       extra,
       wrong_location: wrongLoc,
       expected_location: String(r.expected_location || ''),
@@ -521,8 +586,52 @@ export function queryItems(params: {
       diff,
       value_diff: valueDiff,
       status: blind ? 'مخفي' : status,
+      qtyNum: sysQty,
     });
   }
+
+  const consolidated = consolidate ? consolidateShelfStockRows(rawItems, zones) : rawItems;
+  const locSet = locations.length > 0 ? new Set(locations) : null;
+  const items: InventoryItem[] = [];
+  for (const it of consolidated) {
+    if (consolidate) {
+      if (locSet && !locSet.has(it.location)) continue;
+      if (!locSet && location && it.location !== location) continue;
+    }
+    if (line && extractLine(it.location) !== line.toUpperCase()) continue;
+
+    const hasCurStage = stage === 1 ? it.count1 !== null : stage === 2 ? it.count2 !== null : it.count3 !== null;
+    if (filter === 'uncounted' && hasCurStage) continue;
+    if (filter === 'counted' && !hasCurStage) continue;
+    if (filter === 'needs_recount' && !it.needs_recount) continue;
+    if (filter === 'extra' && it.extra !== 1) continue;
+    if (filter === 'wrong_location' && it.wrong_location !== 1) continue;
+    if (filter === 'match' && it.status !== 'مطابق') continue;
+    if (filter === 'shortage' && it.status !== 'عجز') continue;
+    if (filter === 'surplus' && it.status !== 'زيادة') continue;
+    if (filter === 'stage_diff' && it.status !== 'اختلاف بين مراحل العد') continue;
+    if (filter === 'not_counted_any' && it.status !== 'لم يتم جرده') continue;
+    if (filter === 'variance') {
+      const eff = it.final_qty ?? it.count3 ?? it.count2 ?? it.count1;
+      if (eff === null || (!it.extra && !it.wrong_location && qtyEqual(eff, it.qtyNum))) continue;
+    }
+
+    const { qtyNum, mergedStockNote, ...rest } = it;
+    items.push({
+      ...rest,
+      sys_qty: blind ? null : qtyNum,
+      merged_stock_locs: mergedStockNote || undefined,
+    });
+  }
+
+  // Strictly alphabetical order by location then item name then code
+  items.sort((a, b) => {
+    const l = alphaCompare(a.location, b.location);
+    if (l !== 0) return l;
+    const n = alphaCompare(a.name, b.name);
+    if (n !== 0) return n;
+    return alphaCompare(a.code, b.code);
+  });
 
   const total = items.length;
   const safeLimit = Math.min(2000, Math.max(1, limit));

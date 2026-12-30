@@ -1,8 +1,19 @@
-import { useState } from 'react';
-import { Save, Plus, Trash2, Palette, Sliders, Link as LinkIcon, Columns3 } from 'lucide-react';
-import type { AccentTheme, AppSettings, FieldMapping } from '../shared/types.ts';
-import { FIELD_LABELS, HANDHELD_PROFILES } from '../shared/types.ts';
-import { apiPut } from '../lib/api.ts';
+import { useRef, useState } from 'react';
+import {
+  Save,
+  Plus,
+  Trash2,
+  Palette,
+  Sliders,
+  Link as LinkIcon,
+  Columns3,
+  ImagePlus,
+  Layers,
+  RotateCcw,
+} from 'lucide-react';
+import type { AccentTheme, AppSettings, FieldMapping, ZoneDefinition } from '../shared/types.ts';
+import { DEFAULT_ZONE_DEFINITIONS, FIELD_LABELS } from '../shared/types.ts';
+import { apiDelete, apiPut, apiUploadField } from '../lib/api.ts';
 import type { Notice } from './Banner.tsx';
 
 interface OwnerStudioViewProps {
@@ -21,8 +32,18 @@ const THEMES: { id: AccentTheme; label: string; swatch: string }[] = [
 const ALIAS_FIELDS: (keyof FieldMapping)[] = ['code', 'name', 'location', 'qty', 'price', 'batch', 'expiry', 'unit'];
 
 export function OwnerStudioView({ settings, onSaved, onNotice }: OwnerStudioViewProps) {
-  const [draft, setDraft] = useState<AppSettings>(settings);
+  const [draft, setDraft] = useState<AppSettings>({
+    ...settings,
+    zones: settings.zones?.length ? settings.zones : DEFAULT_ZONE_DEFINITIONS,
+  });
   const [saving, setSaving] = useState(false);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const logoInputRef = useRef<HTMLInputElement>(null);
+
+  // New zone inputs
+  const [newZoneName, setNewZoneName] = useState('');
+  const [newShelfCodes, setNewShelfCodes] = useState('');
+  const [newStockCodes, setNewStockCodes] = useState('');
 
   // Local inputs for adding aliases, links, and custom fields
   const [newAliasField, setNewAliasField] = useState<keyof FieldMapping>('code');
@@ -32,6 +53,76 @@ export function OwnerStudioView({ settings, onSaved, onNotice }: OwnerStudioView
   const [linkNote, setLinkNote] = useState('');
   const [fieldLabel, setFieldLabel] = useState('');
   const [fieldCol, setFieldCol] = useState('');
+
+  function parsePrefixList(raw: string): string[] {
+    return Array.from(
+      new Set(
+        raw
+          .split(/[\s,;،+]+/)
+          .map((x) => x.trim().toUpperCase())
+          .filter(Boolean)
+      )
+    );
+  }
+
+  async function handleLogoUpload(file: File | undefined) {
+    if (!file) return;
+    setUploadingLogo(true);
+    try {
+      const res = await apiUploadField<{ companyLogo: string; settings: AppSettings }>(
+        '/api/settings/logo',
+        'logo',
+        file
+      );
+      setDraft((prev) => ({ ...prev, companyLogo: res.companyLogo }));
+      onSaved(res.settings);
+      onNotice({ type: 'ok', text: 'تم رفع شعار الشركة بنجاح.' });
+    } catch (err) {
+      onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر رفع الشعار' });
+    } finally {
+      setUploadingLogo(false);
+    }
+  }
+
+  async function handleRemoveLogo() {
+    try {
+      const res = await apiDelete<{ companyLogo: string; settings: AppSettings }>('/api/settings/logo');
+      setDraft((prev) => ({ ...prev, companyLogo: '' }));
+      onSaved(res.settings);
+      onNotice({ type: 'ok', text: 'تم حذف الشعار.' });
+    } catch (err) {
+      onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر حذف الشعار' });
+    }
+  }
+
+  function addZone() {
+    const name = newZoneName.trim();
+    if (!name) return;
+    const z: ZoneDefinition = {
+      id: `zone_${Date.now()}`,
+      name,
+      shelfPrefixes: parsePrefixList(newShelfCodes),
+      stockPrefixes: parsePrefixList(newStockCodes),
+    };
+    setDraft((prev) => ({ ...prev, zones: [...(prev.zones || []), z] }));
+    setNewZoneName('');
+    setNewShelfCodes('');
+    setNewStockCodes('');
+  }
+
+  function updateZone(id: string, patch: Partial<ZoneDefinition>) {
+    setDraft((prev) => ({
+      ...prev,
+      zones: (prev.zones || []).map((z) => (z.id === id ? { ...z, ...patch } : z)),
+    }));
+  }
+
+  function removeZone(id: string) {
+    setDraft((prev) => ({
+      ...prev,
+      zones: (prev.zones || []).filter((z) => z.id !== id),
+    }));
+  }
 
   async function handleSave() {
     setSaving(true);
@@ -169,23 +260,157 @@ export function OwnerStudioView({ settings, onSaved, onNotice }: OwnerStudioView
           </div>
         </div>
 
-        <label className="block max-w-sm">
-          <span className="block text-xs font-semibold text-slate-600 mb-1">جهاز Handheld الافتراضي</span>
-          <select
-            value={draft.defaultHandheldModel}
-            onChange={(e) => setDraft({ ...draft, defaultHandheldModel: e.target.value })}
-            className="w-full px-3 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
-          >
-            {HANDHELD_PROFILES.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.label}
-              </option>
-            ))}
-          </select>
-        </label>
+        {/* Company Logo Upload */}
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-4">
+          <div className="w-28 h-20 rounded-xl border border-dashed border-slate-300 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
+            {draft.companyLogo ? (
+              <img
+                src={draft.companyLogo}
+                alt="شعار الشركة"
+                className="max-w-full max-h-full object-contain p-1"
+              />
+            ) : (
+              <span className="text-[11px] font-semibold text-slate-400">بدون شعار</span>
+            )}
+          </div>
+          <div className="space-y-2">
+            <div className="text-xs font-bold text-slate-800">لوجو الشركة (أعلى ورق PDF)</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={logoInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={(e) => {
+                  handleLogoUpload(e.target.files?.[0]);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                disabled={uploadingLogo}
+                onClick={() => logoInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <ImagePlus className="w-4 h-4" />
+                <span>{uploadingLogo ? 'جارٍ الرفع...' : 'رفع صورة اللوجو'}</span>
+              </button>
+              {draft.companyLogo && (
+                <button
+                  type="button"
+                  onClick={handleRemoveLogo}
+                  className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-xs font-semibold cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>حذف</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
       </section>
 
-      {/* 2. Feature Toggles */}
+      {/* 2. Shelf & Stock Zones Profile Editor */}
+      <section className="bg-white border border-slate-300 rounded-2xl p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+            <Layers className="w-4 h-4 text-brand" />
+            <span>تعريف مناطق الشلف والاستوكات</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDraft((prev) => ({ ...prev, zones: DEFAULT_ZONE_DEFINITIONS }))}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>استعادة الافتراضي</span>
+          </button>
+        </div>
+
+        <div className="overflow-x-auto border border-slate-200 rounded-xl">
+          <table className="w-full text-xs">
+            <thead className="bg-slate-50 text-slate-700 border-b border-slate-200">
+              <tr>
+                <th className="p-2.5 text-right font-bold">اسم المنطقة</th>
+                <th className="p-2.5 text-right font-bold">أكواد الشلف</th>
+                <th className="p-2.5 text-right font-bold">أكواد الاستوك</th>
+                <th className="p-2.5 text-center font-bold w-14">حذف</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {(draft.zones || []).map((z) => (
+                <tr key={z.id}>
+                  <td className="p-2">
+                    <input
+                      value={z.name}
+                      onChange={(e) => updateZone(z.id, { name: e.target.value })}
+                      className="w-full min-w-[140px] px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold"
+                    />
+                  </td>
+                  <td className="p-2">
+                    <input
+                      value={z.shelfPrefixes.join(', ')}
+                      onChange={(e) => updateZone(z.id, { shelfPrefixes: parsePrefixList(e.target.value) })}
+                      placeholder="03"
+                      className="w-full min-w-[110px] px-2.5 py-1.5 rounded-lg border border-teal-300 bg-teal-50/40 font-mono text-xs font-bold text-teal-900"
+                    />
+                  </td>
+                  <td className="p-2">
+                    <input
+                      value={z.stockPrefixes.join(', ')}
+                      onChange={(e) => updateZone(z.id, { stockPrefixes: parsePrefixList(e.target.value) })}
+                      placeholder="28, 26"
+                      className="w-full min-w-[140px] px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50/40 font-mono text-xs font-bold text-amber-900"
+                    />
+                  </td>
+                  <td className="p-2 text-center">
+                    <button
+                      type="button"
+                      onClick={() => removeZone(z.id)}
+                      aria-label={`حذف ${z.name}`}
+                      className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Add new zone row */}
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-1">
+          <input
+            value={newZoneName}
+            onChange={(e) => setNewZoneName(e.target.value)}
+            placeholder="اسم منطقة جديدة"
+            className="sm:col-span-4 px-3 py-2 rounded-lg border border-slate-300 text-xs"
+          />
+          <input
+            value={newShelfCodes}
+            onChange={(e) => setNewShelfCodes(e.target.value)}
+            placeholder="أكواد الشلف (مثال: 09)"
+            className="sm:col-span-3 px-3 py-2 rounded-lg border border-slate-300 font-mono text-xs"
+          />
+          <input
+            value={newStockCodes}
+            onChange={(e) => setNewStockCodes(e.target.value)}
+            placeholder="أكواد الاستوك (مثال: 80, 82)"
+            className="sm:col-span-3 px-3 py-2 rounded-lg border border-slate-300 font-mono text-xs"
+          />
+          <button
+            type="button"
+            onClick={addZone}
+            className="sm:col-span-2 inline-flex items-center justify-center gap-1 px-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>إضافة</span>
+          </button>
+        </div>
+      </section>
+
+      {/* 3. Feature Toggles */}
       <section className="bg-white border border-[#E5E9F0] rounded-2xl p-6 space-y-4">
         <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
           <Sliders className="w-4 h-4 text-brand" />
@@ -195,15 +420,16 @@ export function OwnerStudioView({ settings, onSaved, onNotice }: OwnerStudioView
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
           {(
             [
-              ['handheld', 'تفعيل الجرد بأجهزة Handheld'],
-              ['paper', 'تفعيل الجرد اليدوي والورقي (PDF)'],
-              ['lookup', 'تفعيل قائمة بحث الصنف بالسكنر'],
-              ['compare', 'تفعيل مقارنة الملفات والنسخ الاحتياطي'],
+              ['handheld', 'تفعيل الجرد بالاسكنر'],
+              ['paper', 'تفعيل الجرد الورقي (PDF)'],
+              ['lookup', 'تفعيل بحث الصنف'],
+              ['compare', 'تفعيل مقارنة الملفات والنسخ'],
               ['prices', 'عرض الأسعار والقيم المالية'],
               ['blindCount2Default', 'العد الثاني أعمى افتراضياً'],
-              ['showSignaturesOnPrint', 'إظهار خانات التوقيع في ورق A4'],
-              ['showBookQtyDefault', 'إظهار الرصيد الدفتري افتراضياً بالورق'],
-              ['beepOnScan', 'تشغيل صوت تنبيه عند المسح بالسكنر'],
+              ['showSignaturesOnPrint', 'إظهار التوقيعات في الورق'],
+              ['showBookQtyDefault', 'إظهار الرصيد في الورق'],
+              ['consolidateShelfStockDefault', 'جمع الشلف + الاستوك افتراضياً'],
+              ['beepOnScan', 'صوت تنبيه عند المسح'],
             ] as const
           ).map(([key, label]) => (
             <label

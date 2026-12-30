@@ -268,7 +268,7 @@ export default function App() {
           user={user}
           cycleInfo={cycleInfo}
           selectedLocations={selectedLocations}
-          defaultDeviceModel={settings.defaultHandheldModel}
+          defaultConsolidate={features.consolidateShelfStockDefault}
           beepOnScan={features.beepOnScan}
           fullScreen
           onExitFullScreen={() => goTo(isPreparer ? 'lookup' : 'method')}
@@ -489,8 +489,10 @@ export default function App() {
               selectedLocations={selectedLocations}
               onSelectedLocationsChange={setSelectedLocations}
               defaultShowQty={features.showBookQtyDefault}
+              defaultConsolidate={features.consolidateShelfStockDefault}
               showSignatures={features.showSignaturesOnPrint}
               companyNameOverride={settings.companyName}
+              companyLogo={settings.companyLogo}
               onNotice={showNotice}
               onRefreshCycle={() => loadCycles(cycleInfo.cycle.id)}
               onOpenVariance={() => goTo('variance')}

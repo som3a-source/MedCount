@@ -146,7 +146,21 @@ export function MultiLocationPicker({
             >
               <div className="min-w-0">
                 <div className="text-xs font-bold font-mono truncate">{loc.location}</div>
-                <div className="text-[11px] text-slate-500 tabular-nums">{loc.items} صنف</div>
+                <div className="text-[11px] text-slate-500 tabular-nums truncate">
+                  {loc.items} صنف
+                  {loc.zoneName ? ` · ${loc.zoneName}` : ''}
+                </div>
+                {loc.locKind && loc.locKind !== 'other' && (
+                  <span
+                    className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                      loc.locKind === 'shelf'
+                        ? 'bg-teal-100 text-teal-800'
+                        : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {loc.locKind === 'shelf' ? 'شلف' : 'استوك'}
+                  </span>
+                )}
               </div>
               {isOn ? (
                 <CheckSquare className="w-4 h-4 shrink-0 text-brand" />

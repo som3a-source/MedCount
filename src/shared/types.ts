@@ -47,6 +47,8 @@ export interface LineSummary {
 export interface LocationSummary {
   location: string;
   line: string;
+  zoneName?: string;
+  locKind?: 'shelf' | 'stock' | 'other';
   items: number;
   qty: number | null;
   value: number | null;
@@ -149,6 +151,9 @@ export interface InventoryItem {
   diff: number | null;
   value_diff: number | null;
   status: ItemVarianceStatus;
+  merged_stock_locs?: string;
+  zoneName?: string;
+  locKind?: 'shelf' | 'stock' | 'other';
 }
 
 export interface CountEntryHistory {
@@ -316,6 +321,56 @@ export interface CustomFieldDef {
   sourceColumn: string;
 }
 
+export interface ZoneDefinition {
+  id: string;
+  name: string;
+  shelfPrefixes: string[];
+  stockPrefixes: string[];
+}
+
+export const DEFAULT_ZONE_DEFINITIONS: ZoneDefinition[] = [
+  { id: 'ground_floor', name: 'شلف الدور الأرضي', shelfPrefixes: ['03'], stockPrefixes: ['28', '26'] },
+  { id: 'second_floor', name: 'شلف الدور الثاني', shelfPrefixes: ['04'], stockPrefixes: ['70', '64', '66', '68'] },
+  { id: 'third_floor', name: 'شلف الدور الثالث', shelfPrefixes: ['05'], stockPrefixes: ['78'] },
+  { id: 'cosmetics', name: 'شلف الكوزماتيك', shelfPrefixes: ['07'], stockPrefixes: [] },
+  { id: 'cabinet', name: 'الدولاب', shelfPrefixes: ['10', '25'], stockPrefixes: ['96'] },
+  { id: 'fridge', name: 'الثلاجة', shelfPrefixes: ['08'], stockPrefixes: [] },
+  { id: 'shelf_12', name: 'شلف 12', shelfPrefixes: ['12'], stockPrefixes: [] },
+];
+
+export function getLineShortcut(location: string): string {
+  const s = String(location || '').trim();
+  if (!s) return 'عام';
+  return s.slice(0, 5).toUpperCase();
+}
+
+export function classifyLocationZone(
+  location: string,
+  zones: ZoneDefinition[] = DEFAULT_ZONE_DEFINITIONS
+): { kind: 'shelf' | 'stock' | 'other'; prefix: string; zone: ZoneDefinition | null } {
+  const clean = String(location || '').trim().toUpperCase();
+  if (!clean) return { kind: 'other', prefix: '', zone: null };
+
+  // Prefer longest matching prefix first
+  let best: { kind: 'shelf' | 'stock'; prefix: string; zone: ZoneDefinition } | null = null;
+  for (const z of zones) {
+    for (const p of z.shelfPrefixes) {
+      const pf = String(p || '').trim().toUpperCase();
+      if (pf && clean.startsWith(pf) && (!best || pf.length > best.prefix.length)) {
+        best = { kind: 'shelf', prefix: pf, zone: z };
+      }
+    }
+    for (const p of z.stockPrefixes) {
+      const pf = String(p || '').trim().toUpperCase();
+      if (pf && clean.startsWith(pf) && (!best || pf.length > best.prefix.length)) {
+        best = { kind: 'stock', prefix: pf, zone: z };
+      }
+    }
+  }
+  if (best) return best;
+  return { kind: 'other', prefix: '', zone: null };
+}
+
 export interface AppFeatures {
   handheld: boolean;
   paper: boolean;
@@ -326,32 +381,37 @@ export interface AppFeatures {
   showSignaturesOnPrint: boolean;
   showBookQtyDefault: boolean;
   beepOnScan: boolean;
+  consolidateShelfStockDefault: boolean;
 }
 
 export interface AppSettings {
   brandName: string;
   companyName: string;
+  companyLogo: string;
   accentTheme: AccentTheme;
   defaultHandheldModel: string;
   columnAliases: Partial<Record<keyof FieldMapping, string[]>>;
   customLinks: CustomLinkItem[];
   customFields: CustomFieldDef[];
+  zones: ZoneDefinition[];
   features: AppFeatures;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   brandName: 'MedCount Pro',
   companyName: '',
+  companyLogo: '',
   accentTheme: 'teal',
   defaultHandheldModel: 'eda52',
   columnAliases: {
-    code: ['رقم الصنف', 'كود الصنف', 'رقم المادة', 'sku', 'barcode', 'item no'],
+    code: ['item', 'item code', 'item_code', 'رقم الصنف', 'كود الصنف', 'رقم المادة', 'sku', 'barcode', 'item no'],
     name: ['اسم الصنف', 'وصف الصنف', 'اسم الدواء', 'description', 'item name'],
     location: ['المواقع', 'الموقع', 'اللوكيشن', 'مكان الصنف', 'موقع التخزين', 'bin', 'rack'],
     qty: ['الرصيد', 'الكمية', 'الكميه', 'الرصيد الدفتري', 'رصيد النظام', 'المتوفر', 'on hand'],
   },
   customLinks: [],
   customFields: [],
+  zones: DEFAULT_ZONE_DEFINITIONS,
   features: {
     handheld: true,
     paper: true,
@@ -360,8 +420,9 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     prices: true,
     blindCount2Default: true,
     showSignaturesOnPrint: true,
-    showBookQtyDefault: false,
+    showBookQtyDefault: true,
     beepOnScan: true,
+    consolidateShelfStockDefault: false,
   },
 };
 

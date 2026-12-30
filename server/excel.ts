@@ -21,7 +21,7 @@ export const REQUIRED_FIELDS: (keyof FieldMapping)[] = ['name', 'code', 'locatio
 
 const FIELD_PATTERNS: Record<keyof FieldMapping, RegExp> = {
   name: /اسم\s*الصنف|اسم\s*الدواء|اسم\s*المادة|وصف\s*الصنف|اسم|صنف|وصف|name|item.?name|desc|product/i,
-  code: /رقم\s*الصنف|كود\s*الصنف|رقم\s*المادة|كود|باركود|رمز|رقم|code|barcode|sku|item.?no|part.?no|id\b/i,
+  code: /رقم\s*الصنف|كود\s*الصنف|رقم\s*المادة|كود|باركود|رمز|رقم|code|barcode|sku|item.?no|item.?code|item.?id|part.?no|^item$|id\b/i,
   price: /سعر\s*الصنف|سعر|تكلفة|price|cost|unit.?price/i,
   location: /مواقع|الموقع|موقع\s*التخزين|لوكيشن|موقع|مكان\s*الصنف|مكان|رف|خانة|ممر|location|bin|shelf|rack|loc\b|storage/i,
   qty: /رصيد\s*الصنف|الرصيد\s*الدفتري|رصيد\s*النظام|رصيد|كمي|المتوفر|مخزون|qty|quantity|stock|balance|on.?hand|available/i,
@@ -38,7 +38,11 @@ function matchesCustomAlias(header: string, aliases: string[] | undefined): bool
   const h = header.trim().toLowerCase();
   return aliases.some((a) => {
     const clean = String(a || '').trim().toLowerCase();
-    return clean && (h === clean || h.includes(clean));
+    if (!clean) return false;
+    if (h === clean) return true;
+    // Short generic words like "item" or "id" must only exact-match so "item name" doesn't collide
+    if (clean === 'item' || clean === 'id' || clean === 'no') return false;
+    return h.includes(clean);
   });
 }
 
