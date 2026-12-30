@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import { PackageCheck, Delete, ShieldCheck, UserCheck } from 'lucide-react';
+import { useRef, useState, type FormEvent } from 'react';
+import { Delete, ShieldCheck, UserCheck, KeyRound, Lock, ArrowRight } from 'lucide-react';
 import type { AuthUser } from '../shared/types.ts';
 import { apiPost, setAuthToken } from '../lib/api.ts';
 
@@ -8,17 +8,42 @@ interface AuthScreenProps {
   onAuthenticated: (user: AuthUser) => void;
 }
 
+type LoginMode = 'pin' | 'owner';
+
 export function AuthScreen({ needsSetup: _needsSetup, onAuthenticated }: AuthScreenProps) {
+  const [mode, setMode] = useState<LoginMode>('pin');
   const [roleTab, setRoleTab] = useState<'admin' | 'prep'>('admin');
   const [pin, setPin] = useState('');
-  const [showCustomUser, setShowCustomUser] = useState(false);
-  const [customUsername, setCustomUsername] = useState('');
-  const [customPassword, setCustomPassword] = useState('');
+  const [ownerUsername, setOwnerUsername] = useState('owner');
+  const [ownerPassword, setOwnerPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
+  const lockTapRef = useRef<{ count: number; timer: number | null }>({ count: 0, timer: null });
+
+  function handleSecretLockTap() {
+    const state = lockTapRef.current;
+    if (state.timer !== null) {
+      window.clearTimeout(state.timer);
+    }
+    state.count += 1;
+    if (state.count >= 5) {
+      state.count = 0;
+      state.timer = null;
+      setMode('owner');
+      setError('');
+      setPin('');
+      setOwnerPassword('');
+      return;
+    }
+    state.timer = window.setTimeout(() => {
+      state.count = 0;
+      state.timer = null;
+    }, 3000);
+  }
+
   async function submitLogin(username: string, password: string) {
-    if (!password) return;
+    if (!username || !password) return;
     setError('');
     setLoading(true);
     try {
@@ -29,7 +54,7 @@ export function AuthScreen({ needsSetup: _needsSetup, onAuthenticated }: AuthScr
       setAuthToken(res.token);
       onAuthenticated(res.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'الرقم السري غير صحيح');
+      setError(err instanceof Error ? err.message : 'بيانات الدخول غير صحيحة');
       setPin('');
     } finally {
       setLoading(false);
@@ -42,32 +67,36 @@ export function AuthScreen({ needsSetup: _needsSetup, onAuthenticated }: AuthScr
     setPin(next);
     setError('');
     if (next.length === 4) {
-      submitLogin(roleTab, next);
+      void submitLogin(roleTab, next);
     }
   }
 
   function handleFormSubmit(e: FormEvent) {
     e.preventDefault();
-    if (showCustomUser) {
-      submitLogin(customUsername.trim(), customPassword);
+    if (mode === 'owner') {
+      void submitLogin(ownerUsername.trim(), ownerPassword);
     } else {
-      submitLogin(roleTab, pin);
+      void submitLogin(roleTab, pin);
     }
   }
 
   return (
-    <div className="min-h-screen bg-[#EEF2F6] flex items-center justify-center p-4">
+    <div className="min-h-screen bg-[#EEF2F6] flex flex-col items-center justify-center p-4">
       <div className="w-full max-w-sm bg-white border border-slate-300 rounded-2xl p-6 space-y-5 shadow-xs">
         <div className="flex flex-col items-center gap-2 text-center">
-          <div className="w-12 h-12 rounded-2xl bg-brand text-white flex items-center justify-center">
-            <PackageCheck className="w-6 h-6" />
+          <div className="w-full max-w-[210px] h-16 flex items-center justify-center">
+            <img
+              src="/ibn-sina-logo.jpg"
+              alt="Ibn Sina Pharma"
+              className="max-h-16 w-auto object-contain rounded-lg"
+            />
           </div>
-          <h1 className="text-xl font-bold text-slate-900">MedCount Pro</h1>
+          <h1 className="text-xl font-bold text-slate-900 tracking-tight">MedCount Pro</h1>
         </div>
 
-        {!showCustomUser ? (
+        {mode === 'pin' ? (
           <form onSubmit={handleFormSubmit} className="space-y-4">
-            {/* Default Admin / Prep Selector */}
+            {/* Quick PIN Selector: Admin & Preparer only */}
             <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl">
               <button
                 type="button"
@@ -81,7 +110,7 @@ export function AuthScreen({ needsSetup: _needsSetup, onAuthenticated }: AuthScr
                 }`}
               >
                 <ShieldCheck className="w-4 h-4" />
-                <span>المدير</span>
+                <span>الأدمن</span>
               </button>
               <button
                 type="button"
@@ -105,7 +134,6 @@ export function AuthScreen({ needsSetup: _needsSetup, onAuthenticated }: AuthScr
               </div>
             )}
 
-            {/* PIN Input / Display */}
             <div className="space-y-2">
               <input
                 type="password"
@@ -118,7 +146,7 @@ export function AuthScreen({ needsSetup: _needsSetup, onAuthenticated }: AuthScr
                   setPin(clean);
                   setError('');
                   if (clean.length === 4) {
-                    submitLogin(roleTab, clean);
+                    void submitLogin(roleTab, clean);
                   }
                 }}
                 placeholder="أدخل الرقم السري"
@@ -126,7 +154,6 @@ export function AuthScreen({ needsSetup: _needsSetup, onAuthenticated }: AuthScr
               />
             </div>
 
-            {/* Android Touch Keypad */}
             <div className="grid grid-cols-3 gap-2.5" dir="ltr">
               {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
                 <button
@@ -170,55 +197,83 @@ export function AuthScreen({ needsSetup: _needsSetup, onAuthenticated }: AuthScr
             <button
               type="submit"
               disabled={loading || pin.length === 0}
-              className="w-full h-13 rounded-xl bg-brand text-white text-base font-bold disabled:opacity-50 cursor-pointer"
+              className="w-full h-12 rounded-xl bg-brand text-white text-base font-bold disabled:opacity-50 cursor-pointer"
             >
               {loading ? 'جارٍ الدخول...' : 'دخول'}
             </button>
           </form>
         ) : (
           <form onSubmit={handleFormSubmit} className="space-y-3.5">
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-900 text-white text-sm font-bold">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4" />
+                <span>دخول مدير النظام</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('pin');
+                  setError('');
+                  setOwnerPassword('');
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-white/20 px-2 py-1 text-xs"
+              >
+                <ArrowRight className="w-3.5 h-3.5" />
+                <span>رجوع</span>
+              </button>
+            </div>
+
             {error && (
               <div className="px-3 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold text-center">
                 {error}
               </div>
             )}
+
             <input
               type="text"
-              value={customUsername}
-              onChange={(e) => setCustomUsername(e.target.value)}
+              autoComplete="username"
+              value={ownerUsername}
+              onChange={(e) => setOwnerUsername(e.target.value)}
               required
               placeholder="اسم المستخدم"
-              className="w-full h-12 px-4 rounded-xl border border-slate-300 text-sm bg-white"
+              className="w-full h-12 px-4 rounded-xl border-2 border-slate-300 focus:border-slate-900 text-sm bg-white focus:outline-none"
             />
             <input
               type="password"
-              value={customPassword}
-              onChange={(e) => setCustomPassword(e.target.value)}
+              autoComplete="current-password"
+              autoFocus
+              value={ownerPassword}
+              onChange={(e) => setOwnerPassword(e.target.value)}
               required
               placeholder="كلمة المرور"
-              className="w-full h-12 px-4 rounded-xl border border-slate-300 text-sm bg-white"
+              className="w-full h-12 px-4 rounded-xl border-2 border-slate-300 focus:border-slate-900 text-sm bg-white focus:outline-none"
             />
             <button
               type="submit"
               disabled={loading}
-              className="w-full h-12 rounded-xl bg-brand text-white text-sm font-bold disabled:opacity-50 cursor-pointer"
+              className="w-full h-12 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold disabled:opacity-50 cursor-pointer"
             >
-              {loading ? 'جارٍ الدخول...' : 'دخول'}
+              {loading ? 'جارٍ الدخول...' : 'دخول مدير النظام'}
             </button>
           </form>
         )}
 
-        <button
-          type="button"
-          onClick={() => {
-            setShowCustomUser((v) => !v);
-            setError('');
-          }}
-          className="w-full text-center text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
-        >
-          {showCustomUser ? 'العودة للدخول السريع' : 'دخول بحساب آخر'}
-        </button>
+        {/* Subtle lock icon (5 consecutive taps opens hidden System Owner login) */}
+        <div className="flex items-center justify-center pt-1">
+          <button
+            type="button"
+            onClick={handleSecretLockTap}
+            aria-label="قفل"
+            className="p-2 rounded-full text-slate-300 hover:text-slate-400 active:scale-95 transition cursor-pointer"
+          >
+            <Lock className="w-4 h-4" />
+          </button>
+        </div>
       </div>
+
+      <footer className="mt-4 text-center text-[11px] font-medium text-slate-400 tracking-wide" dir="ltr">
+        Developed by Esmail Galhoum
+      </footer>
     </div>
   );
 }

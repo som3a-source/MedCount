@@ -49,7 +49,7 @@ export function LocationsView({
   const [printData, setPrintData] = useState<PrintSheetPayload | null>(null);
   const [pendingAssign, setPendingAssign] = useState<{ location: string; assignee: string; msg: string } | null>(null);
   const [assignments, setAssignments] = useState<Record<string, string>>({});
-  const canManage = user.role === 'admin' || user.role === 'supervisor';
+  const canManage = ['owner', 'admin', 'supervisor'].includes(user.role);
 
   useEffect(() => {
     apiFetch<{ username: string; name: string; role: string }[]>('/api/users')

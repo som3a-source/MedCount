@@ -1,4 +1,5 @@
 export type UserRole =
+  | 'owner'
   | 'admin'
   | 'supervisor'
   | 'counter1'
@@ -275,7 +276,8 @@ export interface CompareResult {
 }
 
 export const ROLE_LABELS: Record<UserRole, string> = {
-  admin: 'المدير',
+  owner: 'مدير النظام',
+  admin: 'الأدمن',
   supervisor: 'المشرف',
   counter1: 'المحضر',
   counter2: 'عد ثاني',
@@ -329,11 +331,12 @@ export interface ZoneDefinition {
 }
 
 export const DEFAULT_ZONE_DEFINITIONS: ZoneDefinition[] = [
-  { id: 'ground_floor', name: 'شلف الدور الأرضي', shelfPrefixes: ['03'], stockPrefixes: ['28', '26'] },
-  { id: 'second_floor', name: 'شلف الدور الثاني', shelfPrefixes: ['04'], stockPrefixes: ['70', '64', '66', '68'] },
-  { id: 'third_floor', name: 'شلف الدور الثالث', shelfPrefixes: ['05'], stockPrefixes: ['78'] },
-  { id: 'cosmetics', name: 'شلف الكوزماتيك', shelfPrefixes: ['07'], stockPrefixes: [] },
-  { id: 'cabinet', name: 'الدولاب', shelfPrefixes: ['10', '25'], stockPrefixes: ['96'] },
+  { id: 'ground_floor', name: 'الدور الأرضي (الشراب)', shelfPrefixes: ['03'], stockPrefixes: ['28', '26'] },
+  { id: 'second_floor', name: 'الدور الثاني (الأقراص)', shelfPrefixes: ['04'], stockPrefixes: ['70', '64', '66', '68'] },
+  { id: 'third_floor', name: 'الدور الثالث (بطيئة الحركة)', shelfPrefixes: ['05'], stockPrefixes: ['78'] },
+  { id: 'cosmetics', name: 'الكوزماتيك', shelfPrefixes: ['07'], stockPrefixes: [] },
+  { id: 'cabinet', name: 'الدولاب (الأصناف الغالية)', shelfPrefixes: ['10'], stockPrefixes: ['96'] },
+  { id: 'cabinet_inner', name: 'داخل الدولاب', shelfPrefixes: ['25'], stockPrefixes: [] },
   { id: 'fridge', name: 'الثلاجة', shelfPrefixes: ['08'], stockPrefixes: [] },
   { id: 'shelf_12', name: 'شلف 12', shelfPrefixes: ['12'], stockPrefixes: [] },
 ];
@@ -387,6 +390,7 @@ export interface AppFeatures {
 export interface AppSettings {
   brandName: string;
   companyName: string;
+  branchName: string;
   companyLogo: string;
   accentTheme: AccentTheme;
   defaultHandheldModel: string;
@@ -400,6 +404,7 @@ export interface AppSettings {
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   brandName: 'MedCount Pro',
   companyName: '',
+  branchName: '',
   companyLogo: '',
   accentTheme: 'teal',
   defaultHandheldModel: 'eda52',
@@ -502,29 +507,121 @@ export const HANDHELD_PROFILES: HandheldProfile[] = [
   },
 ];
 
+export interface ItemLookupRow {
+  row: number;
+  code: string;
+  name: string;
+  location: string;
+  line: string;
+  locKind: 'shelf' | 'stock' | 'other';
+  zoneName: string;
+  batch: string;
+  expiry: string;
+  unit: string;
+  warehouse: string;
+  zone: string;
+  qty: string | null;
+  price: string | null;
+  total_value: string | null;
+  count1: number | null;
+  count2: number | null;
+  count3: number | null;
+  final_qty: number | null;
+  status: ItemVarianceStatus;
+}
+
+export interface ItemLookupGroup {
+  code: string;
+  name: string;
+  price: string | null;
+  unit: string;
+  warehouse: string;
+  shelfRows: ItemLookupRow[];
+  stockRows: ItemLookupRow[];
+  otherRows: ItemLookupRow[];
+  totalShelfQty: number | null;
+  totalStockQty: number | null;
+  totalQty: number | null;
+  stockCount: number;
+  needsReconciliation: boolean;
+  barcodes: ItemBarcode[];
+}
+
 export interface ItemLookupResult {
   query: string;
   blind: boolean;
   totalMatches: number;
-  items: {
-    row: number;
-    code: string;
-    name: string;
-    location: string;
-    line: string;
-    batch: string;
-    expiry: string;
-    unit: string;
-    warehouse: string;
-    zone: string;
-    qty: string | null;
-    price: string | null;
-    total_value: string | null;
-    count1: number | null;
-    count2: number | null;
-    count3: number | null;
-    final_qty: number | null;
-    status: ItemVarianceStatus;
-  }[];
+  items: ItemLookupRow[];
+  groups?: ItemLookupGroup[];
+}
+
+export interface ItemBarcode {
+  id: number;
+  item_code: string;
+  barcode: string;
+  code_type: 'barcode' | 'qr' | string;
+  added_by: string;
+  created: string;
+}
+
+export interface CatalogItem {
+  item_code: string;
+  name: string;
+  company_code: string;
+  default_location: string;
+  last_price: string;
+  last_qty: string;
+  unit: string;
+  updated_at: string;
+  barcodes: ItemBarcode[];
+}
+
+export interface ItemHistoryEntry {
+  id: number;
+  item_code: string;
+  action: string;
+  old_value: string;
+  new_value: string;
+  changed_by: string;
+  created: string;
+}
+
+export interface MultiStockReportItem {
+  code: string;
+  name: string;
+  price: number;
+  stockCount: number;
+  totalStockQty: number;
+  shelfLocations: { location: string; qty: number }[];
+  stockLocations: { location: string; qty: number; zoneName: string }[];
+  note: string;
+}
+
+export interface CycleAnalysisSummary {
+  cycleRef: string;
+  title: string;
+  totalItems: number;
+  countedItems: number;
+  uncountedCount: number;
+  matchedCount: number;
+  shortageCount: number;
+  surplusCount: number;
+  wrongLocCount: number;
+  extraCount: number;
+  multiStockCount: number;
+  totalShortageQty: number;
+  totalSurplusQty: number;
+  totalShortageValue: number;
+  totalSurplusValue: number;
+  netValueVariance: number;
+  accuracyPercent: number;
+  countedPercent: number;
+  topVarianceLocations: { location: string; diffCount: number; shortageQty: number; surplusQty: number; netValue: number }[];
+}
+
+export function shortLocation(location: string): string {
+  const s = String(location || '').trim();
+  if (!s) return '—';
+  return s.slice(0, 5).toUpperCase();
 }
 

@@ -20,18 +20,20 @@ export const FIELD_KEYS: (keyof FieldMapping)[] = [
 export const REQUIRED_FIELDS: (keyof FieldMapping)[] = ['name', 'code', 'location', 'qty'];
 
 const FIELD_PATTERNS: Record<keyof FieldMapping, RegExp> = {
-  name: /اسم\s*الصنف|اسم\s*الدواء|اسم\s*المادة|وصف\s*الصنف|اسم|صنف|وصف|name|item.?name|desc|product/i,
-  code: /رقم\s*الصنف|كود\s*الصنف|رقم\s*المادة|كود|باركود|رمز|رقم|code|barcode|sku|item.?no|item.?code|item.?id|part.?no|^item$|id\b/i,
-  price: /سعر\s*الصنف|سعر|تكلفة|price|cost|unit.?price/i,
-  location: /مواقع|الموقع|موقع\s*التخزين|لوكيشن|موقع|مكان\s*الصنف|مكان|رف|خانة|ممر|location|bin|shelf|rack|loc\b|storage/i,
-  qty: /رصيد\s*الصنف|الرصيد\s*الدفتري|رصيد\s*النظام|رصيد|كمي|المتوفر|مخزون|qty|quantity|stock|balance|on.?hand|available/i,
+  name: /اسم\s*الصنف|اسم\s*الدواء|اسم\s*المادة|وصف\s*الصنف|item.?name|product.?name|description|desc\b|^name$|اسم|وصف/i,
+  code: /^item.?code$|^item.?no$|^item.?id$|^item$|^sku$|^barcode$|^part.?no$|رقم\s*الصنف|كود\s*الصنف|رقم\s*المادة|كود|باركود|item.?code|item.?no|sku|barcode/i,
+  price: /سعر\s*الصنف|unit.?price|سعر|تكلفة|price|cost/i,
+  location: /مواقع|الموقع|موقع\s*التخزين|لوكيشن|موقع|مكان\s*الصنف|مكان|رف|خانة|ممر|locations?|bin|shelf|rack|loc\b|storage/i,
+  qty: /onhand.?qty|qty.?available|رصيد\s*الصنف|الرصيد\s*الدفتري|رصيد\s*النظام|الكمية\s*المتوفرة|رصيد|كمي|المتوفر|مخزون|qty|quantity|stock|balance|on.?hand|available/i,
   batch: /تشغيل|دفعة|لوط|batch|lot/i,
-  expiry: /صلاحي|انتهاء|expir|exp\b/i,
+  expiry: /صلاحي|انتهاء|min.?expire|expir|exp\b/i,
   unit: /وحدة|uom|unit/i,
-  warehouse: /مخزن|مستودع|warehouse|store/i,
-  zone: /منطقة|قسم|zone|area/i,
-  total_value: /إجمالي\s*القيم|اجمالي\s*القيم|إجمالي|اجمالي|قيمة|total|amount|value/i,
+  warehouse: /whseid|whse|warehouse|store|مخزن|مستودع/i,
+  zone: /loc.?type|منطقة|قسم|zone|area/i,
+  total_value: /إجمالي\s*القيم|اجمالي\s*القيم|total.?val|total.?amount|إجمالي|اجمالي|قيمة/i,
 };
+
+const CODE_BLACKLIST = /whse|owner|supp|vendor|cust|company|store|loc.?type|warehouse/i;
 
 function matchesCustomAlias(header: string, aliases: string[] | undefined): boolean {
   if (!aliases || aliases.length === 0) return false;
@@ -40,8 +42,7 @@ function matchesCustomAlias(header: string, aliases: string[] | undefined): bool
     const clean = String(a || '').trim().toLowerCase();
     if (!clean) return false;
     if (h === clean) return true;
-    // Short generic words like "item" or "id" must only exact-match so "item name" doesn't collide
-    if (clean === 'item' || clean === 'id' || clean === 'no') return false;
+    if (clean === 'item' || clean === 'id' || clean === 'no' || clean === 'code') return false;
     return h.includes(clean);
   });
 }
@@ -65,27 +66,49 @@ export function guessMapping(
     total_value: -1,
   };
 
-  // Match total_value before price/qty and code before name so "رقم الصنف" / "إجمالي القيمة" never collide
+  // Match warehouse/zone/total_value before code/location/price/qty so WHSEID -> warehouse, LOC_TYPE -> zone, ITEM_CODE -> code
   const orderedKeys: (keyof FieldMapping)[] = [
     'total_value',
+    'warehouse',
+    'zone',
     'code',
     'location',
     'batch',
     'expiry',
     'unit',
-    'warehouse',
-    'zone',
     'price',
     'qty',
     'name',
   ];
 
+  // Pass 0: Exact priority match for ITEM_CODE / ITEM (never WHSEID / ITEM_OWNER / SUPP_CODE)
+  const exactCodeIdx = headers.findIndex((h) => {
+    const clean = String(h || '').trim().toLowerCase().replace(/[\s_-]+/g, '_');
+    return (
+      clean === 'item_code' ||
+      clean === 'item' ||
+      clean === 'item_no' ||
+      clean === 'item_id' ||
+      clean === 'sku' ||
+      clean === 'كود_الصنف' ||
+      clean === 'رقم_الصنف'
+    );
+  });
+  if (exactCodeIdx >= 0) {
+    mapping.code = exactCodeIdx;
+    used.add(exactCodeIdx);
+  }
+
   // Pass 1: Owner-configured exact/custom aliases take highest priority
   if (customAliases) {
     for (const key of orderedKeys) {
-      const idx = headers.findIndex(
-        (h, i) => !used.has(i) && matchesCustomAlias(String(h || ''), customAliases[key])
-      );
+      if (mapping[key] >= 0) continue;
+      const idx = headers.findIndex((h, i) => {
+        if (used.has(i)) return false;
+        const text = String(h || '');
+        if (key === 'code' && CODE_BLACKLIST.test(text)) return false;
+        return matchesCustomAlias(text, customAliases[key]);
+      });
       if (idx >= 0) {
         mapping[key] = idx;
         used.add(idx);
@@ -96,7 +119,14 @@ export function guessMapping(
   // Pass 2: Built-in Arabic & English smart regex patterns
   for (const key of orderedKeys) {
     if (mapping[key] >= 0) continue;
-    const idx = headers.findIndex((h, i) => !used.has(i) && FIELD_PATTERNS[key].test(String(h || '').trim()));
+    const idx = headers.findIndex((h, i) => {
+      if (used.has(i)) return false;
+      const text = String(h || '').trim();
+      if (key === 'code' && CODE_BLACKLIST.test(text)) return false;
+      if (key === 'location' && /loc.?type/i.test(text)) return false;
+      if (key === 'qty' && /allocated|expected|pick|volume|shelf.?life/i.test(text)) return false;
+      return FIELD_PATTERNS[key].test(text);
+    });
     if (idx >= 0) {
       mapping[key] = idx;
       used.add(idx);

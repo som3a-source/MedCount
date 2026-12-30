@@ -221,7 +221,7 @@ export function OwnerStudioView({ settings, onSaved, onNotice }: OwnerStudioView
           <span>الهوية والمظهر العام</span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <label className="block">
             <span className="block text-xs font-semibold text-slate-600 mb-1">اسم النظام</span>
             <input
@@ -231,11 +231,20 @@ export function OwnerStudioView({ settings, onSaved, onNotice }: OwnerStudioView
             />
           </label>
           <label className="block">
-            <span className="block text-xs font-semibold text-slate-600 mb-1">اسم الشركة / المستودع الافتراضي</span>
+            <span className="block text-xs font-semibold text-slate-600 mb-1">اسم الشركة / المستودع</span>
             <input
               value={draft.companyName}
               onChange={(e) => setDraft({ ...draft, companyName: e.target.value })}
-              placeholder="يظهر في أوراق الطباعة والتقارير الرسمية"
+              placeholder="اختياري — يظهر أعلى الورق"
+              className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
+            />
+          </label>
+          <label className="block">
+            <span className="block text-xs font-semibold text-slate-600 mb-1">الفرع</span>
+            <input
+              value={draft.branchName || ''}
+              onChange={(e) => setDraft({ ...draft, branchName: e.target.value })}
+              placeholder="اختياري — يظهر أعلى الورق"
               className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
             />
           </label>

@@ -24,8 +24,33 @@ import {
 } from './db.ts';
 import { iterateFileRows } from './excel.ts';
 
+import type {
+  CycleAnalysisSummary,
+  ItemBarcode,
+  ItemLookupGroup,
+  ItemLookupRow,
+  MultiStockReportItem,
+} from '../src/shared/types.ts';
+
 function alphaCompare(a: string, b: string): number {
-  return String(a || '').localeCompare(String(b || ''), 'en', { numeric: true, sensitivity: 'base' });
+  const sa = String(a || '');
+  const sb = String(b || '');
+  if (sa === sb) return 0;
+  return sa < sb ? -1 : 1;
+}
+
+const statsCache = new Map<string, { ts: number; data: ReturnType<typeof computeLocationStatsRaw> }>();
+const STATS_TTL_MS = 15_000;
+
+export function invalidateCycleCache(cycleId?: number): void {
+  if (cycleId === undefined) {
+    statsCache.clear();
+    return;
+  }
+  const prefix = `${cycleId}:`;
+  for (const key of statsCache.keys()) {
+    if (key.startsWith(prefix)) statsCache.delete(key);
+  }
 }
 
 export function consolidateShelfStockRows<
@@ -78,12 +103,12 @@ export function consolidateShelfStockRows<
   return out;
 }
 
-export const MANAGE_ROLES = new Set(['admin', 'supervisor']);
-export const DECIDE_ROLES = new Set(['admin', 'supervisor', 'reviewer', 'approver']);
+export const MANAGE_ROLES = new Set(['owner', 'admin', 'supervisor']);
+export const DECIDE_ROLES = new Set(['owner', 'admin', 'supervisor', 'reviewer', 'approver']);
 export const STAGE_ROLES: Record<number, Set<string>> = {
-  1: new Set(['admin', 'supervisor', 'counter1']),
-  2: new Set(['admin', 'supervisor', 'counter2']),
-  3: new Set(['admin', 'supervisor', 'reviewer', 'approver']),
+  1: new Set(['owner', 'admin', 'supervisor', 'counter1']),
+  2: new Set(['owner', 'admin', 'supervisor', 'counter2']),
+  3: new Set(['owner', 'admin', 'supervisor', 'reviewer', 'approver']),
 };
 
 export function isBlind(user: AuthUser, cycle: Cycle): boolean {
@@ -142,6 +167,17 @@ function classifyItem(
 
 export function computeLocationStats(cycleId: number, user: AuthUser, cycle: Cycle) {
   const blind = isBlind(user, cycle);
+  const cacheKey = `${cycleId}:${blind ? '1' : '0'}`;
+  const hit = statsCache.get(cacheKey);
+  if (hit && Date.now() - hit.ts < STATS_TTL_MS) {
+    return hit.data;
+  }
+  const data = computeLocationStatsRaw(cycleId, blind);
+  statsCache.set(cacheKey, { ts: Date.now(), data });
+  return data;
+}
+
+function computeLocationStatsRaw(cycleId: number, blind: boolean) {
   const metaRows = db.prepare('SELECT * FROM locations WHERE cycle = ?').all(cycleId);
   const locMeta = new Map<string, { status: string; assigned_to: string }>();
   for (const r of metaRows) {
@@ -403,6 +439,7 @@ export function recalcLocation(cycleId: number, location: string): void {
     VALUES(?, ?, ?, '', ?)
     ON CONFLICT(cycle, location) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at
   `).run(cycleId, location, status, nowStr());
+  invalidateCycleCache(cycleId);
 }
 
 export function getCycleInfo(cycleId: number, user: AuthUser): CycleInfo {
@@ -467,6 +504,7 @@ export function queryItems(params: {
   user: AuthUser;
   location?: string;
   locations?: string[];
+  prefixes?: string[];
   line?: string;
   q?: string;
   filter?: string;
@@ -480,6 +518,7 @@ export function queryItems(params: {
     user,
     location = '',
     locations = [],
+    prefixes = [],
     line = '',
     q = '',
     filter = 'all',
@@ -496,7 +535,15 @@ export function queryItems(params: {
   const args: unknown[] = [cycleId];
   // When consolidating shelf+stock, load full matching code sets before filtering by selected shelf locations
   if (!consolidate) {
-    if (locations.length > 0) {
+    if (prefixes.length > 0 && locations.length > 0) {
+      where.push(
+        `(substr(upper(r.location), 1, 5) IN (${prefixes.map(() => '?').join(',')}) OR r.location IN (${locations.map(() => '?').join(',')}))`
+      );
+      args.push(...prefixes.map((p) => p.toUpperCase()), ...locations);
+    } else if (prefixes.length > 0) {
+      where.push(`substr(upper(r.location), 1, 5) IN (${prefixes.map(() => '?').join(',')})`);
+      args.push(...prefixes.map((p) => p.toUpperCase()));
+    } else if (locations.length > 0) {
       where.push(`r.location IN (${locations.map(() => '?').join(',')})`);
       args.push(...locations);
     } else if (location) {
@@ -506,8 +553,10 @@ export function queryItems(params: {
   }
   if (q.trim()) {
     const like = `%${q.trim()}%`;
-    where.push('(r.name LIKE ? OR r.code LIKE ? OR r.location LIKE ? OR r.batch LIKE ?)');
-    args.push(like, like, like, like);
+    where.push(
+      "(r.name LIKE ? OR r.code LIKE ? OR r.location LIKE ? OR r.batch LIKE ? OR r.code IN (SELECT item_code FROM item_barcodes WHERE barcode = ?))"
+    );
+    args.push(like, like, like, like, q.trim());
   }
 
   const sql = `
@@ -592,11 +641,14 @@ export function queryItems(params: {
 
   const consolidated = consolidate ? consolidateShelfStockRows(rawItems, zones) : rawItems;
   const locSet = locations.length > 0 ? new Set(locations) : null;
+  const prefixSet = prefixes.length > 0 ? new Set(prefixes.map((p) => p.toUpperCase())) : null;
   const items: InventoryItem[] = [];
   for (const it of consolidated) {
     if (consolidate) {
-      if (locSet && !locSet.has(it.location)) continue;
-      if (!locSet && location && it.location !== location) continue;
+      const pMatch = prefixSet ? prefixSet.has(it.location.slice(0, 5).toUpperCase()) : false;
+      const lMatch = locSet ? locSet.has(it.location) : false;
+      if ((prefixSet || locSet) && !pMatch && !lMatch) continue;
+      if (!prefixSet && !locSet && location && it.location !== location) continue;
     }
     if (line && extractLine(it.location) !== line.toUpperCase()) continue;
 
@@ -1159,15 +1211,211 @@ export function restoreCycleBackup(payload: Record<string, unknown>, user: AuthU
   });
 }
 
+export function buildMultiStockReport(cycleId: number, user: AuthUser): MultiStockReportItem[] {
+  const cycle = getCycleRow(cycleId);
+  const blind = isBlind(user, cycle);
+  if (blind) throw new Error('التقرير غير متاح أثناء وضع العد الأعمى');
+  const zones = getAppSettings().zones;
+
+  const rows = db
+    .prepare(
+      "SELECT code, name, location, qty, price FROM rows WHERE cycle = ? AND error = '' AND extra = 0 AND code <> '' ORDER BY code, location"
+    )
+    .all(cycleId);
+
+  const byCode = new Map<
+    string,
+    {
+      code: string;
+      name: string;
+      price: number;
+      shelfLocations: { location: string; qty: number }[];
+      stockLocations: { location: string; qty: number; zoneName: string }[];
+    }
+  >();
+
+  for (const r of rows) {
+    const code = String(r.code || '').trim();
+    if (!code) continue;
+    const loc = String(r.location || '').trim();
+    const qty = parseNumber(r.qty) ?? 0;
+    const price = parseNumber(r.price) ?? 0;
+    const cls = classifyLocationZone(loc, zones);
+    let entry = byCode.get(code);
+    if (!entry) {
+      entry = { code, name: String(r.name || ''), price, shelfLocations: [], stockLocations: [] };
+      byCode.set(code, entry);
+    }
+    if (!entry.price && price) entry.price = price;
+    if (cls.kind === 'stock') {
+      entry.stockLocations.push({ location: loc, qty, zoneName: cls.zone?.name || '' });
+    } else if (cls.kind === 'shelf') {
+      entry.shelfLocations.push({ location: loc, qty });
+    }
+  }
+
+  const out: MultiStockReportItem[] = [];
+  for (const e of byCode.values()) {
+    // Only include items that exist in 2 or more distinct stock locations
+    const uniqueStocks = new Set(e.stockLocations.map((s) => s.location));
+    if (uniqueStocks.size >= 2) {
+      const totalStockQty = Math.round(e.stockLocations.reduce((sum, s) => sum + s.qty, 0) * 1000) / 1000;
+      const details = e.stockLocations.map((s) => `${s.location} (${s.qty})`).join(' + ');
+      out.push({
+        code: e.code,
+        name: e.name,
+        price: e.price,
+        stockCount: uniqueStocks.size,
+        totalStockQty,
+        shelfLocations: e.shelfLocations,
+        stockLocations: e.stockLocations,
+        note: `يحتاج تسوية ودمج: ${details}`,
+      });
+    }
+  }
+  out.sort((a, b) => b.stockCount - a.stockCount || b.totalStockQty - a.totalStockQty);
+  return out;
+}
+
+export function buildCycleAnalysis(cycleId: number, user: AuthUser): CycleAnalysisSummary {
+  const cycle = getCycleRow(cycleId);
+  const { blind, items } = getAllItemsRawForReport(cycleId, user);
+  if (blind) throw new Error('تحليل الجرد غير متاح أثناء وضع العد الأعمى');
+
+  const multiStock = buildMultiStockReport(cycleId, user);
+  let countedItems = 0;
+  let uncountedCount = 0;
+  let matchedCount = 0;
+  let shortageCount = 0;
+  let surplusCount = 0;
+  let wrongLocCount = 0;
+  let extraCount = 0;
+  let totalShortageQty = 0;
+  let totalSurplusQty = 0;
+  let totalShortageValue = 0;
+  let totalSurplusValue = 0;
+
+  const locVar = new Map<
+    string,
+    { location: string; diffCount: number; shortageQty: number; surplusQty: number; netValue: number }
+  >();
+
+  for (const it of items) {
+    const sq = it.sys_qty ?? 0;
+    const price = it.price ?? 0;
+    const eff = it.final_qty ?? it.count3 ?? it.count2 ?? it.count1;
+
+    if (it.wrong_location) wrongLocCount += 1;
+    if (it.extra) extraCount += 1;
+
+    if (eff === null) {
+      uncountedCount += 1;
+      continue;
+    }
+    countedItems += 1;
+    const d = eff - sq;
+    if (Math.abs(d) <= 1e-4 && !it.extra && !it.wrong_location) {
+      matchedCount += 1;
+    } else if (d < -1e-4) {
+      shortageCount += 1;
+      totalShortageQty += Math.abs(d);
+      totalShortageValue += Math.abs(d) * price;
+    } else if (d > 1e-4) {
+      surplusCount += 1;
+      totalSurplusQty += d;
+      totalSurplusValue += d * price;
+    }
+
+    if (Math.abs(d) > 1e-4 || it.wrong_location || it.extra) {
+      const lv = locVar.get(it.location) || {
+        location: it.location,
+        diffCount: 0,
+        shortageQty: 0,
+        surplusQty: 0,
+        netValue: 0,
+      };
+      lv.diffCount += 1;
+      if (d < -1e-4) lv.shortageQty += Math.abs(d);
+      if (d > 1e-4) lv.surplusQty += d;
+      lv.netValue += d * price;
+      locVar.set(it.location, lv);
+    }
+  }
+
+  const totalItems = items.length;
+  const accuracyPercent = countedItems > 0 ? Math.round((matchedCount / countedItems) * 1000) / 10 : 0;
+  const countedPercent = totalItems > 0 ? Math.round((countedItems / totalItems) * 1000) / 10 : 0;
+  const topVarianceLocations = Array.from(locVar.values())
+    .sort((a, b) => b.diffCount - a.diffCount || Math.abs(b.netValue) - Math.abs(a.netValue))
+    .slice(0, 15)
+    .map((v) => ({
+      ...v,
+      shortageQty: Math.round(v.shortageQty * 1000) / 1000,
+      surplusQty: Math.round(v.surplusQty * 1000) / 1000,
+      netValue: Math.round(v.netValue * 100) / 100,
+    }));
+
+  return {
+    cycleRef: cycle.ref,
+    title: cycle.original_name || cycle.title,
+    totalItems,
+    countedItems,
+    uncountedCount,
+    matchedCount,
+    shortageCount,
+    surplusCount,
+    wrongLocCount,
+    extraCount,
+    multiStockCount: multiStock.length,
+    totalShortageQty: Math.round(totalShortageQty * 1000) / 1000,
+    totalSurplusQty: Math.round(totalSurplusQty * 1000) / 1000,
+    totalShortageValue: Math.round(totalShortageValue * 100) / 100,
+    totalSurplusValue: Math.round(totalSurplusValue * 100) / 100,
+    netValueVariance: Math.round((totalSurplusValue - totalShortageValue) * 100) / 100,
+    accuracyPercent,
+    countedPercent,
+    topVarianceLocations,
+  };
+}
+
 export function lookupItemsForScanner(cycleId: number, user: AuthUser, query: string) {
   const cycle = getCycleRow(cycleId);
   const blind = isBlind(user, cycle);
+  const zones = getAppSettings().zones;
   const clean = query.trim();
   if (!clean) {
-    return { query: clean, blind, totalMatches: 0, items: [] };
+    return { query: clean, blind, totalMatches: 0, items: [], groups: [] };
   }
 
-  const sqlBase = `
+  // Step 1: Find matching item_codes via barcode table, exact ITEM_CODE, name, or location
+  const matchedCodesSet = new Set<string>();
+  const barcodeHit = db
+    .prepare('SELECT item_code FROM item_barcodes WHERE barcode = ?')
+    .all(clean);
+  for (const b of barcodeHit) matchedCodesSet.add(String(b.item_code));
+
+  const exactRows = db
+    .prepare("SELECT DISTINCT code FROM rows WHERE cycle = ? AND error = '' AND LOWER(code) = LOWER(?) LIMIT 60")
+    .all(cycleId, clean);
+  for (const r of exactRows) if (r.code) matchedCodesSet.add(String(r.code));
+
+  if (matchedCodesSet.size === 0) {
+    const like = `%${clean}%`;
+    const broadRows = db
+      .prepare(
+        "SELECT DISTINCT code FROM rows WHERE cycle = ? AND error = '' AND (code LIKE ? OR name LIKE ? OR location LIKE ? OR batch LIKE ?) ORDER BY name LIMIT 45"
+      )
+      .all(cycleId, like, like, like, like);
+    for (const r of broadRows) if (r.code) matchedCodesSet.add(String(r.code));
+  }
+
+  const matchedCodes = Array.from(matchedCodesSet);
+  if (matchedCodes.length === 0) {
+    return { query: clean, blind, totalMatches: 0, items: [], groups: [] };
+  }
+
+  // Step 2: Load ALL rows (Shelf + EVERY Stock) connected to those ITEM_CODEs so nothing is ever hidden or merged
+  const sql = `
     SELECT
       r.*,
       SUM(CASE WHEN ce.stage = 1 THEN ce.qty END) AS c1,
@@ -1177,22 +1425,29 @@ export function lookupItemsForScanner(cycleId: number, user: AuthUser, query: st
     FROM rows r
     LEFT JOIN count_entries ce ON ce.cycle = r.cycle AND ce.row_id = r.row AND ce.active = 1
     LEFT JOIN final_decisions fd ON fd.cycle = r.cycle AND fd.row_id = r.row
+    WHERE r.cycle = ? AND r.error = '' AND r.code IN (${matchedCodes.map(() => '?').join(',')})
+    GROUP BY r.row
+    ORDER BY r.code, r.location
   `;
+  const allRows = db.prepare(sql).all(cycleId, ...matchedCodes);
 
-  let rows = db
-    .prepare(`${sqlBase} WHERE r.cycle = ? AND r.error = '' AND LOWER(r.code) = LOWER(?) GROUP BY r.row ORDER BY r.location, r.name`)
-    .all(cycleId, clean);
-
-  if (rows.length === 0) {
-    const like = `%${clean}%`;
-    rows = db
-      .prepare(
-        `${sqlBase} WHERE r.cycle = ? AND r.error = '' AND (r.code LIKE ? OR r.name LIKE ? OR r.batch LIKE ? OR r.location LIKE ?) GROUP BY r.row ORDER BY r.location, r.name LIMIT 80`
-      )
-      .all(cycleId, like, like, like, like);
+  // Load linked barcodes for all matched codes
+  const bcRows = db
+    .prepare(
+      `SELECT id, item_code, barcode, code_type, added_by, created FROM item_barcodes WHERE item_code IN (${matchedCodes.map(() => '?').join(',')})`
+    )
+    .all(...matchedCodes) as unknown as ItemBarcode[];
+  const bcMap = new Map<string, ItemBarcode[]>();
+  for (const b of bcRows) {
+    const arr = bcMap.get(b.item_code) || [];
+    arr.push(b);
+    bcMap.set(b.item_code, arr);
   }
 
-  const items = rows.map((r) => {
+  const items: ItemLookupRow[] = [];
+  const groupMap = new Map<string, ItemLookupGroup>();
+
+  for (const r of allRows) {
     const extra = Number(r.extra || 0);
     const wrongLoc = Number(r.wrong_location || 0);
     const sysQty = extra ? 0 : parseNumber(r.qty) ?? 0;
@@ -1201,19 +1456,24 @@ export function lookupItemsForScanner(cycleId: number, user: AuthUser, query: st
     const c3 = r.c3 !== null && r.c3 !== undefined ? Number(r.c3) : null;
     const finalQty = r.final_qty !== null && r.final_qty !== undefined ? Number(r.final_qty) : null;
     const { status } = classifyItem(extra, wrongLoc, sysQty, c1, c2, c3, finalQty);
+    const locStr = String(r.location || '');
+    const cls = classifyLocationZone(locStr, zones);
+    const code = String(r.code || '');
 
-    return {
+    const rowObj: ItemLookupRow = {
       row: Number(r.row),
-      code: String(r.code || ''),
+      code,
       name: String(r.name || ''),
-      location: String(r.location || ''),
-      line: extractLine(String(r.location || '')),
+      location: locStr,
+      line: extractLine(locStr),
+      locKind: cls.kind,
+      zoneName: cls.zone?.name || String(r.zone || ''),
       batch: String(r.batch || ''),
       expiry: String(r.expiry || ''),
       unit: String(r.unit || ''),
       warehouse: String(r.warehouse || ''),
       zone: String(r.zone || ''),
-      qty: blind ? null : String(r.qty ?? ''),
+      qty: blind ? null : String(sysQty),
       price: blind ? null : String(r.price ?? ''),
       total_value: blind ? null : String(r.total_value ?? ''),
       count1: blind ? null : c1,
@@ -1222,8 +1482,51 @@ export function lookupItemsForScanner(cycleId: number, user: AuthUser, query: st
       final_qty: blind ? null : finalQty,
       status: blind ? ('مخفي' as ItemVarianceStatus) : status,
     };
+    items.push(rowObj);
+
+    let grp = groupMap.get(code);
+    if (!grp) {
+      grp = {
+        code,
+        name: rowObj.name,
+        price: rowObj.price,
+        unit: rowObj.unit,
+        warehouse: rowObj.warehouse,
+        shelfRows: [],
+        stockRows: [],
+        otherRows: [],
+        totalShelfQty: blind ? null : 0,
+        totalStockQty: blind ? null : 0,
+        totalQty: blind ? null : 0,
+        stockCount: 0,
+        needsReconciliation: false,
+        barcodes: bcMap.get(code) || [],
+      };
+      groupMap.set(code, grp);
+    }
+    if (cls.kind === 'shelf') {
+      grp.shelfRows.push(rowObj);
+      if (!blind) grp.totalShelfQty = Math.round(((grp.totalShelfQty ?? 0) + sysQty) * 1000) / 1000;
+    } else if (cls.kind === 'stock') {
+      grp.stockRows.push(rowObj);
+      if (!blind) grp.totalStockQty = Math.round(((grp.totalStockQty ?? 0) + sysQty) * 1000) / 1000;
+    } else {
+      grp.otherRows.push(rowObj);
+    }
+    if (!blind) grp.totalQty = Math.round(((grp.totalQty ?? 0) + sysQty) * 1000) / 1000;
+  }
+
+  const groups: ItemLookupGroup[] = Array.from(groupMap.values()).map((g) => {
+    const uniqueStockLocs = new Set(g.stockRows.map((s) => s.location));
+    return {
+      ...g,
+      stockCount: uniqueStockLocs.size,
+      needsReconciliation: uniqueStockLocs.size > 1,
+    };
   });
 
-  return { query: clean, blind, totalMatches: items.length, items };
+  groups.sort((a, b) => alphaCompare(a.name, b.name));
+
+  return { query: clean, blind, totalMatches: groups.length, items, groups };
 }
 

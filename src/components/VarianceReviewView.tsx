@@ -47,8 +47,8 @@ export function VarianceReviewView({
   const [confirmClose, setConfirmClose] = useState(false);
   const [confirmZeroOpen, setConfirmZeroOpen] = useState(false);
 
-  const canDecide = ['admin', 'supervisor', 'reviewer', 'approver'].includes(user.role);
-  const canClose = ['admin', 'supervisor', 'approver'].includes(user.role);
+  const canDecide = ['owner', 'admin', 'supervisor', 'reviewer', 'approver'].includes(user.role);
+  const canClose = ['owner', 'admin', 'supervisor', 'approver'].includes(user.role);
 
   const load = useCallback(async () => {
     setLoading(true);

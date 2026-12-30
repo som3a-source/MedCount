@@ -20,7 +20,7 @@ export function UsersAuditView({ user, cycleId, onNotice }: UsersAuditViewProps)
   const [role, setRole] = useState<UserRole>('counter1');
   const [canSeeSysQty, setCanSeeSysQty] = useState(true);
 
-  const canAudit = ['admin', 'supervisor', 'reviewer', 'approver'].includes(user.role);
+  const canAudit = ['owner', 'admin', 'supervisor', 'reviewer', 'approver'].includes(user.role);
 
   const loadData = useCallback(async () => {
     try {
@@ -79,7 +79,7 @@ export function UsersAuditView({ user, cycleId, onNotice }: UsersAuditViewProps)
 
   return (
     <div className="space-y-6">
-      {user.role === 'admin' && (
+      {(user.role === 'owner' || user.role === 'admin') && (
         <section className="bg-white border border-[#DDE3EC] rounded-xl p-6 space-y-5">
           <div>
             <h2 className="text-lg font-bold text-[#0B2447] flex items-center gap-2">

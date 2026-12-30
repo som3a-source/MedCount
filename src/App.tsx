@@ -18,6 +18,7 @@ import {
   Plus,
   ExternalLink,
   PackageCheck,
+  QrCode,
 } from 'lucide-react';
 import type { AppSettings, AuthUser, Cycle, CycleInfo } from './shared/types.ts';
 import { DEFAULT_APP_SETTINGS, ROLE_LABELS } from './shared/types.ts';
@@ -30,6 +31,7 @@ import { MethodSelectionView } from './components/MethodSelectionView.tsx';
 import { HoneywellView } from './components/HoneywellView.tsx';
 import { PaperManualView } from './components/PaperManualView.tsx';
 import { ItemLookupView } from './components/ItemLookupView.tsx';
+import { ItemBarcodesView } from './components/ItemBarcodesView.tsx';
 import { LocationsView } from './components/LocationsView.tsx';
 import { ManualCountView } from './components/ManualCountView.tsx';
 import { VarianceReviewView } from './components/VarianceReviewView.tsx';
@@ -37,6 +39,8 @@ import { ReportsView } from './components/ReportsView.tsx';
 import { CompareBackupView } from './components/CompareBackupView.tsx';
 import { UsersAuditView } from './components/UsersAuditView.tsx';
 import { OwnerStudioView } from './components/OwnerStudioView.tsx';
+import { PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 
 type ViewId =
   | 'overview'
@@ -45,6 +49,7 @@ type ViewId =
   | 'honeywell'
   | 'paper'
   | 'lookup'
+  | 'barcodes'
   | 'variance'
   | 'locations'
   | 'manual'
@@ -79,8 +84,8 @@ export default function App() {
   // Lifted state so navigating never clears uploaded file or selected locations
   const [importDraft, setImportDraft] = useState<ImportDraftState>(EMPTY_DRAFT);
   const [selectedLocations, setSelectedLocations] = useState<string[]>([]);
-  const [topSearch, setTopSearch] = useState('');
-  const [lookupSeed, setLookupSeed] = useState('');
+  const [selectedPrefixes, setSelectedPrefixes] = useState<string[]>([]);
+  const [lookupSeed] = useState('');
   const [manualInitLoc, setManualInitLoc] = useState('');
 
   const showNotice = useCallback((n: Notice) => {
@@ -151,6 +156,7 @@ export default function App() {
   async function handleSelectCycle(id: number) {
     setSelectedCycleId(id);
     setSelectedLocations([]);
+    setSelectedPrefixes([]);
     try {
       const info = await apiFetch<CycleInfo>(`/api/cycle?id=${id}`);
       setCycleInfo(info);
@@ -171,6 +177,7 @@ export default function App() {
     setSelectedCycleId(null);
     setCycleInfo(null);
     setSelectedLocations([]);
+    setSelectedPrefixes([]);
     setImportDraft(EMPTY_DRAFT);
     setView('overview');
     setNotice(null);
@@ -205,8 +212,8 @@ export default function App() {
   }
 
   const isPreparer = user.role === 'counter1';
-  const canManage = user.role === 'admin' || user.role === 'supervisor';
-  const isOwner = user.role === 'admin';
+  const canManage = ['owner', 'admin', 'supervisor'].includes(user.role);
+  const isOwner = user.role === 'owner';
   const { features } = settings;
 
   const navItems: {
@@ -220,6 +227,7 @@ export default function App() {
     ? [
         { id: 'honeywell', label: 'الجرد', shortLabel: 'الجرد', icon: ScanBarcode, show: true, needsCycle: true },
         { id: 'lookup', label: 'بحث الصنف', shortLabel: 'البحث', icon: Search, show: true, needsCycle: true },
+        { id: 'barcodes', label: 'إدارة الباركود', shortLabel: 'باركود', icon: QrCode, show: true },
       ]
     : [
         { id: 'overview', label: 'الرئيسية', shortLabel: 'الرئيسية', icon: LayoutDashboard, show: true },
@@ -228,6 +236,7 @@ export default function App() {
         { id: 'honeywell', label: 'Handheld', shortLabel: 'سكنر', icon: ScanBarcode, show: features.handheld, needsCycle: true },
         { id: 'paper', label: 'ورقي / PDF', shortLabel: 'ورقي', icon: Printer, show: features.paper, needsCycle: true },
         { id: 'lookup', label: 'بحث الصنف', shortLabel: 'بحث', icon: Search, show: features.lookup, needsCycle: true },
+        { id: 'barcodes', label: 'إدارة الباركود', shortLabel: 'باركود', icon: QrCode, show: true },
         { id: 'variance', label: 'الفروقات', shortLabel: 'فروقات', icon: Scale, show: true, needsCycle: true },
         { id: 'locations', label: 'اللوكيشنات', icon: MapPin, show: true, needsCycle: true },
         { id: 'reports', label: 'التقارير', icon: FileText, show: true, needsCycle: true },
@@ -238,40 +247,48 @@ export default function App() {
 
   const bottomNavItems = isPreparer
     ? navItems
-    : navItems.filter((n) => ['overview', 'method', 'lookup', 'variance'].includes(n.id));
+    : navItems.filter((n) => ['overview', 'method', 'lookup', 'barcodes'].includes(n.id));
 
   // Dedicated Full-Screen Views (never rendered underneath upload form!)
   if (view === 'method' && cycleInfo && !isPreparer) {
     return (
-      <MethodSelectionView
-        cycleInfo={cycleInfo}
-        features={features}
-        selectedLocations={selectedLocations}
-        onSelectedLocationsChange={setSelectedLocations}
-        onBack={() => goTo('overview')}
-        onChooseHandheld={() => goTo('honeywell')}
-        onChoosePaper={() => goTo('paper')}
-        onOpenLookup={() => goTo('lookup')}
-        onOpenVariance={() => goTo('variance')}
-        onUploadNew={() => goTo('import')}
-      />
+      <>
+        <OfflineIndicator />
+        <MethodSelectionView
+          cycleInfo={cycleInfo}
+          features={features}
+          zones={settings.zones}
+          selectedLocations={selectedLocations}
+          onSelectedLocationsChange={setSelectedLocations}
+          selectedPrefixes={selectedPrefixes}
+          onSelectedPrefixesChange={setSelectedPrefixes}
+          onBack={() => goTo('overview')}
+          onChooseHandheld={() => goTo('honeywell')}
+          onChoosePaper={() => goTo('paper')}
+          onOpenVariance={() => goTo('variance')}
+          onUploadNew={() => goTo('import')}
+        />
+      </>
     );
   }
 
   if (view === 'honeywell' && cycleInfo) {
     return (
       <>
-        <div className="fixed top-20 left-4 z-50 max-w-sm">
+        <OfflineIndicator />
+        <div className="fixed top-16 left-4 z-50 max-w-sm">
           <Banner notice={notice} onClose={() => setNotice(null)} />
         </div>
         <HoneywellView
           user={user}
           cycleInfo={cycleInfo}
           selectedLocations={selectedLocations}
+          selectedPrefixes={selectedPrefixes}
           defaultConsolidate={features.consolidateShelfStockDefault}
           beepOnScan={features.beepOnScan}
           fullScreen
           onExitFullScreen={() => goTo(isPreparer ? 'lookup' : 'method')}
+          onOpenBarcodes={() => goTo('barcodes')}
           onNotice={showNotice}
           onRefreshCycle={() => loadCycles(cycleInfo.cycle.id)}
         />
@@ -399,32 +416,20 @@ export default function App() {
               <Menu className="w-5 h-5" />
             </button>
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!cycleInfo) return;
-                setLookupSeed(topSearch.trim());
-                goTo('lookup');
-              }}
-              className="relative flex-1 max-w-md hidden sm:block"
-            >
-              <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
-              <input
-                value={topSearch}
-                onChange={(e) => setTopSearch(e.target.value)}
-                placeholder="ابحث بالاسم أو الكود أو امسح باركود العلبة..."
-                className="w-full h-9 pr-9 pl-3 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white text-xs focus:outline-none focus:ring-2 focus:ring-teal-500/20"
-              />
-            </form>
+            <span className="text-sm font-bold text-slate-900 truncate lg:hidden">
+              {settings.brandName || 'MedCount Pro'}
+            </span>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton compact />
+
             {cycles.length > 0 && (
               <select
                 value={selectedCycleId ?? ''}
                 onChange={(e) => handleSelectCycle(Number(e.target.value))}
                 aria-label="اختيار الدورة"
-                className="max-w-[160px] sm:max-w-[230px] h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs font-medium text-slate-800"
+                className="max-w-[140px] sm:max-w-[230px] h-9 px-2.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-medium text-slate-800"
               >
                 {cycles.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -486,12 +491,16 @@ export default function App() {
             <PaperManualView
               user={user}
               cycleInfo={cycleInfo}
+              zones={settings.zones}
               selectedLocations={selectedLocations}
               onSelectedLocationsChange={setSelectedLocations}
+              selectedPrefixes={selectedPrefixes}
+              onSelectedPrefixesChange={setSelectedPrefixes}
               defaultShowQty={features.showBookQtyDefault}
               defaultConsolidate={features.consolidateShelfStockDefault}
               showSignatures={features.showSignaturesOnPrint}
               companyNameOverride={settings.companyName}
+              branchName={settings.branchName}
               companyLogo={settings.companyLogo}
               onNotice={showNotice}
               onRefreshCycle={() => loadCycles(cycleInfo.cycle.id)}
@@ -505,10 +514,20 @@ export default function App() {
               initialQuery={lookupSeed}
               showPrices={features.prices && !isPreparer}
               onNotice={showNotice}
+              onOpenBarcodes={() => goTo('barcodes')}
               onGoToLocation={(loc) => {
+                setSelectedPrefixes([]);
                 setSelectedLocations([loc]);
                 goTo('honeywell');
               }}
+            />
+          )}
+
+          {view === 'barcodes' && (
+            <ItemBarcodesView
+              user={user}
+              cycleInfo={cycleInfo}
+              onNotice={showNotice}
             />
           )}
 
@@ -571,7 +590,13 @@ export default function App() {
               onNotice={showNotice}
             />
           )}
+
+          <footer className="no-print mt-8 pt-3 border-t border-slate-200/80 text-center text-[11px] font-medium text-slate-400" dir="ltr">
+            Developed by Esmail Galhoum
+          </footer>
         </main>
+
+        <OfflineIndicator />
 
         {/* Android Bottom Navigation Bar (large thumb targets) */}
         <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-300 px-2 pt-1.5 pb-safe flex items-center justify-around gap-1">

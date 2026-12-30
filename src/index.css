@@ -62,6 +62,13 @@
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }
 
+.ltr-code {
+  direction: ltr;
+  unicode-bidi: isolate;
+  display: inline-block;
+  font-variant-numeric: tabular-nums;
+}
+
 .bg-brand {
   background-color: var(--brand-accent);
 }
@@ -105,14 +112,23 @@
     padding: 0 !important;
   }
   .print-sheet {
+    box-sizing: border-box !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow: hidden !important;
     page-break-after: always;
     break-after: page;
     box-shadow: none !important;
-    border: none !important;
+    border: 1.5px solid #0f172a !important;
     border-radius: 0 !important;
-    padding: 0 !important;
+    padding: 4mm !important;
     margin: 0 !important;
     min-height: 0 !important;
+  }
+  .print-sheet table {
+    width: 100% !important;
+    max-width: 100% !important;
+    table-layout: fixed !important;
   }
   .print-sheet:last-child {
     page-break-after: auto;

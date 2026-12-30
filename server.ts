@@ -20,6 +20,7 @@ import {
   resolveSafeFile,
   runTransaction,
   saveAppSettings,
+  syncItemsMasterFromCycle,
   verifyPassword,
   writeAudit,
 } from './server/db.ts';
@@ -35,6 +36,8 @@ import {
 } from './server/excel.ts';
 import {
   addExtraItemInternal,
+  buildCycleAnalysis,
+  buildMultiStockReport,
   buildProtocolSummary,
   compareUploadedFileWithCycle,
   computeLocationStats,
@@ -44,6 +47,7 @@ import {
   getAllItemsRawForReport,
   getCycleInfo,
   getCycleRow,
+  invalidateCycleCache,
   isBlind,
   lookupItemsForScanner,
   MANAGE_ROLES,
@@ -374,6 +378,8 @@ app.post('/api/import', requireAuth, async (req: AuthedRequest, res) => {
         `).run(nowStr(), cid);
       }
 
+      syncItemsMasterFromCycle(cid, req.user!.username);
+      invalidateCycleCache(cid);
       writeAudit(cid, req.user!, 'استيراد ملف مخزون', ref, `${originalName || title} · rows=${batchRows.length}`);
       return { id: cid, ref, status, hasErrors };
     });
@@ -460,6 +466,8 @@ app.post('/api/cycle/replace-file', requireAuth, async (req: AuthedRequest, res)
           FROM rows WHERE cycle = ? AND error = ''
         `).run(nowStr(), cid);
       }
+      syncItemsMasterFromCycle(cid, req.user!.username);
+      invalidateCycleCache(cid);
       writeAudit(cid, req.user!, 'تحديث ملف الدورة بالكامل', cycle.ref, `${originalName} · rows=${batchRows.length}`);
     });
 
@@ -534,6 +542,8 @@ app.post('/api/approve', requireAuth, (req: AuthedRequest, res) => {
         SELECT DISTINCT cycle, location, 'لم يبدأ', '', ?
         FROM rows WHERE cycle = ? AND error = ''
       `).run(nowStr(), cid);
+      syncItemsMasterFromCycle(cid, req.user!.username);
+      invalidateCycleCache(cid);
       writeAudit(cid, req.user!, 'اعتماد الملف وبدء الدورة', cycle.ref);
     });
     res.json({ ok: true });
@@ -634,18 +644,48 @@ app.get('/api/items', requireAuth, (req: AuthedRequest, res) => {
   }
 });
 
+app.post('/api/items/query', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const body = req.body || {};
+    const locationsList = Array.isArray(body.locations)
+      ? body.locations.map((s: unknown) => String(s || '').trim()).filter(Boolean)
+      : [];
+    const prefixesList = Array.isArray(body.prefixes)
+      ? body.prefixes.map((s: unknown) => String(s || '').trim().toUpperCase()).filter(Boolean)
+      : [];
+    const data = queryItems({
+      cycleId: Number(body.cycle),
+      user: req.user!,
+      location: String(body.location || ''),
+      locations: locationsList,
+      prefixes: prefixesList,
+      line: String(body.line || ''),
+      q: String(body.q || ''),
+      filter: String(body.filter || 'all'),
+      stage: Number(body.stage || 1),
+      page: Number(body.page || 1),
+      limit: Number(body.limit || 100),
+      consolidate: Boolean(body.consolidate),
+    });
+    res.json(data);
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
 app.get('/api/settings', requireAuth, (_req: AuthedRequest, res) => {
   res.json(getAppSettings());
 });
 
 app.put('/api/settings', requireAuth, (req: AuthedRequest, res) => {
   try {
-    if (req.user!.role !== 'admin') {
-      res.status(403).json({ error: 'تعديل إعدادات النظام متاح لمالك النظام (مدير النظام) فقط' });
+    if (req.user!.role !== 'owner') {
+      res.status(403).json({ error: 'تعديل إعدادات النظام متاح لمدير النظام فقط' });
       return;
     }
     const saved = saveAppSettings(req.body || {});
-    writeAudit(0, req.user!, 'تعديل إعدادات المالك', saved.brandName, `theme=${saved.accentTheme}`);
+    invalidateCycleCache();
+    writeAudit(0, req.user!, 'تعديل إعدادات مدير النظام', saved.brandName, `theme=${saved.accentTheme}`);
     res.json(saved);
   } catch (err) {
     handleErr(res, err, 400);
@@ -658,8 +698,8 @@ const logoUpload = multer({
 });
 
 app.post('/api/settings/logo', requireAuth, (req: AuthedRequest, res) => {
-  if (req.user!.role !== 'admin') {
-    res.status(403).json({ error: 'رفع شعار الشركة متاح للمدير فقط' });
+  if (req.user!.role !== 'owner') {
+    res.status(403).json({ error: 'رفع شعار الشركة متاح لمدير النظام فقط' });
     return;
   }
   logoUpload.single('logo')(req, res, (err) => {
@@ -696,8 +736,8 @@ app.post('/api/settings/logo', requireAuth, (req: AuthedRequest, res) => {
 });
 
 app.delete('/api/settings/logo', requireAuth, (req: AuthedRequest, res) => {
-  if (req.user!.role !== 'admin') {
-    res.status(403).json({ error: 'حذف شعار الشركة متاح للمدير فقط' });
+  if (req.user!.role !== 'owner') {
+    res.status(403).json({ error: 'حذف شعار الشركة متاح لمدير النظام فقط' });
     return;
   }
   const saved = saveAppSettings({ companyLogo: '' });
@@ -710,6 +750,354 @@ app.get('/api/item/lookup', requireAuth, (req: AuthedRequest, res) => {
     const cid = Number(req.query.cycle);
     const q = String(req.query.q || '').trim();
     res.json(lookupItemsForScanner(cid, req.user!, q));
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+// --- Permanent Item & Barcode Master Database ---
+const BARCODE_EDIT_ROLES = new Set<UserRole>(['owner', 'admin', 'supervisor', 'counter1', 'counter2', 'reviewer', 'approver']);
+
+app.get('/api/catalog/items', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const q = String(req.query.q || '').trim();
+    const page = Math.max(1, Number(req.query.page || 1));
+    const limit = Math.min(100, Math.max(10, Number(req.query.limit || 40)));
+    const offset = (page - 1) * limit;
+
+    let whereSql = '1=1';
+    const args: unknown[] = [];
+    if (q) {
+      const like = `%${q}%`;
+      whereSql = `(
+        item_code LIKE ? OR name LIKE ? OR default_location LIKE ? OR
+        item_code IN (SELECT item_code FROM item_barcodes WHERE barcode LIKE ?)
+      )`;
+      args.push(like, like, like, like);
+    }
+
+    const total = Number(db.prepare(`SELECT COUNT(*) AS n FROM items_master WHERE ${whereSql}`).get(...args)?.n || 0);
+    const rows = db
+      .prepare(`SELECT * FROM items_master WHERE ${whereSql} ORDER BY updated_at DESC, name LIMIT ? OFFSET ?`)
+      .all(...args, limit, offset);
+
+    const codes = rows.map((r) => String(r.item_code));
+    const bcMap = new Map<string, unknown[]>();
+    if (codes.length > 0) {
+      const bcRows = db
+        .prepare(`SELECT * FROM item_barcodes WHERE item_code IN (${codes.map(() => '?').join(',')}) ORDER BY id DESC`)
+        .all(...codes);
+      for (const b of bcRows) {
+        const key = String(b.item_code);
+        const list = bcMap.get(key) || [];
+        list.push(b);
+        bcMap.set(key, list);
+      }
+    }
+
+    const items = rows.map((r) => ({
+      ...r,
+      barcodes: bcMap.get(String(r.item_code)) || [],
+    }));
+
+    res.json({ items, total, page, limit, pages: Math.max(1, Math.ceil(total / limit)) });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.post('/api/catalog/item-by-location', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const cid = Number(req.body.cycle || 0);
+    const loc = String(req.body.location || '').trim();
+    if (!loc) throw new Error('يرجى مسح أو إدخال اللوكيشن');
+    const upper = loc.toUpperCase();
+
+    let foundRows: Record<string, unknown>[] = [];
+    if (cid > 0) {
+      foundRows = db
+        .prepare("SELECT DISTINCT code, name, location, price, qty, unit, warehouse FROM rows WHERE cycle = ? AND error = '' AND UPPER(location) = ? LIMIT 30")
+        .all(cid, upper) as Record<string, unknown>[];
+      if (foundRows.length === 0) {
+        foundRows = db
+          .prepare("SELECT DISTINCT code, name, location, price, qty, unit, warehouse FROM rows WHERE cycle = ? AND error = '' AND UPPER(location) LIKE ? LIMIT 30")
+          .all(cid, `${upper}%`) as Record<string, unknown>[];
+      }
+    }
+    if (foundRows.length === 0) {
+      const masterRows = db
+        .prepare('SELECT item_code AS code, name, default_location AS location, last_price AS price, last_qty AS qty, unit, company_code AS warehouse FROM items_master WHERE UPPER(default_location) = ? OR UPPER(default_location) LIKE ? LIMIT 30')
+        .all(upper, `${upper}%`) as Record<string, unknown>[];
+      foundRows = masterRows;
+    }
+
+    const codes = Array.from(new Set(foundRows.map((r) => String(r.code || '')).filter(Boolean)));
+    const bcMap = new Map<string, unknown[]>();
+    if (codes.length > 0) {
+      const bcRows = db
+        .prepare(`SELECT * FROM item_barcodes WHERE item_code IN (${codes.map(() => '?').join(',')}) ORDER BY id DESC`)
+        .all(...codes);
+      for (const b of bcRows) {
+        const key = String(b.item_code);
+        const list = bcMap.get(key) || [];
+        list.push(b);
+        bcMap.set(key, list);
+      }
+    }
+
+    const items = foundRows.map((r) => ({
+      item_code: String(r.code || ''),
+      name: String(r.name || ''),
+      location: String(r.location || ''),
+      price: String(r.price || ''),
+      qty: String(r.qty || ''),
+      unit: String(r.unit || ''),
+      warehouse: String(r.warehouse || ''),
+      barcodes: bcMap.get(String(r.code || '')) || [],
+    }));
+    res.json({ location: loc, items });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.post('/api/catalog/barcode', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    if (!BARCODE_EDIT_ROLES.has(req.user!.role)) {
+      res.status(403).json({ error: 'غير مصرح لك بإضافة باركود' });
+      return;
+    }
+    const itemCode = String(req.body.item_code || '').trim();
+    const barcode = String(req.body.barcode || '').trim();
+    const codeType = String(req.body.code_type || 'barcode').trim() === 'qr' ? 'qr' : 'barcode';
+    const force = Boolean(req.body.force);
+    if (!itemCode || !barcode) {
+      throw new Error('كود الصنف والباركود مطلوبان');
+    }
+
+    const existing = db
+      .prepare('SELECT id, item_code, barcode FROM item_barcodes WHERE UPPER(barcode) = UPPER(?)')
+      .get(barcode);
+
+    if (existing) {
+      const existingCode = String(existing.item_code);
+      if (existingCode.toLowerCase() === itemCode.toLowerCase()) {
+        res.json({ ok: true, alreadyLinked: true, barcode: existing });
+        return;
+      }
+      if (!force) {
+        const otherItem = db.prepare('SELECT name FROM items_master WHERE item_code = ?').get(existingCode);
+        res.status(409).json({
+          conflict: true,
+          existingItemCode: existingCode,
+          existingItemName: String(otherItem?.name || ''),
+          error: `الباركود "${barcode}" مرتبط بالفعل بصنف آخر (${existingCode}${otherItem?.name ? ` - ${String(otherItem.name)}` : ''})`,
+        });
+        return;
+      }
+      runTransaction(() => {
+        db.prepare('DELETE FROM item_barcodes WHERE id = ?').run(Number(existing.id));
+        db.prepare(
+          'INSERT INTO item_barcodes(item_code, barcode, code_type, added_by, created) VALUES(?, ?, ?, ?, ?)'
+        ).run(itemCode, barcode, codeType, req.user!.username, nowStr());
+        db.prepare(
+          'INSERT INTO item_history(item_code, action, old_value, new_value, changed_by, created) VALUES(?, ?, ?, ?, ?, ?)'
+        ).run(itemCode, 'نقل باركود', existingCode, barcode, req.user!.username, nowStr());
+      });
+    } else {
+      runTransaction(() => {
+        db.prepare(
+          'INSERT INTO item_barcodes(item_code, barcode, code_type, added_by, created) VALUES(?, ?, ?, ?, ?)'
+        ).run(itemCode, barcode, codeType, req.user!.username, nowStr());
+        db.prepare(
+          'INSERT INTO item_history(item_code, action, old_value, new_value, changed_by, created) VALUES(?, ?, ?, ?, ?, ?)'
+        ).run(itemCode, codeType === 'qr' ? 'ربط QR' : 'ربط باركود', '', barcode, req.user!.username, nowStr());
+      });
+    }
+
+    // Ensure item exists in master if added from live cycle
+    const hasMaster = db.prepare('SELECT item_code FROM items_master WHERE item_code = ?').get(itemCode);
+    if (!hasMaster) {
+      const rRow = db.prepare("SELECT name, warehouse, location, price, qty, unit FROM rows WHERE code = ? AND error = '' LIMIT 1").get(itemCode);
+      if (rRow) {
+        db.prepare(
+          'INSERT OR IGNORE INTO items_master(item_code, name, company_code, default_location, last_price, last_qty, unit, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)'
+        ).run(
+          itemCode,
+          String(rRow.name || ''),
+          String(rRow.warehouse || ''),
+          String(rRow.location || ''),
+          String(rRow.price || ''),
+          String(rRow.qty || ''),
+          String(rRow.unit || ''),
+          nowStr()
+        );
+      }
+    }
+
+    const barcodes = db.prepare('SELECT * FROM item_barcodes WHERE item_code = ? ORDER BY id DESC').all(itemCode);
+    writeAudit(0, req.user!, 'ربط باركود بصنف', itemCode, `${codeType}: ${barcode}`);
+    res.json({ ok: true, barcodes });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.put('/api/catalog/barcode/:id', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    if (!MANAGE_ROLES.has(req.user!.role)) {
+      res.status(403).json({ error: 'تعديل الباركود متاح للمدير والمشرف فقط' });
+      return;
+    }
+    const id = Number(req.params.id);
+    const barcode = String(req.body.barcode || '').trim();
+    const codeType = String(req.body.code_type || 'barcode').trim() === 'qr' ? 'qr' : 'barcode';
+    if (!barcode) throw new Error('الباركود مطلوب');
+    const cur = db.prepare('SELECT * FROM item_barcodes WHERE id = ?').get(id);
+    if (!cur) throw new Error('الباركود غير موجود');
+    const dup = db
+      .prepare('SELECT item_code FROM item_barcodes WHERE UPPER(barcode) = UPPER(?) AND id <> ?')
+      .get(barcode, id);
+    if (dup) {
+      res.status(409).json({ error: `الباركود "${barcode}" مرتبط بصنف آخر (${String(dup.item_code)})` });
+      return;
+    }
+    db.prepare('UPDATE item_barcodes SET barcode = ?, code_type = ? WHERE id = ?').run(barcode, codeType, id);
+    db.prepare(
+      'INSERT INTO item_history(item_code, action, old_value, new_value, changed_by, created) VALUES(?, ?, ?, ?, ?, ?)'
+    ).run(String(cur.item_code), 'تعديل باركود', String(cur.barcode), barcode, req.user!.username, nowStr());
+    res.json({ ok: true });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.delete('/api/catalog/barcode/:id', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    if (!MANAGE_ROLES.has(req.user!.role)) {
+      res.status(403).json({ error: 'حذف الباركود متاح للمدير والمشرف فقط' });
+      return;
+    }
+    const id = Number(req.params.id);
+    const cur = db.prepare('SELECT * FROM item_barcodes WHERE id = ?').get(id);
+    if (!cur) throw new Error('الباركود غير موجود');
+    db.prepare('DELETE FROM item_barcodes WHERE id = ?').run(id);
+    db.prepare(
+      'INSERT INTO item_history(item_code, action, old_value, new_value, changed_by, created) VALUES(?, ?, ?, ?, ?, ?)'
+    ).run(String(cur.item_code), 'حذف باركود', String(cur.barcode), '', req.user!.username, nowStr());
+    res.json({ ok: true });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.get('/api/catalog/history', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const itemCode = String(req.query.item_code || '').trim();
+    const rows = itemCode
+      ? db.prepare('SELECT * FROM item_history WHERE item_code = ? ORDER BY id DESC LIMIT 100').all(itemCode)
+      : db.prepare('SELECT * FROM item_history ORDER BY id DESC LIMIT 150').all();
+    res.json(rows);
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.get('/api/catalog/export', requireAuth, (_req: AuthedRequest, res) => {
+  try {
+    const items = db.prepare('SELECT * FROM items_master ORDER BY item_code').all();
+    const bcs = db.prepare('SELECT item_code, barcode, code_type FROM item_barcodes ORDER BY id').all();
+    const bcMap = new Map<string, string[]>();
+    for (const b of bcs) {
+      const k = String(b.item_code);
+      const list = bcMap.get(k) || [];
+      list.push(String(b.barcode));
+      bcMap.set(k, list);
+    }
+    const headers = ['ITEM_CODE', 'ITEM_NAME', 'LOCATION', 'PRICE', 'UNIT', 'BARCODES', 'UPDATED_AT'];
+    const data = items.map((it) => [
+      String(it.item_code || ''),
+      String(it.name || ''),
+      String(it.default_location || ''),
+      String(it.last_price || ''),
+      String(it.unit || ''),
+      (bcMap.get(String(it.item_code)) || []).join(' , '),
+      String(it.updated_at || ''),
+    ]);
+    const buf = buildExcelReportBuffer('Items_Barcodes', headers, data);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', 'attachment; filename="MedCount_Items_Barcodes.xlsx"');
+    res.send(buf);
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.post('/api/catalog/import', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    if (!MANAGE_ROLES.has(req.user!.role)) {
+      res.status(403).json({ error: 'استيراد بيانات الباركود متاح للمدير والمشرف فقط' });
+      return;
+    }
+    const fileId = String(req.body.file || '');
+    const filePath = resolveSafeFile(fileId);
+    const sheet = String(req.body.sheet || '');
+    const codeCol = Number(req.body.codeCol ?? -1);
+    const nameCol = Number(req.body.nameCol ?? -1);
+    const locCol = Number(req.body.locCol ?? -1);
+    const priceCol = Number(req.body.priceCol ?? -1);
+    const barcodeCol = Number(req.body.barcodeCol ?? -1);
+    if (codeCol < 0) throw new Error('يجب تحديد عمود كود الصنف (ITEM_CODE)');
+
+    let itemsUpserted = 0;
+    let barcodesAdded = 0;
+    let conflicts = 0;
+    const rowsToApply: { code: string; name: string; loc: string; price: string; barcodes: string[] }[] = [];
+    await iterateFileRows(filePath, sheet, (_rn, cols) => {
+      const code = String(cols[codeCol] ?? '').trim();
+      if (!code || code.toLowerCase() === 'wmwhse27') return;
+      const name = nameCol >= 0 ? String(cols[nameCol] ?? '').trim() : '';
+      const loc = locCol >= 0 ? String(cols[locCol] ?? '').trim() : '';
+      const price = priceCol >= 0 ? String(cols[priceCol] ?? '').trim() : '';
+      const rawBc = barcodeCol >= 0 ? String(cols[barcodeCol] ?? '').trim() : '';
+      const barcodes = rawBc
+        ? rawBc.split(/[,;\s]+/).map((b) => b.trim()).filter(Boolean)
+        : [];
+      rowsToApply.push({ code, name, loc, price, barcodes });
+    });
+
+    runTransaction(() => {
+      const ts = nowStr();
+      const upsert = db.prepare(`
+        INSERT INTO items_master(item_code, name, company_code, default_location, last_price, last_qty, unit, updated_at)
+        VALUES(?, ?, '', ?, ?, '', '', ?)
+        ON CONFLICT(item_code) DO UPDATE SET
+          name = CASE WHEN excluded.name <> '' THEN excluded.name ELSE items_master.name END,
+          default_location = CASE WHEN excluded.default_location <> '' THEN excluded.default_location ELSE items_master.default_location END,
+          last_price = CASE WHEN excluded.last_price <> '' THEN excluded.last_price ELSE items_master.last_price END,
+          updated_at = excluded.updated_at
+      `);
+      const findBc = db.prepare('SELECT item_code FROM item_barcodes WHERE UPPER(barcode) = UPPER(?)');
+      const insBc = db.prepare(
+        'INSERT INTO item_barcodes(item_code, barcode, code_type, added_by, created) VALUES(?, ?, ?, ?, ?)'
+      );
+      for (const r of rowsToApply) {
+        upsert.run(r.code, r.name, r.loc, r.price, ts);
+        itemsUpserted++;
+        for (const bc of r.barcodes) {
+          const ex = findBc.get(bc);
+          if (ex) {
+            if (String(ex.item_code).toLowerCase() !== r.code.toLowerCase()) conflicts++;
+          } else {
+            insBc.run(r.code, bc, 'barcode', req.user!.username, ts);
+            barcodesAdded++;
+          }
+        }
+      }
+      writeAudit(0, req.user!, 'استيراد باركود الأصناف', fileId, `items=${itemsUpserted}, barcodes=${barcodesAdded}, conflicts=${conflicts}`);
+    });
+
+    res.json({ ok: true, itemsUpserted, barcodesAdded, conflicts });
   } catch (err) {
     handleErr(res, err, 400);
   }
@@ -995,198 +1383,344 @@ app.get('/api/item/history', requireAuth, (req: AuthedRequest, res) => {
   }
 });
 
-app.get('/api/print/sheets', requireAuth, (req: AuthedRequest, res) => {
-  try {
-    const cid = Number(req.query.cycle);
-    const scope = String(req.query.scope || 'location').trim(); // 'location' | 'line' | 'warehouse' | 'selected'
-    const location = String(req.query.location || '').trim();
-    const locationsParam = String(req.query.locations || '').trim();
-    const selectedLocations = locationsParam
-      ? locationsParam.split(',').map((s) => s.trim()).filter(Boolean)
-      : [];
-    const line = String(req.query.line || '').trim().toUpperCase();
-    const perPageRaw = Number(req.query.per_page || 0);
-    const perPage = perPageRaw > 0 && perPageRaw <= 200 ? perPageRaw : 0;
-    const splitByLoc = req.query.split_by_loc !== '0';
-    const consolidate = req.query.consolidate === '1';
+function fastAlpha(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
 
-    const cycle = getCycleRow(cid);
-    const settings = getAppSettings();
-    const blind = isBlind(req.user!, cycle);
-    const showQty = !blind && req.query.show_qty !== '0';
+function buildPrintSheetsPayload(
+  params: {
+    cycle: number;
+    scope: string;
+    location: string;
+    selectedLocations: string[];
+    prefixes: string[];
+    line: string;
+    perPage: number;
+    splitByLoc: boolean;
+    consolidate: boolean;
+    showQtyFlag: boolean;
+  },
+  user: AuthUser
+) {
+  const cycle = getCycleRow(params.cycle);
+  const settings = getAppSettings();
+  const blind = isBlind(user, cycle);
+  const showQty = !blind && params.showQtyFlag;
+  const line = params.line.trim().toUpperCase();
+  const perPage = params.perPage > 0 && params.perPage <= 200 ? params.perPage : 0;
+  const prefixes = params.prefixes.map((p) => p.trim().toUpperCase()).filter(Boolean);
 
-    const where = ["cycle = ? AND error = '' AND extra = 0"];
-    const args: unknown[] = [cid];
-    if (!consolidate) {
-      if (selectedLocations.length > 0) {
-        where.push(`location IN (${selectedLocations.map(() => '?').join(',')})`);
-        args.push(...selectedLocations);
-      } else if (scope === 'location' && location) {
-        where.push('location = ?');
-        args.push(location);
+  const where = ["cycle = ? AND error = '' AND extra = 0"];
+  const args: unknown[] = [params.cycle];
+
+  if (!params.consolidate) {
+    if (params.selectedLocations.length > 0 && params.selectedLocations.length <= 800) {
+      where.push(`location IN (${params.selectedLocations.map(() => '?').join(',')})`);
+      args.push(...params.selectedLocations);
+    } else if (prefixes.length > 0) {
+      const conds: string[] = [];
+      for (const p of prefixes) {
+        if (p.length <= 2) {
+          conds.push('UPPER(location) LIKE ?');
+          args.push(`${p}%`);
+        } else {
+          conds.push('substr(UPPER(location), 1, ?) = ?');
+          args.push(p.length, p);
+        }
       }
+      where.push(`(${conds.join(' OR ')})`);
+    } else if (params.scope === 'location' && params.location) {
+      where.push('location = ?');
+      args.push(params.location);
     }
-    const rawRows = db
-      .prepare(`SELECT row, code, name, location, batch, expiry, unit, qty FROM rows WHERE ${where.join(' AND ')}`)
-      .all(...args)
-      .map((r) => ({
-        row: Number(r.row),
-        code: String(r.code || ''),
-        name: String(r.name || ''),
-        location: String(r.location || ''),
-        batch: String(r.batch || ''),
-        expiry: String(r.expiry || ''),
-        unit: String(r.unit || ''),
-        qtyNum: parseNumber(r.qty) ?? 0,
-        mergedStockNote: '',
-      }));
+  }
 
-    let processed = consolidate ? consolidateShelfStockRows(rawRows, settings.zones) : rawRows;
-    if (consolidate) {
-      if (selectedLocations.length > 0) {
-        const set = new Set(selectedLocations);
-        processed = processed.filter((r) => set.has(r.location));
-      } else if (scope === 'location' && location) {
-        processed = processed.filter((r) => r.location === location);
-      }
-    }
-    if (scope === 'line' && line && selectedLocations.length === 0) {
-      processed = processed.filter((r) => extractLine(r.location) === line);
-    }
-
-    processed.sort((a, b) => {
-      const l = a.location.localeCompare(b.location, 'en', { numeric: true, sensitivity: 'base' });
-      if (l !== 0) return l;
-      const n = a.name.localeCompare(b.name, 'en', { numeric: true, sensitivity: 'base' });
-      if (n !== 0) return n;
-      return a.code.localeCompare(b.code, 'en', { numeric: true, sensitivity: 'base' });
-    });
-
-    const mappedRows = processed.map((r) => ({
-      row: r.row,
-      code: r.code,
-      name: r.name,
-      location: r.location,
-      batch: r.batch,
-      expiry: r.expiry,
-      unit: r.unit,
-      qty: showQty ? String(Math.round(r.qtyNum * 1000) / 1000) : null,
-      mergedStockNote: r.mergedStockNote || '',
+  const rawRows = db
+    .prepare(`SELECT row, code, name, location, batch, expiry, unit, qty FROM rows WHERE ${where.join(' AND ')}`)
+    .all(...args)
+    .map((r) => ({
+      row: Number(r.row),
+      code: String(r.code || ''),
+      name: String(r.name || ''),
+      location: String(r.location || ''),
+      batch: String(r.batch || ''),
+      expiry: String(r.expiry || ''),
+      unit: String(r.unit || ''),
+      qtyNum: parseNumber(r.qty) ?? 0,
+      mergedStockNote: '',
     }));
 
-    const groups = new Map<string, typeof mappedRows>();
-    if (!splitByLoc || scope === 'warehouse') {
-      const label =
-        selectedLocations.length > 0
-          ? `Selected (${selectedLocations.length})`
+  let processed = params.consolidate ? consolidateShelfStockRows(rawRows, settings.zones) : rawRows;
+  if (params.consolidate || params.selectedLocations.length > 800) {
+    if (params.selectedLocations.length > 0) {
+      const set = new Set(params.selectedLocations);
+      processed = processed.filter((r) => set.has(r.location));
+    } else if (prefixes.length > 0) {
+      processed = processed.filter((r) => {
+        const up = r.location.toUpperCase();
+        return prefixes.some((p) => up.startsWith(p));
+      });
+    } else if (params.scope === 'location' && params.location) {
+      processed = processed.filter((r) => r.location === params.location);
+    }
+  }
+  if (params.scope === 'line' && line && params.selectedLocations.length === 0 && prefixes.length === 0) {
+    processed = processed.filter((r) => extractLine(r.location) === line);
+  }
+
+  processed.sort((a, b) => {
+    const l = fastAlpha(a.location, b.location);
+    if (l !== 0) return l;
+    const n = fastAlpha(a.name, b.name);
+    if (n !== 0) return n;
+    return fastAlpha(a.code, b.code);
+  });
+
+  const mappedRows = processed.map((r) => ({
+    row: r.row,
+    code: r.code,
+    name: r.name,
+    location: r.location,
+    batch: r.batch,
+    expiry: r.expiry,
+    unit: r.unit,
+    qty: showQty ? String(Math.round(r.qtyNum * 1000) / 1000) : null,
+    mergedStockNote: r.mergedStockNote || '',
+  }));
+
+  const groups = new Map<string, typeof mappedRows>();
+  if (!params.splitByLoc || params.scope === 'warehouse') {
+    const label =
+      prefixes.length > 0
+        ? `Selected (${prefixes.length})`
+        : params.selectedLocations.length > 0
+          ? `Selected (${params.selectedLocations.length})`
           : 'All Warehouse';
-      groups.set(label, mappedRows);
-    } else if (scope === 'line' && selectedLocations.length === 0) {
-      for (const r of mappedRows) {
-        const key = extractLine(r.location);
-        const list = groups.get(key) || [];
-        list.push(r);
-        groups.set(key, list);
+    groups.set(label, mappedRows);
+  } else if (params.scope === 'line' && params.selectedLocations.length === 0 && prefixes.length === 0) {
+    for (const r of mappedRows) {
+      const key = extractLine(r.location);
+      const list = groups.get(key) || [];
+      list.push(r);
+      groups.set(key, list);
+    }
+  } else {
+    for (const r of mappedRows) {
+      const loc = r.location;
+      const list = groups.get(loc) || [];
+      list.push(r);
+      groups.set(loc, list);
+    }
+  }
+
+  const sheets: {
+    location: string;
+    fromLocation: string;
+    toLocation: string;
+    pageInGroup: number;
+    groupPages: number;
+    items: typeof mappedRows;
+  }[] = [];
+  for (const [loc, list] of groups.entries()) {
+    if (perPage > 0 && list.length > perPage) {
+      const totalChunks = Math.ceil(list.length / perPage);
+      for (let i = 0; i < totalChunks; i++) {
+        const chunk = list.slice(i * perPage, (i + 1) * perPage);
+        sheets.push({
+          location: loc,
+          fromLocation: chunk[0]?.location || loc,
+          toLocation: chunk[chunk.length - 1]?.location || loc,
+          pageInGroup: i + 1,
+          groupPages: totalChunks,
+          items: chunk,
+        });
       }
     } else {
-      for (const r of mappedRows) {
-        const loc = r.location;
-        const list = groups.get(loc) || [];
-        list.push(r);
-        groups.set(loc, list);
-      }
+      sheets.push({
+        location: loc,
+        fromLocation: list[0]?.location || loc,
+        toLocation: list[list.length - 1]?.location || loc,
+        pageInGroup: 1,
+        groupPages: 1,
+        items: list,
+      });
     }
+  }
 
-    const sheets: { location: string; pageInGroup: number; groupPages: number; items: typeof mappedRows }[] = [];
-    for (const [loc, list] of groups.entries()) {
-      if (perPage > 0 && list.length > perPage) {
-        const totalChunks = Math.ceil(list.length / perPage);
-        for (let i = 0; i < totalChunks; i++) {
-          sheets.push({
-            location: loc,
-            pageInGroup: i + 1,
-            groupPages: totalChunks,
-            items: list.slice(i * perPage, (i + 1) * perPage),
-          });
-        }
-      } else {
-        sheets.push({ location: loc, pageInGroup: 1, groupPages: 1, items: list });
-      }
-    }
+  return {
+    cycle,
+    scope: params.scope,
+    showQty,
+    perPage,
+    splitByLoc: params.splitByLoc,
+    consolidate: params.consolidate,
+    companyName: settings.companyName || cycle.company || '',
+    branchName: settings.branchName || '',
+    companyLogo: settings.companyLogo || '',
+    totalItems: mappedRows.length,
+    sheets,
+  };
+}
 
-    res.json({
-      cycle,
-      scope,
-      showQty,
-      perPage,
-      splitByLoc,
-      consolidate,
-      companyName: settings.companyName || cycle.company || '',
-      companyLogo: settings.companyLogo || '',
-      sheets,
-    });
+app.get('/api/print/sheets', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const locationsParam = String(req.query.locations || '').trim();
+    const prefixesParam = String(req.query.prefixes || '').trim();
+    const payload = buildPrintSheetsPayload(
+      {
+        cycle: Number(req.query.cycle),
+        scope: String(req.query.scope || 'location').trim(),
+        location: String(req.query.location || '').trim(),
+        selectedLocations: locationsParam ? locationsParam.split(',').map((s) => s.trim()).filter(Boolean) : [],
+        prefixes: prefixesParam ? prefixesParam.split(',').map((s) => s.trim()).filter(Boolean) : [],
+        line: String(req.query.line || '').trim(),
+        perPage: Number(req.query.per_page || 0),
+        splitByLoc: req.query.split_by_loc !== '0',
+        consolidate: req.query.consolidate === '1',
+        showQtyFlag: req.query.show_qty !== '0',
+      },
+      req.user!
+    );
+    res.json(payload);
   } catch (err) {
     handleErr(res, err, 400);
   }
 });
 
+app.post('/api/print/sheets', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const b = req.body || {};
+    const payload = buildPrintSheetsPayload(
+      {
+        cycle: Number(b.cycle),
+        scope: String(b.scope || 'location').trim(),
+        location: String(b.location || '').trim(),
+        selectedLocations: Array.isArray(b.locations) ? b.locations.map((s: unknown) => String(s || '').trim()).filter(Boolean) : [],
+        prefixes: Array.isArray(b.prefixes) ? b.prefixes.map((s: unknown) => String(s || '').trim()).filter(Boolean) : [],
+        line: String(b.line || '').trim(),
+        perPage: Number(b.perPage ?? b.per_page ?? 0),
+        splitByLoc: b.splitByLoc !== undefined ? Boolean(b.splitByLoc) : b.split_by_loc !== '0',
+        consolidate: Boolean(b.consolidate),
+        showQtyFlag: b.showQty !== undefined ? Boolean(b.showQty) : b.show_qty !== '0',
+      },
+      req.user!
+    );
+    res.json(payload);
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+function buildBlankExport(
+  params: { cycle: number; selectedLocations: string[]; prefixes: string[]; consolidate: boolean; showQtyFlag: boolean },
+  user: AuthUser
+) {
+  const cycle = getCycleRow(params.cycle);
+  const settings = getAppSettings();
+  const blind = isBlind(user, cycle);
+  const showQty = !blind && params.showQtyFlag;
+  const prefixes = params.prefixes.map((p) => p.trim().toUpperCase()).filter(Boolean);
+
+  const where = ["cycle = ? AND error = '' AND extra = 0"];
+  const args: unknown[] = [params.cycle];
+  if (!params.consolidate) {
+    if (params.selectedLocations.length > 0 && params.selectedLocations.length <= 800) {
+      where.push(`location IN (${params.selectedLocations.map(() => '?').join(',')})`);
+      args.push(...params.selectedLocations);
+    } else if (prefixes.length > 0) {
+      const conds: string[] = [];
+      for (const p of prefixes) {
+        if (p.length <= 2) {
+          conds.push('UPPER(location) LIKE ?');
+          args.push(`${p}%`);
+        } else {
+          conds.push('substr(UPPER(location), 1, ?) = ?');
+          args.push(p.length, p);
+        }
+      }
+      where.push(`(${conds.join(' OR ')})`);
+    }
+  }
+  let rows = db
+    .prepare(`SELECT code, name, location, qty FROM rows WHERE ${where.join(' AND ')}`)
+    .all(...args)
+    .map((r) => ({
+      code: String(r.code || ''),
+      name: String(r.name || ''),
+      location: String(r.location || ''),
+      qtyNum: parseNumber(r.qty) ?? 0,
+      mergedStockNote: '',
+    }));
+
+  if (params.consolidate || params.selectedLocations.length > 800) {
+    if (params.consolidate) rows = consolidateShelfStockRows(rows, settings.zones);
+    if (params.selectedLocations.length > 0) {
+      const set = new Set(params.selectedLocations);
+      rows = rows.filter((r) => set.has(r.location));
+    } else if (prefixes.length > 0) {
+      rows = rows.filter((r) => {
+        const up = r.location.toUpperCase();
+        return prefixes.some((p) => up.startsWith(p));
+      });
+    }
+  }
+
+  rows.sort((a, b) => {
+    const l = fastAlpha(a.location, b.location);
+    if (l !== 0) return l;
+    return fastAlpha(a.name, b.name);
+  });
+
+  const headers = showQty
+    ? ['No.', 'Code', 'Name', 'Location', 'Balance', 'Qty', 'Notes']
+    : ['No.', 'Code', 'Name', 'Location', 'Qty', 'Notes'];
+
+  const data = rows.map((r, i) =>
+    showQty
+      ? [i + 1, r.code, r.name, r.location, Math.round(r.qtyNum * 1000) / 1000, '', r.mergedStockNote || '']
+      : [i + 1, r.code, r.name, r.location, '', r.mergedStockNote || '']
+  );
+  return { ref: cycle.ref, buf: buildExcelReportBuffer('Stocktake_Sheet', headers, data) };
+}
+
 app.get('/api/print/export-blank', requireAuth, (req: AuthedRequest, res) => {
   try {
-    const cid = Number(req.query.cycle);
     const locationsParam = String(req.query.locations || '').trim();
-    const selectedLocations = locationsParam
-      ? locationsParam.split(',').map((s) => s.trim()).filter(Boolean)
-      : [];
-    const consolidate = req.query.consolidate === '1';
-    const cycle = getCycleRow(cid);
-    const settings = getAppSettings();
-    const blind = isBlind(req.user!, cycle);
-    const showQty = !blind && req.query.show_qty !== '0';
-
-    const where = ["cycle = ? AND error = '' AND extra = 0"];
-    const args: unknown[] = [cid];
-    if (!consolidate && selectedLocations.length > 0) {
-      where.push(`location IN (${selectedLocations.map(() => '?').join(',')})`);
-      args.push(...selectedLocations);
-    }
-    let rows = db
-      .prepare(`SELECT code, name, location, qty FROM rows WHERE ${where.join(' AND ')}`)
-      .all(...args)
-      .map((r) => ({
-        code: String(r.code || ''),
-        name: String(r.name || ''),
-        location: String(r.location || ''),
-        qtyNum: parseNumber(r.qty) ?? 0,
-        mergedStockNote: '',
-      }));
-
-    if (consolidate) {
-      rows = consolidateShelfStockRows(rows, settings.zones);
-      if (selectedLocations.length > 0) {
-        const set = new Set(selectedLocations);
-        rows = rows.filter((r) => set.has(r.location));
-      }
-    }
-
-    rows.sort((a, b) => {
-      const l = a.location.localeCompare(b.location, 'en', { numeric: true, sensitivity: 'base' });
-      if (l !== 0) return l;
-      return a.name.localeCompare(b.name, 'en', { numeric: true, sensitivity: 'base' });
-    });
-
-    const headers = showQty
-      ? ['No.', 'Code', 'Name', 'Location', 'Balance', 'Qty', 'Notes']
-      : ['No.', 'Code', 'Name', 'Location', 'Qty', 'Notes'];
-
-    const data = rows.map((r, i) =>
-      showQty
-        ? [i + 1, r.code, r.name, r.location, Math.round(r.qtyNum * 1000) / 1000, '', r.mergedStockNote || '']
-        : [i + 1, r.code, r.name, r.location, '', r.mergedStockNote || '']
+    const prefixesParam = String(req.query.prefixes || '').trim();
+    const { ref, buf } = buildBlankExport(
+      {
+        cycle: Number(req.query.cycle),
+        selectedLocations: locationsParam ? locationsParam.split(',').map((s) => s.trim()).filter(Boolean) : [],
+        prefixes: prefixesParam ? prefixesParam.split(',').map((s) => s.trim()).filter(Boolean) : [],
+        consolidate: req.query.consolidate === '1',
+        showQtyFlag: req.query.show_qty !== '0',
+      },
+      req.user!
     );
-
-    const buf = buildExcelReportBuffer('Stocktake_Sheet', headers, data);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="MedCount_Sheet_${cycle.ref}.xlsx"`);
+    res.setHeader('Content-Disposition', `attachment; filename="MedCount_Sheet_${ref}.xlsx"`);
+    res.send(buf);
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.post('/api/print/export-blank', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const b = req.body || {};
+    const { ref, buf } = buildBlankExport(
+      {
+        cycle: Number(b.cycle),
+        selectedLocations: Array.isArray(b.locations) ? b.locations.map((s: unknown) => String(s || '').trim()).filter(Boolean) : [],
+        prefixes: Array.isArray(b.prefixes) ? b.prefixes.map((s: unknown) => String(s || '').trim()).filter(Boolean) : [],
+        consolidate: Boolean(b.consolidate),
+        showQtyFlag: b.showQty !== undefined ? Boolean(b.showQty) : true,
+      },
+      req.user!
+    );
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="MedCount_Sheet_${ref}.xlsx"`);
     res.send(buf);
   } catch (err) {
     handleErr(res, err, 400);
@@ -1291,6 +1825,7 @@ app.post('/api/decide', requireAuth, (req: AuthedRequest, res) => {
           decided_at = excluded.decided_at
       `).run(cid, rowId, finalQty, source, reason, req.user!.username, nowStr());
       recalcLocation(cid, String(r.location));
+      invalidateCycleCache(cid);
       writeAudit(cid, req.user!, 'اعتماد نتيجة نهائية', `${String(r.location)} · ${String(r.code)}`, `qty=${finalQty} · ${source}${reason ? ` · ${reason}` : ''}`);
     });
     res.json({ ok: true });
@@ -1334,6 +1869,7 @@ app.post('/api/decide/auto', requireAuth, (req: AuthedRequest, res) => {
           count += 1;
         }
       }
+      invalidateCycleCache(cid);
       writeAudit(cid, req.user!, 'اعتماد تلقائي للمطابقات', `cycle ${cid}`, `count=${count}`);
       return count;
     });
@@ -1345,7 +1881,7 @@ app.post('/api/decide/auto', requireAuth, (req: AuthedRequest, res) => {
 
 app.post('/api/cycle/close', requireAuth, (req: AuthedRequest, res) => {
   try {
-    if (!['admin', 'supervisor', 'approver'].includes(req.user!.role)) {
+    if (!['owner', 'admin', 'supervisor', 'approver'].includes(req.user!.role)) {
       res.status(403).json({ error: 'إغلاق الدورة النهائي لمسؤول الجرد أو المعتمد أو مدير النظام فقط' });
       return;
     }
@@ -1398,6 +1934,7 @@ app.post('/api/cycle/close', requireAuth, (req: AuthedRequest, res) => {
         nowStr(),
         cid
       );
+      invalidateCycleCache(cid);
       writeAudit(cid, req.user!, 'إغلاق دورة الجرد نهائياً', cycle.ref);
     });
     res.json({ ok: true });
@@ -1417,6 +1954,8 @@ const REPORT_TITLES: Record<string, string> = {
   stage_diff: 'تقرير اختلافات العد الأول والثاني والثالث',
   value_variance: 'تقرير الفروقات بالقيمة المالية',
   wrong_location: 'تقرير الأصناف في أماكن غير صحيحة',
+  multi_stock: 'تقرير تعدد الاستوك وتسوياتها',
+  analysis: 'تحليل واستنتاج الجرد',
   protocol: 'محضر الجرد النهائي الرسمي',
 };
 
@@ -1471,6 +2010,16 @@ app.get('/api/reports/:type', requireAuth, (req: AuthedRequest, res) => {
       res.json({ type, title: REPORT_TITLES[type], cycle, protocol, items: [] });
       return;
     }
+    if (type === 'multi_stock') {
+      const multiStock = buildMultiStockReport(cid, req.user!);
+      res.json({ type, title: REPORT_TITLES[type], cycle, protocol, items: [], multiStock });
+      return;
+    }
+    if (type === 'analysis') {
+      const analysis = buildCycleAnalysis(cid, req.user!);
+      res.json({ type, title: REPORT_TITLES[type], cycle, protocol, items: [], analysis });
+      return;
+    }
     const items = filterReportItems(type, cid, req.user!, location);
     res.json({ type, title: REPORT_TITLES[type], cycle, protocol, items });
   } catch (err) {
@@ -1512,6 +2061,50 @@ app.get('/api/reports/:type/export', requireAuth, (req: AuthedRequest, res) => {
         ['أصناف في أماكن غير صحيحة', p.wrongLocCount],
       ];
       buf = buildExcelReportBuffer(REPORT_TITLES[type], headers, rows);
+    } else if (type === 'multi_stock') {
+      const ms = buildMultiStockReport(cid, req.user!);
+      const headers = ['ITEM_CODE', 'اسم الصنف', 'السعر', 'عدد الاستوكات', 'مواقع الشلف', 'مواقع الاستوك (منفصلة)', 'إجمالي الاستوك', 'ملاحظة التسوية'];
+      const rows = ms.map((m) => [
+        m.code,
+        m.name,
+        m.price,
+        m.stockCount,
+        m.shelfLocations.map((s) => `${s.location} (${s.qty})`).join(' | '),
+        m.stockLocations.map((s) => `${s.location} (${s.qty})`).join(' | '),
+        m.totalStockQty,
+        m.note,
+      ]);
+      buf = buildExcelReportBuffer('تعدد_الاستوك', headers, rows);
+    } else if (type === 'analysis') {
+      const a = buildCycleAnalysis(cid, req.user!);
+      const headers = ['المؤشر', 'القيمة'];
+      const rows: (string | number)[][] = [
+        ['رقم الدورة', a.cycleRef],
+        ['عنوان الدورة', a.title],
+        ['إجمالي الأصناف', a.totalItems],
+        ['الأصناف المجردة', a.countedItems],
+        ['الأصناف غير المجردة', a.uncountedCount],
+        ['نسبة الإنجاز %', a.countedPercent],
+        ['نسبة الدقة %', a.accuracyPercent],
+        ['المطابق', a.matchedCount],
+        ['العجز (عدد)', a.shortageCount],
+        ['الزيادة (عدد)', a.surplusCount],
+        ['أماكن غير صحيحة', a.wrongLocCount],
+        ['أصناف إضافية', a.extraCount],
+        ['أصناف متعددة الاستوك', a.multiStockCount],
+        ['كمية العجز', a.totalShortageQty],
+        ['كمية الزيادة', a.totalSurplusQty],
+        ['قيمة العجز', a.totalShortageValue],
+        ['قيمة الزيادة', a.totalSurplusValue],
+        ['صافي قيمة الفروقات', a.netValueVariance],
+        ['---', '---'],
+        ['أعلى المواقع فروقات', 'عدد الفروقات | عجز | زيادة | صافي القيمة'],
+        ...a.topVarianceLocations.map((l) => [
+          l.location,
+          `${l.diffCount} | ${l.shortageQty} | ${l.surplusQty} | ${l.netValue}`,
+        ]),
+      ];
+      buf = buildExcelReportBuffer('تحليل_الجرد', headers, rows);
     } else {
       const items = filterReportItems(type, cid, req.user!, location);
       const headers = [
@@ -1632,8 +2225,8 @@ app.get('/api/users', requireAuth, (req: AuthedRequest, res) => {
 
 app.post('/api/users', requireAuth, (req: AuthedRequest, res) => {
   try {
-    if (req.user!.role !== 'admin') {
-      res.status(403).json({ error: 'إدارة المستخدمين لمدير النظام فقط' });
+    if (req.user!.role !== 'owner' && req.user!.role !== 'admin') {
+      res.status(403).json({ error: 'إدارة المستخدمين لمدير النظام أو الأدمن فقط' });
       return;
     }
     const id = req.body.id ? Number(req.body.id) : 0;
@@ -1699,7 +2292,7 @@ async function startServer() {
   const port = Number(process.env.PORT || 3000);
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);
