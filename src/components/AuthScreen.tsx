@@ -2,11 +2,15 @@ import { useRef, useState, type KeyboardEvent } from 'react';
 import { Delete, ShieldCheck, UserCheck } from 'lucide-react';
 import { OFFICIAL_LOGO_PATH, type AuthUser } from '../shared/types.ts';
 import { apiPost, setAuthToken } from '../lib/api.ts';
+import { ContactFooter } from './ContactFooter.tsx';
 
 interface AuthScreenProps {
   needsSetup: boolean;
   logoUrl?: string;
   brandName?: string;
+  contactLabel?: string;
+  whatsappContact?: string;
+  telegramContact?: string;
   onAuthenticated: (user: AuthUser) => void;
 }
 
@@ -16,6 +20,9 @@ export function AuthScreen({
   needsSetup: _needsSetup,
   logoUrl,
   brandName,
+  contactLabel,
+  whatsappContact,
+  telegramContact,
   onAuthenticated,
 }: AuthScreenProps) {
   const [roleTab, setRoleTab] = useState<LoginTarget>('admin');
@@ -95,7 +102,7 @@ export function AuthScreen({
           <div
             onClick={handleSecretLogoTap}
             role="presentation"
-            className="w-full max-w-[270px] h-24 flex items-center justify-center bg-white rounded-xl px-2 select-none cursor-default"
+            className="w-full max-w-[270px] flex flex-col items-center justify-center gap-1 bg-white rounded-xl px-2 py-1 select-none cursor-default"
           >
             <img
               src={resolvedLogo}
@@ -103,10 +110,13 @@ export function AuthScreen({
               draggable={false}
               className="max-h-20 w-auto object-contain select-none"
             />
+            <span className="text-lg font-extrabold text-[#2E3A87] tracking-tight leading-none">
+              المحضر
+            </span>
           </div>
-          <h1 className="text-base font-bold text-[#2E3A87] tracking-tight">
-            {isOwnerMode ? 'مدير النظام' : 'نظام إدارة وجرد المخازن'}
-          </h1>
+          {isOwnerMode && (
+            <h1 className="text-sm font-bold text-[#2E3A87] tracking-tight">مدير النظام</h1>
+          )}
         </div>
 
         <div className="space-y-4">
@@ -233,9 +243,12 @@ export function AuthScreen({
         </div>
       </div>
 
-      <footer className="mt-5 text-center text-xs font-bold text-[#2E3A87] tracking-wide" dir="ltr">
-        Developed by Esmail Galhoum
-      </footer>
+      <ContactFooter
+        contactLabel={contactLabel}
+        whatsappContact={whatsappContact}
+        telegramContact={telegramContact}
+        className="mt-5 pt-3 border-t border-slate-200/80 w-full max-w-sm"
+      />
     </div>
   );
 }

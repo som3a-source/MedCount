@@ -614,6 +614,9 @@ export interface AppSettings {
   companyName: string;
   branchName: string;
   companyLogo: string;
+  contactLabel?: string;
+  whatsappContact?: string;
+  telegramContact?: string;
   accentTheme: AccentTheme;
   defaultHandheldModel: string;
   columnAliases: Partial<Record<keyof FieldMapping, string[]>>;
@@ -627,12 +630,65 @@ export interface AppSettings {
 
 export const OFFICIAL_LOGO_PATH = '/ibn-sina-logo.jpg';
 
+export function normalizeWhatsappUrl(raw?: string): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      if (u.protocol === 'https:' || u.protocol === 'http:') return u.toString();
+    } catch {
+      return '';
+    }
+  }
+  if (/^(wa\.me|api\.whatsapp\.com)\//i.test(s)) {
+    return `https://${s}`;
+  }
+  let digits = s.replace(/[^\d]/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  if (/^01\d{9}$/.test(digits)) digits = `2${digits}`;
+  if (digits.length < 7 || digits.length > 15) return '';
+  return `https://wa.me/${digits}`;
+}
+
+export function normalizeTelegramUrl(raw?: string): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      if (u.protocol === 'https:' || u.protocol === 'http:') return u.toString();
+    } catch {
+      return '';
+    }
+  }
+  if (/^(t\.me|telegram\.me)\//i.test(s)) {
+    return `https://${s}`;
+  }
+  if (s.startsWith('@')) {
+    const user = s.slice(1).trim();
+    return /^[a-zA-Z0-9_]{3,64}$/.test(user) ? `https://t.me/${user}` : '';
+  }
+  if (/^\+?\d{7,15}$/.test(s.replace(/[\s-]/g, ''))) {
+    const digits = s.replace(/[^\d]/g, '');
+    return `https://t.me/+${digits}`;
+  }
+  if (/^[a-zA-Z0-9_]{3,64}$/.test(s)) {
+    return `https://t.me/${s}`;
+  }
+  return '';
+}
+
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   brandName: 'Al-Mohader',
   brandNameEn: 'Al-Mohader',
   companyName: 'Al-Mohader',
   branchName: '',
   companyLogo: '',
+  contactLabel: 'للاستفسار كلمني',
+  whatsappContact: '',
+  telegramContact: '',
   accentTheme: 'indigo',
   defaultHandheldModel: 'eda52',
   columnAliases: {

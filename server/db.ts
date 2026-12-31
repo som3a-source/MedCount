@@ -702,6 +702,9 @@ export function getAppSettings(): AppSettings {
       brandName: String(parsed.brandName || '').trim() || DEFAULT_APP_SETTINGS.brandName,
       brandNameEn: String(parsed.brandNameEn || '').trim() || DEFAULT_APP_SETTINGS.brandNameEn,
       companyLogo: sanitizeLogoDataUrl(parsed.companyLogo),
+      contactLabel: String(parsed.contactLabel ?? DEFAULT_APP_SETTINGS.contactLabel).trim().slice(0, 80) || DEFAULT_APP_SETTINGS.contactLabel,
+      whatsappContact: String(parsed.whatsappContact || '').trim().slice(0, 200),
+      telegramContact: String(parsed.telegramContact || '').trim().slice(0, 200),
       columnAliases: {
         ...DEFAULT_APP_SETTINGS.columnAliases,
         ...(parsed.columnAliases || {}),
@@ -743,6 +746,12 @@ export function saveAppSettings(next: Partial<AppSettings>): AppSettings {
     branchName: String(next.branchName ?? cur.branchName).trim().slice(0, 120),
     companyLogo:
       next.companyLogo !== undefined ? sanitizeLogoDataUrl(next.companyLogo) : cur.companyLogo,
+    contactLabel:
+      String(next.contactLabel ?? cur.contactLabel ?? DEFAULT_APP_SETTINGS.contactLabel)
+        .trim()
+        .slice(0, 80) || DEFAULT_APP_SETTINGS.contactLabel,
+    whatsappContact: String(next.whatsappContact ?? cur.whatsappContact ?? '').trim().slice(0, 200),
+    telegramContact: String(next.telegramContact ?? cur.telegramContact ?? '').trim().slice(0, 200),
     accentTheme: ['teal', 'blue', 'emerald', 'indigo'].includes(String(next.accentTheme ?? cur.accentTheme))
       ? (next.accentTheme ?? cur.accentTheme)
       : cur.accentTheme,

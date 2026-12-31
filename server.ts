@@ -903,6 +903,9 @@ app.get('/api/settings/public', (_req, res) => {
     companyName: s.companyName || s.brandName || 'Al-Mohader',
     branchName: s.branchName || '',
     companyLogo: s.companyLogo || '',
+    contactLabel: s.contactLabel || 'للاستفسار كلمني',
+    whatsappContact: s.whatsappContact || '',
+    telegramContact: s.telegramContact || '',
     accentTheme: s.accentTheme || 'indigo',
   });
 });

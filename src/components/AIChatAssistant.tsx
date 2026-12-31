@@ -199,6 +199,7 @@ interface AIChatPanelProps {
   onToggleExpand?: () => void;
   onHeaderPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void;
   systemContext?: string;
+  sessionKey?: string | number | null;
 }
 
 export function AIChatPanel({
@@ -208,6 +209,7 @@ export function AIChatPanel({
   onToggleExpand,
   onHeaderPointerDown,
   systemContext,
+  sessionKey,
 }: AIChatPanelProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(loadSavedMessages);
   const [prefs, setPrefs] = useState(loadSavedPrefs);
@@ -226,6 +228,7 @@ export function AIChatPanel({
   const ttsAbortRef = useRef<AbortController | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaChunksRef = useRef<Blob[]>([]);
+  const streamAbortRef = useRef<AbortController | null>(null);
   const prefsRef = useRef(prefs);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const speechRecRef = useRef<any>(null);
@@ -243,8 +246,18 @@ export function AIChatPanel({
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages, sending]);
 
+  // Reset all in-memory chat history whenever session/user changes
+  useEffect(() => {
+    clearConversation();
+    setInput('');
+  }, [sessionKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     return () => {
+      if (streamAbortRef.current) {
+        streamAbortRef.current.abort();
+        streamAbortRef.current = null;
+      }
       stopSpeaking();
       if (speechRecRef.current) {
         try {
@@ -596,10 +609,15 @@ export function AIChatPanel({
       };
       if (token) headers.Authorization = `Bearer ${token}`;
 
+      const streamCtrl = new AbortController();
+      if (streamAbortRef.current) streamAbortRef.current.abort();
+      streamAbortRef.current = streamCtrl;
+
       const resp = await fetch('/api/ai/chat/stream', {
         method: 'POST',
         headers,
         credentials: 'include',
+        signal: streamCtrl.signal,
         body: JSON.stringify({
           messages: historyForApi,
           attachments: currentAttachments.map((a) => ({
@@ -667,22 +685,30 @@ export function AIChatPanel({
         void handleSpeak({ ...placeholderMsg, text: accumulated });
       }
     } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') return;
       const msgText = err instanceof Error ? err.message : 'تعذر الاتصال حالياً.';
       setMessages((prev) =>
         prev.map((m) => (m.id === streamMsgId ? { ...m, text: msgText, error: true } : m))
       );
     } finally {
+      streamAbortRef.current = null;
       setSending(false);
     }
   }
 
   function clearConversation() {
+    if (streamAbortRef.current) {
+      streamAbortRef.current.abort();
+      streamAbortRef.current = null;
+    }
     stopSpeaking();
     setMessages([]);
     setAttachments([]);
     setVoiceNotice('');
+    setSending(false);
     try {
       localStorage.removeItem(STORAGE_MESSAGES_KEY);
+      sessionStorage.removeItem(STORAGE_MESSAGES_KEY);
     } catch {
       // ignore
     }
@@ -1027,10 +1053,21 @@ function loadSavedLauncherPos(): { x: number; y: number } | null {
   }
 }
 
-export function AIChatWidget({ systemContext }: { systemContext?: string }) {
+export function AIChatWidget({
+  systemContext,
+  sessionKey,
+}: {
+  systemContext?: string;
+  sessionKey?: string | number | null;
+}) {
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    setOpen(false);
+    setExpanded(false);
+  }, [sessionKey]);
   const [launcherPos, setLauncherPos] = useState<{ x: number; y: number } | null>(() => {
     const saved = loadSavedLauncherPos();
     if (!saved || typeof window === 'undefined') return null;
@@ -1190,6 +1227,7 @@ export function AIChatWidget({ systemContext }: { systemContext?: string }) {
               setExpanded(false);
             }}
             systemContext={systemContext}
+            sessionKey={sessionKey}
           />
         </div>
       )}

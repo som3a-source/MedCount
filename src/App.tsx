@@ -53,6 +53,7 @@ import { MoreMenuView, type MoreMenuItem } from './components/MoreMenuView.tsx';
 import { AIChatPanel, AIChatWidget } from './components/AIChatAssistant.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
+import { ContactFooter } from './components/ContactFooter.tsx';
 
 // Lazy-loaded heavy views for much faster initial boot & mobile performance
 const HoneywellView = lazy(() => import('./components/HoneywellView.tsx').then((m) => ({ default: m.HoneywellView })));
@@ -146,6 +147,7 @@ export default function App() {
   const [view, setView] = useState<ViewId>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [chatEpoch, setChatEpoch] = useState(0);
 
   // Collapsible sidebar groups state
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
@@ -202,6 +204,9 @@ export default function App() {
             companyName: pub.companyName || prev.companyName,
             branchName: pub.branchName || prev.branchName,
             companyLogo: pub.companyLogo || prev.companyLogo,
+            contactLabel: pub.contactLabel || prev.contactLabel,
+            whatsappContact: pub.whatsappContact ?? prev.whatsappContact,
+            telegramContact: pub.telegramContact ?? prev.telegramContact,
             accentTheme: pub.accentTheme || prev.accentTheme,
           }));
         }
@@ -401,9 +406,12 @@ export default function App() {
     }
     try {
       sessionStorage.removeItem('ibnsina_active_view');
+      sessionStorage.removeItem('almohader_ai_chat_messages_v2');
+      localStorage.removeItem('almohader_ai_chat_messages_v2');
     } catch {
       // ignore
     }
+    setChatEpoch((e) => e + 1);
     setAuthToken('');
     setUser(null);
     setCycles([]);
@@ -430,9 +438,10 @@ export default function App() {
 
   if (booting) {
     return (
-      <div className="min-h-screen bg-[#F4F6FA] flex flex-col items-center justify-center gap-3 text-sm text-slate-600">
+      <div className="min-h-screen bg-[#F4F6FA] flex flex-col items-center justify-center gap-2 text-sm text-slate-600">
         <img src={activeLogo} alt={activeBrand} className="h-12 w-auto object-contain" />
-        <span>جارٍ تحميل النظام...</span>
+        <span className="text-base font-extrabold text-[#2E3A87] leading-none">المحضر</span>
+        <span className="text-xs text-slate-500 mt-1">جارٍ تحميل النظام...</span>
       </div>
     );
   }
@@ -443,7 +452,11 @@ export default function App() {
         needsSetup={needsSetup}
         logoUrl={activeLogo}
         brandName={activeBrand}
+        contactLabel={settings.contactLabel}
+        whatsappContact={settings.whatsappContact}
+        telegramContact={settings.telegramContact}
         onAuthenticated={(u) => {
+          setChatEpoch((e) => e + 1);
           setUser(u);
           setNeedsSetup(false);
         }}
@@ -465,6 +478,7 @@ export default function App() {
       icon: LayoutDashboard,
       items: [
         { id: 'overview', label: 'الرئيسية والتنبيهات', shortLabel: 'الرئيسية', icon: LayoutDashboard, screen: 'overview', show: can('overview', 'view') },
+        { id: 'import', label: 'رفع وإدارة الملفات', shortLabel: 'رفع', icon: UploadCloud, screen: 'import', show: can('import', 'view') },
         { id: 'method', label: 'اختيار نطاق الجرد', shortLabel: 'الجرد', icon: Compass, screen: 'inventory', show: can('inventory', 'view') || can('handheld', 'view'), needsCycle: true },
         { id: 'honeywell', label: 'جرد الهاند هيلد', shortLabel: 'هاند هيلد', icon: ScanBarcode, screen: 'handheld', show: features.handheld && (can('handheld', 'view') || can('inventory', 'view')), needsCycle: true },
         { id: 'paper', label: 'كشوف الجرد والطباعة', shortLabel: 'ورقي', icon: Printer, screen: 'paper', show: features.paper && can('paper', 'view'), needsCycle: true },
@@ -604,6 +618,9 @@ export default function App() {
           selectedPrefixes={selectedPrefixes}
           onSelectedPrefixesChange={handleSelectedPrefixesChange}
           logoUrl={activeLogo}
+          contactLabel={settings.contactLabel}
+          whatsappContact={settings.whatsappContact}
+          telegramContact={settings.telegramContact}
           onBack={() => goTo(isPreparerOnly ? 'honeywell' : 'overview')}
           onChooseHandheld={() => goTo('honeywell')}
           onChoosePaper={() => goTo('paper')}
@@ -665,17 +682,20 @@ export default function App() {
           sidebarOpen ? 'translate-x-0' : 'translate-x-full lg:translate-x-0'
         }`}
       >
-        <div className="h-20 px-4 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
+        <div className="min-h-[84px] py-2 px-4 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
           <button
             type="button"
             onClick={() => goTo(isPreparerOnly ? 'honeywell' : 'overview')}
-            className="flex items-center gap-2.5 cursor-pointer min-w-0"
+            className="flex flex-col items-center justify-center gap-0.5 cursor-pointer min-w-0 flex-1"
           >
             <img
               src={activeLogo}
               alt={activeBrand}
-              className="h-14 w-auto max-w-[215px] object-contain shrink-0"
+              className="h-12 w-auto max-w-[205px] object-contain shrink-0"
             />
+            <span className="text-sm font-extrabold text-[#2E3A87] tracking-tight leading-none">
+              المحضر
+            </span>
           </button>
           <button
             type="button"
@@ -788,22 +808,48 @@ export default function App() {
               <Menu className="w-5 h-5" />
             </button>
 
-            <img
-              src={activeLogo}
-              alt={activeBrand}
-              className="h-12 w-auto max-w-[190px] object-contain lg:hidden shrink-0"
-            />
+            <button
+              type="button"
+              onClick={() => goTo(isPreparerOnly ? 'honeywell' : 'overview')}
+              className="flex flex-col items-center justify-center lg:hidden shrink-0 cursor-pointer leading-none"
+            >
+              <img
+                src={activeLogo}
+                alt={activeBrand}
+                className="h-9 w-auto max-w-[155px] object-contain shrink-0"
+              />
+              <span className="text-[11px] font-extrabold text-[#2E3A87] leading-none mt-0.5">
+                المحضر
+              </span>
+            </button>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <PWAInstallButton compact appName={activeBrand} />
+
+            {can('import', 'view') && (
+              <button
+                type="button"
+                onClick={() => goTo('import')}
+                title="رفع الملفات"
+                aria-label="رفع الملفات"
+                className={`inline-flex items-center gap-1.5 h-10 px-2.5 sm:px-3.5 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                  view === 'import'
+                    ? 'bg-[#1E2761] text-white'
+                    : 'bg-[#2E3A87] hover:bg-[#222C6B] text-white'
+                }`}
+              >
+                <UploadCloud className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">رفع ملف</span>
+              </button>
+            )}
 
             {cycles.length > 0 && (
               <select
                 value={selectedCycleId ?? ''}
                 onChange={(e) => handleSelectCycle(Number(e.target.value))}
                 aria-label="اختيار الدورة"
-                className="max-w-[140px] sm:max-w-[230px] h-10 px-2.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-800"
+                className="max-w-[115px] sm:max-w-[220px] h-10 px-2 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-800"
               >
                 {cycles.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -811,17 +857,6 @@ export default function App() {
                   </option>
                 ))}
               </select>
-            )}
-
-            {canManage && can('import', 'add') && (
-              <button
-                type="button"
-                onClick={() => goTo('import')}
-                className="hidden md:inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg bg-[#2E3A87] hover:bg-[#222C6B] text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 transition-colors"
-              >
-                <Plus className="w-4 h-4 shrink-0" />
-                <span>جرد جديد</span>
-              </button>
             )}
 
             <button
@@ -942,6 +977,8 @@ export default function App() {
 
           {view === 'ai-chat' && (
             <AIChatPanel
+              key={`ai-panel-${user.id}-${chatEpoch}`}
+              sessionKey={`${user.id}-${chatEpoch}`}
               systemContext={`المستخدم: ${user.name} (${ROLE_LABELS[user.role] || user.role})${
                 cycleInfo ? ` · الدورة النشطة: ${cycleInfo.cycle.ref}` : ''
               }`}
@@ -1051,18 +1088,19 @@ export default function App() {
           )}
           </Suspense>
 
-          <footer
-            className="no-print mt-8 pt-3 border-t border-slate-200 text-center text-xs font-bold text-[#2E3A87] tracking-wide"
-            dir="ltr"
-          >
-            Developed by Esmail Galhoum
-          </footer>
+          <ContactFooter
+            contactLabel={settings.contactLabel}
+            whatsappContact={settings.whatsappContact}
+            telegramContact={settings.telegramContact}
+          />
         </main>
 
         <OfflineIndicator />
 
         {view !== 'ai-chat' && (
           <AIChatWidget
+            key={`ai-widget-${user.id}-${chatEpoch}`}
+            sessionKey={`${user.id}-${chatEpoch}`}
             systemContext={`المستخدم: ${user.name} (${ROLE_LABELS[user.role] || user.role})${
               cycleInfo ? ` · الدورة النشطة: ${cycleInfo.cycle.ref}` : ''
             }`}

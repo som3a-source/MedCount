@@ -10,6 +10,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { OFFICIAL_LOGO_PATH, type AppFeatures, type CycleInfo, type ZoneDefinition } from '../shared/types.ts';
+import { ContactFooter } from './ContactFooter.tsx';
 import { formatNum } from '../lib/api.ts';
 import { MultiLocationPicker } from './MultiLocationPicker.tsx';
 
@@ -24,6 +25,9 @@ interface MethodSelectionViewProps {
   selectedPrefixes: string[];
   onSelectedPrefixesChange: (prefixes: string[]) => void;
   logoUrl?: string;
+  contactLabel?: string;
+  whatsappContact?: string;
+  telegramContact?: string;
   onBack: () => void;
   onChooseHandheld: () => void;
   onChoosePaper: () => void;
@@ -43,6 +47,9 @@ export function MethodSelectionView({
   selectedPrefixes,
   onSelectedPrefixesChange,
   logoUrl,
+  contactLabel,
+  whatsappContact,
+  telegramContact,
   onBack,
   onChooseHandheld,
   onChoosePaper,
@@ -91,11 +98,14 @@ export function MethodSelectionView({
             <ArrowRight className="w-4 h-4" />
             <span>الرئيسية</span>
           </button>
-          <img
-            src={logoUrl || OFFICIAL_LOGO_PATH}
-            alt="ibnsina pharma"
-            className="h-12 w-auto max-w-[195px] object-contain hidden sm:block shrink-0"
-          />
+          <div className="hidden sm:flex flex-col items-center shrink-0 leading-none">
+            <img
+              src={logoUrl || OFFICIAL_LOGO_PATH}
+              alt="ibnsina pharma"
+              className="h-9 w-auto max-w-[170px] object-contain shrink-0"
+            />
+            <span className="text-[11px] font-extrabold text-[#2E3A87] leading-none mt-0.5">المحضر</span>
+          </div>
           <h1 className="text-sm sm:text-base font-bold text-slate-900 truncate">
             اختيار نطاق وطريقة الجرد
           </h1>
@@ -233,6 +243,12 @@ export function MethodSelectionView({
             <span>نتائج الجرد والتسويات</span>
           </button>
         </div>
+
+        <ContactFooter
+          contactLabel={contactLabel}
+          whatsappContact={whatsappContact}
+          telegramContact={telegramContact}
+        />
       </main>
     </div>
   );

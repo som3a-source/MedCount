@@ -44,6 +44,7 @@ import {
 } from '../shared/types.ts';
 import { apiDelete, apiFetch, apiPost, apiPut, apiUploadField, downloadWithAuth } from '../lib/api.ts';
 import { FreeNumberInput } from './FreeNumberInput.tsx';
+import { TelegramIcon, WhatsAppIcon } from './ContactFooter.tsx';
 import type { Notice } from './Banner.tsx';
 
 interface ManagedPasswordAccount {
@@ -572,6 +573,52 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
                 </button>
               )}
             </div>
+          </div>
+        </div>
+
+        {/* Contact Footer Settings (Telegram & WhatsApp) */}
+        <div className="pt-4 border-t border-slate-100 space-y-3">
+          <div className="flex items-center gap-2 text-xs font-extrabold text-slate-900">
+            <TelegramIcon className="w-4 h-4 shrink-0" />
+            <WhatsAppIcon className="w-4 h-4 shrink-0" />
+            <span>روابط التواصل أسفل الصفحات</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <label className="block">
+              <span className="block font-semibold text-slate-600 mb-1">النص الظاهر</span>
+              <input
+                value={draft.contactLabel ?? 'للاستفسار كلمني'}
+                onChange={(e) => setDraft({ ...draft, contactLabel: e.target.value })}
+                placeholder="للاستفسار كلمني"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-xs font-bold"
+              />
+            </label>
+            <label className="block">
+              <span className="flex items-center gap-1.5 font-semibold text-slate-600 mb-1">
+                <TelegramIcon className="w-4 h-4 shrink-0" />
+                <span>رابط أو يوزر تليجرام</span>
+              </span>
+              <input
+                dir="ltr"
+                value={draft.telegramContact || ''}
+                onChange={(e) => setDraft({ ...draft, telegramContact: e.target.value })}
+                placeholder="@username أو https://t.me/..."
+                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-xs font-mono"
+              />
+            </label>
+            <label className="block">
+              <span className="flex items-center gap-1.5 font-semibold text-slate-600 mb-1">
+                <WhatsAppIcon className="w-4 h-4 shrink-0" />
+                <span>رقم أو رابط واتساب</span>
+              </span>
+              <input
+                dir="ltr"
+                value={draft.whatsappContact || ''}
+                onChange={(e) => setDraft({ ...draft, whatsappContact: e.target.value })}
+                placeholder="010XXXXXXXX أو https://wa.me/..."
+                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-xs font-mono"
+              />
+            </label>
           </div>
         </div>
       </section>
