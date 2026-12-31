@@ -190,18 +190,63 @@ export function DrugPriceAIView({ initialQuery = '', initialCode = '', onNotice 
         </form>
 
         {history.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 text-xs pt-1 border-t border-slate-100">
-            <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            {history.map((h) => (
+          <div className="pt-2 border-t border-slate-100 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="inline-flex items-center gap-1 font-bold text-slate-500">
+                <Clock className="w-3.5 h-3.5" />
+                <span>عمليات بحث سابقة</span>
+              </span>
               <button
-                key={h}
                 type="button"
-                onClick={() => void runSearch(h)}
-                className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                onClick={() => {
+                  setHistory([]);
+                  try {
+                    localStorage.removeItem(HISTORY_KEY);
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-rose-600 hover:bg-rose-50 font-bold cursor-pointer"
               >
-                {h}
+                <X className="w-3 h-3" />
+                <span>مسح الكل</span>
               </button>
-            ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {history.map((h) => (
+                <div
+                  key={h}
+                  className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 overflow-hidden"
+                >
+                  <button
+                    type="button"
+                    onClick={() => void runSearch(h)}
+                    className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                  >
+                    {h}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`حذف ${h}`}
+                    title={`حذف ${h}`}
+                    onClick={() => {
+                      setHistory((prev) => {
+                        const next = prev.filter((x) => x !== h);
+                        try {
+                          localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
+                        } catch {
+                          // ignore
+                        }
+                        return next;
+                      });
+                    }}
+                    className="pl-1.5 pr-1 py-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer transition-colors"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </section>

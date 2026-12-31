@@ -19,9 +19,9 @@ export default defineConfig(() => {
         includeAssets: ['apple-touch-icon.png', 'ibn-sina-logo.jpg'],
         manifest: {
           id: '/',
-          name: 'المحضر — Al-Mohader',
-          short_name: 'المحضر',
-          description: 'المحضر — نظام إدارة وتنفيذ الجرد',
+          name: 'Al-Mohader',
+          short_name: 'Al-Mohader',
+          description: 'Al-Mohader',
           theme_color: '#2E3A87',
           background_color: '#F4F6FA',
           display: 'standalone',
@@ -85,6 +85,18 @@ export default defineConfig(() => {
       dedupe: ['react', 'react-dom'],
       alias: {
         '@': path.resolve(__dirname, '.'),
+      },
+    },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (id.includes('node_modules/xlsx')) return 'vendor-xlsx';
+            if (id.includes('node_modules/bwip-js') || id.includes('node_modules/jsbarcode')) return 'vendor-barcode';
+            if (id.includes('node_modules/lucide-react')) return 'vendor-icons';
+            return undefined;
+          },
+        },
       },
     },
     server: {

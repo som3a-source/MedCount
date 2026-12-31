@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
@@ -46,6 +47,7 @@ import {
 import {
   buildExcelReportBuffer,
   buildTemplateWorkbook,
+  computeDiagnosticsFromItems,
   FIELD_KEYS,
   inspectUploadedFile,
   iterateFileRows,
@@ -91,6 +93,37 @@ initDatabase();
 const app = express();
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '50mb' }));
+
+// Fast native gzip compression for JSON API responses > 1KB
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (
+    req.path === '/api/ai/chat/stream' ||
+    req.path === '/api/ai/drug-image' ||
+    !String(req.headers['accept-encoding'] || '').includes('gzip')
+  ) {
+    next();
+    return;
+  }
+  const origJson = res.json.bind(res);
+  res.json = (body: unknown) => {
+    if (res.headersSent) return origJson(body);
+    try {
+      const payload = JSON.stringify(body);
+      if (payload.length > 1024) {
+        const compressed = zlib.gzipSync(payload, { level: 5 });
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.removeHeader('Content-Length');
+        return res.send(compressed);
+      }
+    } catch {
+      // fall through to uncompressed json
+    }
+    return origJson(body);
+  };
+  next();
+});
 
 const ALLOWED_EXTS = new Set([
   '.xlsx',
@@ -385,6 +418,36 @@ app.get('/api/cycle', requireAuth, (req: AuthedRequest, res) => {
   }
 });
 
+const diagnosticsCache = new Map<string, { ts: number; data: ReturnType<typeof computeDiagnosticsFromItems> }>();
+
+app.get('/api/cycle/diagnostics', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const cycleId = Number(req.query.id);
+    if (!Number.isFinite(cycleId) || cycleId <= 0) {
+      res.status(400).json({ error: 'رقم الدورة غير صالح' });
+      return;
+    }
+    const force = req.query.force === '1';
+    const settings = getAppSettings();
+    const zonesKey = JSON.stringify(settings.zones || []);
+    const cacheKey = `${cycleId}|${zonesKey}`;
+    const cached = diagnosticsCache.get(cacheKey);
+    if (!force && cached && Date.now() - cached.ts < 60_000) {
+      res.json(cached.data);
+      return;
+    }
+    const rows = db
+      .prepare('SELECT row, code, name, location, qty FROM rows WHERE cycle = ? ORDER BY row ASC')
+      .all(cycleId) as { row: number; code: string; name: string; location: string; qty: string }[];
+    const data = computeDiagnosticsFromItems(rows, settings.zones);
+    if (diagnosticsCache.size > 16) diagnosticsCache.clear();
+    diagnosticsCache.set(cacheKey, { ts: Date.now(), data });
+    res.json(data);
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
 app.post('/api/upload', requireAuth, (req: AuthedRequest, res) => {
   if (!hasPerm(req.user!, 'import', 'add') && !MANAGE_ROLES.has(req.user!.role)) {
     res.status(403).json({ error: 'غير مصرح لك برفع الملفات' });
@@ -411,7 +474,7 @@ app.post('/api/upload', requireAuth, (req: AuthedRequest, res) => {
       }
       decodedOriginal = repairMojibake(decodedOriginal);
       const settings = getAppSettings();
-      const sheets = await inspectUploadedFile(req.file.path, settings.columnAliases);
+      const sheets = await inspectUploadedFile(req.file.path, settings.columnAliases, settings.zones);
       res.json({
         file: req.file.filename,
         originalName: decodedOriginal,
@@ -535,6 +598,7 @@ app.post('/api/import', requireAuth, async (req: AuthedRequest, res) => {
 
       syncItemsMasterFromCycle(cid, req.user!.username);
       invalidateCycleCache(cid);
+      diagnosticsCache.clear();
       writeAudit(cid, req.user!, 'استيراد ملف مخزون', ref, `${originalName || title} · rows=${batchRows.length}`);
       return { id: cid, ref, status, hasErrors };
     });
@@ -623,6 +687,7 @@ app.post('/api/cycle/replace-file', requireAuth, async (req: AuthedRequest, res)
       }
       syncItemsMasterFromCycle(cid, req.user!.username);
       invalidateCycleCache(cid);
+      diagnosticsCache.clear();
       writeAudit(cid, req.user!, 'تحديث ملف الدورة بالكامل', cycle.ref, `${originalName} · rows=${batchRows.length}`);
     });
 
@@ -699,6 +764,7 @@ app.post('/api/approve', requireAuth, (req: AuthedRequest, res) => {
       `).run(nowStr(), cid);
       syncItemsMasterFromCycle(cid, req.user!.username);
       invalidateCycleCache(cid);
+      diagnosticsCache.clear();
       writeAudit(cid, req.user!, 'اعتماد الملف وبدء الدورة', cycle.ref);
     });
     res.json({ ok: true });
@@ -832,9 +898,9 @@ app.get('/api/settings/public', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const s = getAppSettings();
   res.json({
-    brandName: s.brandName || 'المحضر',
+    brandName: s.brandName || 'Al-Mohader',
     brandNameEn: s.brandNameEn || 'Al-Mohader',
-    companyName: s.companyName || s.brandName || 'المحضر',
+    companyName: s.companyName || s.brandName || 'Al-Mohader',
     branchName: s.branchName || '',
     companyLogo: s.companyLogo || '',
     accentTheme: s.accentTheme || 'indigo',
@@ -843,15 +909,16 @@ app.get('/api/settings/public', (_req, res) => {
 
 function sendDynamicManifest(_req: Request, res: Response) {
   const s = getAppSettings();
-  const arName = (s.brandName || 'المحضر').trim();
+  const arName = (s.brandName || 'Al-Mohader').trim();
   const enName = (s.brandNameEn || 'Al-Mohader').trim();
+  const displayName = enName && enName.toLowerCase() !== arName.toLowerCase() ? `${arName} — ${enName}` : arName;
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
   res.json({
     id: '/',
-    name: enName && enName.toLowerCase() !== arName.toLowerCase() ? `${arName} — ${enName}` : arName,
+    name: displayName,
     short_name: arName.slice(0, 20),
-    description: `${arName} — ${enName}`,
+    description: displayName,
     theme_color: '#2E3A87',
     background_color: '#F4F6FA',
     display: 'standalone',
@@ -884,6 +951,7 @@ app.put('/api/settings', requireAuth, (req: AuthedRequest, res) => {
     }
     const saved = saveAppSettings(req.body || {});
     invalidateCycleCache();
+    diagnosticsCache.clear();
     writeAudit(0, req.user!, 'تعديل إعدادات مدير النظام', saved.brandName, `theme=${saved.accentTheme}`);
     res.setHeader('Cache-Control', 'no-store');
     res.json(saved);

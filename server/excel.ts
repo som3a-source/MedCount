@@ -1,6 +1,18 @@
 import fs from 'node:fs';
 import * as XLSX from 'xlsx';
-import type { FieldMapping, UploadedSheetInfo, UploadSummary } from '../src/shared/types.ts';
+import {
+  classifyLocationZone,
+  DEFAULT_ZONE_DEFINITIONS,
+  getLineShortcut,
+  type FieldMapping,
+  type UploadDiagnostics,
+  type UploadedSheetInfo,
+  type UploadMultiLocItem,
+  type UploadNoLocItem,
+  type UploadSimilarInLineGroup,
+  type UploadSummary,
+  type ZoneDefinition,
+} from '../src/shared/types.ts';
 import { parseNumber } from './db.ts';
 
 export const FIELD_KEYS: (keyof FieldMapping)[] = [
@@ -207,9 +219,164 @@ function decodeTextBuffer(buf: Buffer): string {
   }
 }
 
+function isMissingLocation(loc: string): boolean {
+  const s = String(loc || '').trim().toLowerCase();
+  if (!s) return true;
+  return s === '-' || s === '—' || s === 'n/a' || s === 'na' || s === 'null' || s === 'none' || s === '0' || s === 'بدون';
+}
+
+function normalizeNameRoot(name: string): string {
+  const cleaned = String(name || '')
+    .toLowerCase()
+    .replace(/[\(\)\[\]\{\}\/\\_,.:;+*#&"'\-]+/g, ' ')
+    .replace(
+      /\b\d+(\.\d+)?\s*(mg|mcg|gm|g|ml|l|iu|tab|tabs|cap|caps|syr|susp|amp|vial|cream|oint|gel|drop|drops|spray|box|pack|pcs|sachet|sup|supp|sol|inj|f\.?c\.?t|s\.?r|x\.?r|e\.?r|قرص|اقراص|أقراص|كبسول|كبسولة|شراب|نقط|كريم|مرهم|امبول|أمبول|فيال|جل|بخاخ|فوار|لبوس|كيس|اكياس|أكياس)?\b/gi,
+      ' '
+    )
+    .replace(/\b(tab|tabs|cap|caps|syrup|syr|susp|amp|vial|cream|oint|gel|drops|spray|oral|solution|sol|inj|forte|extra|plus|advance|new|dr|the|for|with|and|في|من|مع)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const tokens = cleaned.split(' ').filter((t) => t.length >= 2 && !/^\d+$/.test(t));
+  if (tokens.length === 0) return '';
+  if (tokens[0].length >= 4) return tokens[0];
+  if (tokens.length >= 2) {
+    const combo = `${tokens[0]} ${tokens[1]}`;
+    return combo.length >= 5 ? combo : '';
+  }
+  return '';
+}
+
+export interface DiagnosticInputItem {
+  row: number;
+  code: string;
+  name: string;
+  location: string;
+  qty: string | number;
+}
+
+export function computeDiagnosticsFromItems(
+  items: DiagnosticInputItem[],
+  zones?: ZoneDefinition[]
+): UploadDiagnostics {
+  const effectiveZones = zones && zones.length > 0 ? zones : DEFAULT_ZONE_DEFINITIONS;
+  const itemShelfMap = new Map<string, { code: string; name: string; locs: Map<string, number> }>();
+  const itemStockMap = new Map<string, { code: string; name: string; locs: Map<string, number> }>();
+  const noLocationAll: UploadNoLocItem[] = [];
+  const lineItemsMap = new Map<string, Map<string, { code: string; name: string; location: string; qty: number }>>();
+
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const code = String(it.code ?? '').trim();
+    const name = String(it.name ?? '').trim();
+    const loc = String(it.location ?? '').trim();
+    const qtyNum = typeof it.qty === 'number' ? it.qty : parseNumber(String(it.qty ?? '').trim());
+    const safeQty = qtyNum !== null && qtyNum >= 0 ? qtyNum : 0;
+    const locMissing = isMissingLocation(loc);
+
+    if (locMissing && (code || name)) {
+      noLocationAll.push({ row: it.row, code, name, qty: safeQty });
+      continue;
+    }
+
+    if (!locMissing && (code || name)) {
+      const locUpper = loc.toUpperCase();
+      const itemKey = code ? code.toLowerCase() : `name:${name.toLowerCase()}`;
+      const cls = classifyLocationZone(locUpper, effectiveZones);
+
+      if (cls.kind === 'shelf') {
+        let rec = itemShelfMap.get(itemKey);
+        if (!rec) {
+          rec = { code: code || '—', name: name || '—', locs: new Map() };
+          itemShelfMap.set(itemKey, rec);
+        }
+        rec.locs.set(locUpper, (rec.locs.get(locUpper) || 0) + safeQty);
+      } else if (cls.kind === 'stock') {
+        let rec = itemStockMap.get(itemKey);
+        if (!rec) {
+          rec = { code: code || '—', name: name || '—', locs: new Map() };
+          itemStockMap.set(itemKey, rec);
+        }
+        rec.locs.set(locUpper, (rec.locs.get(locUpper) || 0) + safeQty);
+      }
+
+      if (name) {
+        const line = getLineShortcut(locUpper);
+        let inLine = lineItemsMap.get(line);
+        if (!inLine) {
+          inLine = new Map();
+          lineItemsMap.set(line, inLine);
+        }
+        const entryKey = `${itemKey}||${locUpper}`;
+        const prev = inLine.get(entryKey);
+        if (prev) prev.qty += safeQty;
+        else inLine.set(entryKey, { code: code || '—', name, location: locUpper, qty: safeQty });
+      }
+    }
+  }
+
+  const buildMultiList = (map: Map<string, { code: string; name: string; locs: Map<string, number> }>): UploadMultiLocItem[] => {
+    const out: UploadMultiLocItem[] = [];
+    for (const rec of map.values()) {
+      if (rec.locs.size > 1) {
+        const locations = Array.from(rec.locs.entries())
+          .map(([location, qty]) => ({ location, qty }))
+          .sort((a, b) => a.location.localeCompare(b.location));
+        const totalQty = locations.reduce((acc, x) => acc + x.qty, 0);
+        out.push({ code: rec.code, name: rec.name, totalQty, locations });
+      }
+    }
+    out.sort((a, b) => b.locations.length - a.locations.length || b.totalQty - a.totalQty);
+    return out;
+  };
+
+  const multiShelfAll = buildMultiList(itemShelfMap);
+  const multiStockAll = buildMultiList(itemStockMap);
+
+  const similarAll: UploadSimilarInLineGroup[] = [];
+  for (const [line, entries] of lineItemsMap.entries()) {
+    const rootBuckets = new Map<string, Map<string, { code: string; name: string; location: string; qty: number }>>();
+    for (const item of entries.values()) {
+      const root = normalizeNameRoot(item.name);
+      if (!root) continue;
+      let bucket = rootBuckets.get(root);
+      if (!bucket) {
+        bucket = new Map();
+        rootBuckets.set(root, bucket);
+      }
+      const codeKey = item.code !== '—' ? item.code.toLowerCase() : item.name.toLowerCase();
+      if (!bucket.has(codeKey)) {
+        bucket.set(codeKey, item);
+      }
+    }
+    for (const [root, bucket] of rootBuckets.entries()) {
+      if (bucket.size >= 2) {
+        similarAll.push({
+          line,
+          root,
+          items: Array.from(bucket.values()).sort((a, b) => a.location.localeCompare(b.location) || a.name.localeCompare(b.name)),
+        });
+      }
+    }
+  }
+  similarAll.sort((a, b) => b.items.length - a.items.length || a.line.localeCompare(b.line));
+
+  return {
+    multiShelfCount: multiShelfAll.length,
+    multiStockCount: multiStockAll.length,
+    noLocationCount: noLocationAll.length,
+    similarInLineCount: similarAll.length,
+    multiShelf: multiShelfAll.slice(0, 200),
+    multiStock: multiStockAll.slice(0, 200),
+    noLocation: noLocationAll.slice(0, 300),
+    similarInLine: similarAll.slice(0, 200),
+  };
+}
+
 function computeSummaryFromRows(
   rows: string[][],
-  mapping: FieldMapping
+  mapping: FieldMapping,
+  zones?: ZoneDefinition[]
 ): UploadSummary {
   let rowCount = 0;
   let missingDataCount = 0;
@@ -217,26 +384,32 @@ function computeSummaryFromRows(
   const locs = new Set<string>();
   const seenKeys = new Set<string>();
   let duplicateCount = 0;
+  const diagItems: DiagnosticInputItem[] = [];
 
-  for (const cols of rows) {
+  for (let i = 0; i < rows.length; i++) {
+    const cols = rows[i];
     if (!cols.some((c) => c !== '')) continue;
     rowCount++;
+    const excelRow = i + 2;
     const code = mapping.code >= 0 ? String(cols[mapping.code] ?? '').trim() : '';
     const name = mapping.name >= 0 ? String(cols[mapping.name] ?? '').trim() : '';
     const loc = mapping.location >= 0 ? String(cols[mapping.location] ?? '').trim() : '';
     const qtyRaw = mapping.qty >= 0 ? String(cols[mapping.qty] ?? '').trim() : '';
     const qtyNum = mapping.qty >= 0 ? parseNumber(qtyRaw) : 0;
+    const locMissing = isMissingLocation(loc);
 
-    if (!code || !name || !loc || qtyNum === null || qtyNum < 0) {
+    if (!code || !name || locMissing || qtyNum === null || qtyNum < 0) {
       missingDataCount++;
     }
     if (code) codes.add(code);
-    if (loc) locs.add(loc);
-    if (code && loc) {
+    if (!locMissing) locs.add(loc);
+    if (code && !locMissing) {
       const key = `${code.toLowerCase()}||${loc.toLowerCase()}`;
       if (seenKeys.has(key)) duplicateCount++;
       else seenKeys.add(key);
     }
+
+    diagItems.push({ row: excelRow, code, name, location: loc, qty: qtyRaw });
   }
 
   return {
@@ -246,12 +419,14 @@ function computeSummaryFromRows(
     locationCount: locs.size,
     duplicateCount,
     missingDataCount,
+    diagnostics: computeDiagnosticsFromItems(diagItems, zones),
   };
 }
 
 export async function inspectUploadedFile(
   filePath: string,
-  customAliases?: Partial<Record<keyof FieldMapping, string[]>>
+  customAliases?: Partial<Record<keyof FieldMapping, string[]>>,
+  zones?: ZoneDefinition[]
 ): Promise<UploadedSheetInfo[]> {
   if (isDelimitedText(filePath)) {
     const buf = await fs.promises.readFile(filePath);
@@ -276,7 +451,7 @@ export async function inspectUploadedFile(
         head,
         guess,
         sampleRows: allRows.slice(0, 5),
-        summary: computeSummaryFromRows(allRows, guess),
+        summary: computeSummaryFromRows(allRows, guess, zones),
       },
     ];
   }
@@ -308,7 +483,7 @@ export async function inspectUploadedFile(
       head,
       guess,
       sampleRows: dataRows.slice(0, 5),
-      summary: computeSummaryFromRows(dataRows, guess),
+      summary: computeSummaryFromRows(dataRows, guess, zones),
     };
   });
 }

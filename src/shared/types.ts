@@ -628,9 +628,9 @@ export interface AppSettings {
 export const OFFICIAL_LOGO_PATH = '/ibn-sina-logo.jpg';
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
-  brandName: 'المحضر',
+  brandName: 'Al-Mohader',
   brandNameEn: 'Al-Mohader',
-  companyName: 'المحضر',
+  companyName: 'Al-Mohader',
   branchName: '',
   companyLogo: '',
   accentTheme: 'indigo',
@@ -800,6 +800,42 @@ export function mergePermissions(role: UserRole, customJson?: string | null): Us
 }
 
 // --- Upload Validation Summary ---
+export interface UploadDiagnosticLocEntry {
+  location: string;
+  qty: number;
+}
+
+export interface UploadMultiLocItem {
+  code: string;
+  name: string;
+  totalQty: number;
+  locations: UploadDiagnosticLocEntry[];
+}
+
+export interface UploadNoLocItem {
+  row: number;
+  code: string;
+  name: string;
+  qty: number;
+}
+
+export interface UploadSimilarInLineGroup {
+  line: string;
+  root: string;
+  items: { code: string; name: string; location: string; qty: number }[];
+}
+
+export interface UploadDiagnostics {
+  multiShelfCount: number;
+  multiStockCount: number;
+  noLocationCount: number;
+  similarInLineCount: number;
+  multiShelf: UploadMultiLocItem[];
+  multiStock: UploadMultiLocItem[];
+  noLocation: UploadNoLocItem[];
+  similarInLine: UploadSimilarInLineGroup[];
+}
+
 export interface UploadSummary {
   rowCount: number;
   itemCount: number;
@@ -807,6 +843,7 @@ export interface UploadSummary {
   locationCount: number;
   duplicateCount: number;
   missingDataCount: number;
+  diagnostics?: UploadDiagnostics;
 }
 
 // --- Smart Alerts ---

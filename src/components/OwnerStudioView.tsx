@@ -70,7 +70,21 @@ const THEMES: { id: AccentTheme; label: string; swatch: string }[] = [
 
 const ALIAS_FIELDS: (keyof FieldMapping)[] = ['code', 'name', 'location', 'qty', 'price', 'batch', 'expiry', 'unit'];
 
+type OwnerTab = 'brand' | 'general' | 'zones' | 'print' | 'labels' | 'columns' | 'passwords' | 'backup';
+
+const OWNER_TABS: { id: OwnerTab; label: string; icon: typeof Palette }[] = [
+  { id: 'brand', label: 'الهوية والمظهر', icon: Palette },
+  { id: 'general', label: 'الإعدادات العامة', icon: Sliders },
+  { id: 'zones', label: 'المناطق', icon: Layers },
+  { id: 'print', label: 'ورقة الجرد', icon: Printer },
+  { id: 'labels', label: 'كارت الليبل', icon: Tag },
+  { id: 'columns', label: 'الأعمدة والروابط', icon: Columns3 },
+  { id: 'passwords', label: 'كلمات المرور', icon: KeyRound },
+  { id: 'backup', label: 'النسخ الاحتياطي', icon: Database },
+];
+
 export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, onRestored }: OwnerStudioViewProps) {
+  const [activeTab, setActiveTab] = useState<OwnerTab>('brand');
   const [draft, setDraft] = useState<AppSettings>({
     ...settings,
     brandNameEn: settings.brandNameEn || 'Al-Mohader',
@@ -404,10 +418,13 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
     setFieldCol('');
   }
 
+  const canManagePasswords = currentUserRole === 'owner' || currentUserRole === 'admin' || !currentUserRole;
+  const visibleTabs = OWNER_TABS.filter((t) => (t.id === 'passwords' ? canManagePasswords : true));
+
   return (
-    <div className="max-w-5xl mx-auto space-y-6">
+    <div className="max-w-5xl mx-auto space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-xl font-bold text-slate-900">لوحة المالك</h1>
+        <h1 className="text-xl font-bold text-slate-900">إعدادات المدير</h1>
         <button
           type="button"
           disabled={saving}
@@ -415,11 +432,37 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
           className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#2E3A87] hover:bg-[#222C6B] text-white text-sm font-bold cursor-pointer disabled:opacity-60"
         >
           <Save className="w-4 h-4" />
-          <span>{saving ? 'جارٍ الحفظ...' : 'حفظ وتطبيق التعديلات'}</span>
+          <span>{saving ? 'جارٍ الحفظ...' : 'حفظ التعديلات'}</span>
         </button>
       </div>
 
+      {/* Dedicated Section Tabs — all visible stacked on the same page */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-2 shadow-2xs">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+          {visibleTabs.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-[#2E3A87] text-white shadow-xs'
+                    : 'bg-slate-50 text-slate-700 hover:bg-slate-100 hover:text-slate-900 border border-slate-200/70'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate">{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* 1. Branding & Theme */}
+      {activeTab === 'brand' && (
       <section className="bg-white border border-[#E5E9F0] rounded-2xl p-6 space-y-5">
         <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
           <Palette className="w-4 h-4 text-brand" />
@@ -432,7 +475,7 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
             <input
               value={draft.brandName}
               onChange={(e) => setDraft({ ...draft, brandName: e.target.value })}
-              placeholder="المحضر"
+              placeholder="Al-Mohader"
               className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm font-bold"
             />
           </label>
@@ -532,8 +575,10 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
           </div>
         </div>
       </section>
+      )}
 
       {/* 2. Shelf & Stock Zones Profile Editor */}
+      {activeTab === 'zones' && (
       <section className="bg-white border border-slate-300 rounded-2xl p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
@@ -632,8 +677,10 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
           </button>
         </div>
       </section>
+      )}
 
       {/* 3. Feature Toggles */}
+      {activeTab === 'general' && (
       <section className="bg-white border border-[#E5E9F0] rounded-2xl p-6 space-y-4">
         <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
           <Sliders className="w-4 h-4 text-brand" />
@@ -692,8 +739,10 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
           </label>
         </div>
       </section>
+      )}
 
       {/* 3b. Print Sheet / PDF Template Customization */}
+      {activeTab === 'print' && (
       <section className="bg-white border border-slate-300 rounded-2xl p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
@@ -975,8 +1024,10 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
           </div>
         </div>
       </section>
+      )}
 
       {/* 2B. Owner Label Card Designer (14 Labels / A4) */}
+      {activeTab === 'labels' && (
       <section className="bg-white border border-[#E5E9F0] rounded-2xl p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
@@ -1237,8 +1288,11 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
           </div>
         </div>
       </section>
+      )}
 
       {/* 3. Auto Column Recognition Dictionary */}
+      {activeTab === 'columns' && (
+      <div className="space-y-5">
       <section className="bg-white border border-[#E5E9F0] rounded-2xl p-6 space-y-4">
         <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
           <Columns3 className="w-4 h-4 text-brand" />
@@ -1421,9 +1475,11 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
           )}
         </section>
       </div>
+      </div>
+      )}
 
       {/* 4.5 Account Passwords Management (Preparer, Storekeeper, Manager) */}
-      {(currentUserRole === 'owner' || currentUserRole === 'admin' || !currentUserRole) && (
+      {activeTab === 'passwords' && canManagePasswords && (
         <section className="bg-white border border-[#E2E8F0] rounded-2xl p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
@@ -1527,6 +1583,7 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
       )}
 
       {/* 5. Full Database Backup & Restore */}
+      {activeTab === 'backup' && (
       <section className="bg-white border border-[#E2E8F0] rounded-2xl p-6 space-y-4">
         <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
           <Database className="w-4 h-4 text-[#2E3A87]" />
@@ -1564,6 +1621,7 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
           </button>
         </div>
       </section>
+      )}
 
       {pendingRestore && (
         <div className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4">
@@ -1598,7 +1656,7 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
 
       {/* Sticky Save Bar when there are unsaved changes */}
       {isDirty && (
-        <div className="no-print sticky bottom-[76px] lg:bottom-4 z-30 flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[#2E3A87] text-white shadow-xl border border-white/15">
+        <div className="no-print sticky bottom-[88px] lg:bottom-4 z-30 flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[#2E3A87] text-white shadow-xl border border-white/15">
           <span className="text-xs font-bold">يوجد تعديلات غير محفوظة</span>
           <button
             type="button"

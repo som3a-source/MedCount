@@ -4,7 +4,7 @@ import { usePWAInstall } from '../hooks/usePWAInstall';
 
 export const PWAInstallButton: React.FC<{ compact?: boolean; appName?: string }> = ({
   compact = false,
-  appName = 'المحضر',
+  appName = 'Al-Mohader',
 }) => {
   const { canInstall, isIOS, isInstalled, installApp } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);

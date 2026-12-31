@@ -48,6 +48,7 @@ interface ChatMessage {
 
 const STORAGE_MESSAGES_KEY = 'almohader_ai_chat_messages_v2';
 const STORAGE_PREFS_KEY = 'almohader_ai_chat_prefs_v2';
+const STORAGE_LAUNCHER_POS_KEY = 'almohader_ai_launcher_pos_v1';
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
 function formatBytes(bytes: number): string {
@@ -58,13 +59,11 @@ function formatBytes(bytes: number): string {
 
 function loadSavedMessages(): ChatMessage[] {
   try {
-    const raw = localStorage.getItem(STORAGE_MESSAGES_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.slice(-40) : [];
+    localStorage.removeItem(STORAGE_MESSAGES_KEY);
   } catch {
-    return [];
+    // ignore storage errors
   }
+  return [];
 }
 
 function loadSavedPrefs(): { gender: VoiceGender; accent: VoiceAccent; autoSpeak: boolean } {
@@ -227,18 +226,12 @@ export function AIChatPanel({
   const ttsAbortRef = useRef<AbortController | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaChunksRef = useRef<Blob[]>([]);
+  const prefsRef = useRef(prefs);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const speechRecRef = useRef<any>(null);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_MESSAGES_KEY, JSON.stringify(messages.slice(-40)));
-    } catch {
-      // ignore storage quota
-    }
-  }, [messages]);
-
-  useEffect(() => {
+    prefsRef.current = prefs;
     try {
       localStorage.setItem(STORAGE_PREFS_KEY, JSON.stringify(prefs));
     } catch {
@@ -290,33 +283,53 @@ export function AIChatPanel({
       setSpeakingId(null);
       return;
     }
+    const activePrefs = prefsRef.current;
     const clean = text
       .replace(/```[\s\S]*?```/g, ' تم عرض الكود على الشاشة. ')
       .replace(/[*`#]/g, '')
       .slice(0, 1200);
-    const utter = new SpeechSynthesisUtterance(clean);
-    const targetLang = prefs.accent === 'egyptian' ? 'ar-EG' : 'ar-SA';
-    utter.lang = targetLang;
-    const voices = window.speechSynthesis.getVoices();
-    const arVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('ar'));
-    if (arVoices.length > 0) {
-      const genderMatch = arVoices.find((v) =>
-        prefs.gender === 'female'
-          ? /female|hoda|salma|laila|zeina|fatima|sara|woman/i.test(v.name)
-          : /male|naayf|shakir|hamed|tarik|omar|maged|man/i.test(v.name)
-      );
-      utter.voice =
-        genderMatch ||
-        arVoices.find((v) => v.lang.toLowerCase().startsWith(targetLang.toLowerCase())) ||
-        arVoices[0];
+
+    const runSpeak = () => {
+      const utter = new SpeechSynthesisUtterance(clean);
+      const targetLang = activePrefs.accent === 'egyptian' ? 'ar-EG' : 'ar-SA';
+      utter.lang = targetLang;
+      const voices = window.speechSynthesis.getVoices();
+      const arVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('ar'));
+      if (arVoices.length > 0) {
+        const isFemale = activePrefs.gender === 'female';
+        const genderRegex = isFemale
+          ? /female|hoda|salma|laila|zeina|fatima|sara|woman|amira|mariam|noura|rana/i
+          : /male|naayf|shakir|hamed|tarik|omar|maged|man|ali|ahmed|karim|youssef/i;
+        const langExact = arVoices.filter((v) => v.lang.toLowerCase().startsWith(targetLang.toLowerCase()));
+        utter.voice =
+          langExact.find((v) => genderRegex.test(v.name)) ||
+          arVoices.find((v) => genderRegex.test(v.name)) ||
+          langExact[0] ||
+          arVoices[0];
+      }
+      utter.pitch = activePrefs.gender === 'female' ? 1.14 : 0.9;
+      utter.rate = 1.08;
+      utter.onend = () => setSpeakingId(null);
+      utter.onerror = () => setSpeakingId(null);
+      setSpeakingId(msgId);
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(utter);
+    };
+
+    const existingVoices = window.speechSynthesis.getVoices();
+    if (existingVoices.length > 0) {
+      runSpeak();
+    } else {
+      let fired = false;
+      const handleVoices = () => {
+        if (fired) return;
+        fired = true;
+        window.speechSynthesis.removeEventListener('voiceschanged', handleVoices);
+        runSpeak();
+      };
+      window.speechSynthesis.addEventListener('voiceschanged', handleVoices);
+      window.setTimeout(handleVoices, 280);
     }
-    utter.pitch = prefs.gender === 'female' ? 1.12 : 0.92;
-    utter.rate = 1.08;
-    utter.onend = () => setSpeakingId(null);
-    utter.onerror = () => setSpeakingId(null);
-    setSpeakingId(msgId);
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(utter);
   }
 
   async function handleSpeak(msg: ChatMessage) {
@@ -327,6 +340,7 @@ export function AIChatPanel({
     stopSpeaking();
     setSpeakingId(msg.id);
 
+    const activePrefs = prefsRef.current;
     // Fast server TTS with 4.5s timeout -> seamless instant browser fallback if slow/unavailable
     const ctrl = new AbortController();
     ttsAbortRef.current = ctrl;
@@ -346,8 +360,8 @@ export function AIChatPanel({
         signal: ctrl.signal,
         body: JSON.stringify({
           text: msg.text,
-          gender: prefs.gender,
-          accent: prefs.accent,
+          gender: activePrefs.gender,
+          accent: activePrefs.accent,
         }),
       });
       clearTimeout(timer);
@@ -649,7 +663,7 @@ export function AIChatPanel({
         setMessages((prev) =>
           prev.map((m) => (m.id === streamMsgId ? { ...m, text: streamError, error: true } : m))
         );
-      } else if (accumulated && prefs.autoSpeak) {
+      } else if (accumulated && prefsRef.current.autoSpeak) {
         void handleSpeak({ ...placeholderMsg, text: accumulated });
       }
     } catch (err) {
@@ -732,43 +746,55 @@ export function AIChatPanel({
       </div>
 
       {/* Compact Voice Bar */}
-      <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-[11px] shrink-0">
+      <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-xs shrink-0">
         <div className="flex items-center gap-1.5">
-          <div className="inline-flex rounded-lg bg-white border border-slate-200 p-0.5">
+          <div className="inline-flex rounded-lg bg-white border border-slate-200 p-0.5 shadow-2xs">
             <button
               type="button"
-              onClick={() => setPrefs((p) => ({ ...p, gender: 'male' }))}
-              className={`px-2 py-0.5 rounded-md font-bold cursor-pointer ${
-                prefs.gender === 'male' ? 'bg-[#2E3A87] text-white' : 'text-slate-600'
+              onClick={() => {
+                stopSpeaking();
+                setPrefs((p) => ({ ...p, gender: 'male' }));
+              }}
+              className={`px-2.5 py-1 rounded-md font-bold cursor-pointer transition-colors ${
+                prefs.gender === 'male' ? 'bg-[#2E3A87] text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
               رجل
             </button>
             <button
               type="button"
-              onClick={() => setPrefs((p) => ({ ...p, gender: 'female' }))}
-              className={`px-2 py-0.5 rounded-md font-bold cursor-pointer ${
-                prefs.gender === 'female' ? 'bg-[#2E3A87] text-white' : 'text-slate-600'
+              onClick={() => {
+                stopSpeaking();
+                setPrefs((p) => ({ ...p, gender: 'female' }));
+              }}
+              className={`px-2.5 py-1 rounded-md font-bold cursor-pointer transition-colors ${
+                prefs.gender === 'female' ? 'bg-[#2E3A87] text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
               أنثى
             </button>
           </div>
-          <div className="inline-flex rounded-lg bg-white border border-slate-200 p-0.5">
+          <div className="inline-flex rounded-lg bg-white border border-slate-200 p-0.5 shadow-2xs">
             <button
               type="button"
-              onClick={() => setPrefs((p) => ({ ...p, accent: 'egyptian' }))}
-              className={`px-2 py-0.5 rounded-md font-bold cursor-pointer ${
-                prefs.accent === 'egyptian' ? 'bg-[#0E7CC4] text-white' : 'text-slate-600'
+              onClick={() => {
+                stopSpeaking();
+                setPrefs((p) => ({ ...p, accent: 'egyptian' }));
+              }}
+              className={`px-2.5 py-1 rounded-md font-bold cursor-pointer transition-colors ${
+                prefs.accent === 'egyptian' ? 'bg-[#0E7CC4] text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
               مصري
             </button>
             <button
               type="button"
-              onClick={() => setPrefs((p) => ({ ...p, accent: 'arabic' }))}
-              className={`px-2 py-0.5 rounded-md font-bold cursor-pointer ${
-                prefs.accent === 'arabic' ? 'bg-[#0E7CC4] text-white' : 'text-slate-600'
+              onClick={() => {
+                stopSpeaking();
+                setPrefs((p) => ({ ...p, accent: 'arabic' }));
+              }}
+              className={`px-2.5 py-1 rounded-md font-bold cursor-pointer transition-colors ${
+                prefs.accent === 'arabic' ? 'bg-[#0E7CC4] text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
               عربي
@@ -782,10 +808,10 @@ export function AIChatPanel({
             if (prefs.autoSpeak) stopSpeaking();
             setPrefs((p) => ({ ...p, autoSpeak: !p.autoSpeak }));
           }}
-          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border font-bold cursor-pointer ${
+          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-bold cursor-pointer transition-colors ${
             prefs.autoSpeak
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-              : 'bg-white border-slate-200 text-slate-600'
+              ? 'bg-emerald-600 border-emerald-600 text-white'
+              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
           }`}
         >
           {prefs.autoSpeak ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
@@ -987,27 +1013,92 @@ export function AIChatPanel({
   );
 }
 
+function loadSavedLauncherPos(): { x: number; y: number } | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_LAUNCHER_POS_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw);
+    if (typeof p?.x === 'number' && typeof p?.y === 'number' && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+      return { x: p.x, y: p.y };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function AIChatWidget({ systemContext }: { systemContext?: string }) {
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  const [launcherPos, setLauncherPos] = useState<{ x: number; y: number } | null>(() => {
+    const saved = loadSavedLauncherPos();
+    if (!saved || typeof window === 'undefined') return null;
+    return {
+      x: Math.max(8, Math.min(window.innerWidth - 64, saved.x)),
+      y: Math.max(8, Math.min(window.innerHeight - 64, saved.y)),
+    };
+  });
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const launcherDragRef = useRef<{
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    btnW: number;
+    btnH: number;
+    moved: boolean;
+  } | null>(null);
+  const launcherBtnRef = useRef<HTMLButtonElement>(null);
+  const skipNextClickRef = useRef(false);
 
   useEffect(() => {
     function onMove(e: PointerEvent) {
-      if (!dragRef.current) return;
-      const dx = e.clientX - dragRef.current.startX;
-      const dy = e.clientY - dragRef.current.startY;
-      const winW = window.innerWidth;
-      const winH = window.innerHeight;
-      const w = Math.min(410, winW - 16);
-      const h = Math.min(540, winH - 96);
-      const nextX = Math.max(8, Math.min(winW - w - 8, dragRef.current.origX + dx));
-      const nextY = Math.max(8, Math.min(winH - h - 8, dragRef.current.origY + dy));
-      setPos({ x: nextX, y: nextY });
+      if (dragRef.current) {
+        const dx = e.clientX - dragRef.current.startX;
+        const dy = e.clientY - dragRef.current.startY;
+        const winW = window.innerWidth;
+        const winH = window.innerHeight;
+        const w = Math.min(410, winW - 16);
+        const h = Math.min(540, winH - 96);
+        const nextX = Math.max(8, Math.min(winW - w - 8, dragRef.current.origX + dx));
+        const nextY = Math.max(8, Math.min(winH - h - 8, dragRef.current.origY + dy));
+        setPos({ x: nextX, y: nextY });
+      }
+      if (launcherDragRef.current) {
+        const d = launcherDragRef.current;
+        const dx = e.clientX - d.startX;
+        const dy = e.clientY - d.startY;
+        if (!d.moved && Math.hypot(dx, dy) > 6) {
+          d.moved = true;
+        }
+        if (d.moved) {
+          const winW = window.innerWidth;
+          const winH = window.innerHeight;
+          const nextX = Math.max(8, Math.min(winW - d.btnW - 8, d.origX + dx));
+          const nextY = Math.max(8, Math.min(winH - d.btnH - 8, d.origY + dy));
+          setLauncherPos({ x: nextX, y: nextY });
+        }
+      }
     }
     function onUp() {
       dragRef.current = null;
+      if (launcherDragRef.current) {
+        if (launcherDragRef.current.moved) {
+          skipNextClickRef.current = true;
+          setLauncherPos((cur) => {
+            if (cur) {
+              try {
+                localStorage.setItem(STORAGE_LAUNCHER_POS_KEY, JSON.stringify(cur));
+              } catch {
+                // ignore
+              }
+            }
+            return cur;
+          });
+        }
+        launcherDragRef.current = null;
+      }
     }
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -1019,6 +1110,22 @@ export function AIChatWidget({ systemContext }: { systemContext?: string }) {
     };
   }, []);
 
+  useEffect(() => {
+    function onResize() {
+      setLauncherPos((cur) => {
+        if (!cur) return cur;
+        const w = launcherBtnRef.current?.offsetWidth || 56;
+        const h = launcherBtnRef.current?.offsetHeight || 56;
+        return {
+          x: Math.max(8, Math.min(window.innerWidth - w - 8, cur.x)),
+          y: Math.max(8, Math.min(window.innerHeight - h - 8, cur.y)),
+        };
+      });
+    }
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
   function startDrag(e: React.PointerEvent<HTMLDivElement>) {
     if (expanded) return;
     const winW = window.innerWidth;
@@ -1026,12 +1133,26 @@ export function AIChatWidget({ systemContext }: { systemContext?: string }) {
     const w = Math.min(410, winW - 16);
     const h = Math.min(540, winH - 96);
     const currentX = pos ? pos.x : 16;
-    const currentY = pos ? pos.y : Math.max(12, winH - h - (winW < 1024 ? 86 : 24));
+    const currentY = pos ? pos.y : Math.max(12, winH - h - (winW < 1024 ? 96 : 24));
     dragRef.current = {
       startX: e.clientX,
       startY: e.clientY,
       origX: currentX,
       origY: currentY,
+    };
+  }
+
+  function startLauncherDrag(e: React.PointerEvent<HTMLButtonElement>) {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    launcherDragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: rect.left,
+      origY: rect.top,
+      btnW: rect.width,
+      btnH: rect.height,
+      moved: false,
     };
   }
 
@@ -1054,7 +1175,7 @@ export function AIChatWidget({ systemContext }: { systemContext?: string }) {
               ? 'inset-2 sm:inset-5'
               : pos
                 ? ''
-                : 'bottom-[82px] lg:bottom-6 left-2 right-2 sm:right-auto sm:left-6 sm:w-[410px] h-[540px] max-h-[calc(100vh-110px)]'
+                : 'bottom-[94px] lg:bottom-6 left-2 right-2 sm:right-auto sm:left-6 sm:w-[410px] h-[540px] max-h-[calc(100vh-120px)]'
           }`}
         >
           <AIChatPanel
@@ -1075,13 +1196,28 @@ export function AIChatWidget({ systemContext }: { systemContext?: string }) {
 
       {!open && (
         <button
+          ref={launcherBtnRef}
           type="button"
-          onClick={() => setOpen(true)}
+          onPointerDown={startLauncherDrag}
+          onClick={() => {
+            if (skipNextClickRef.current) {
+              skipNextClickRef.current = false;
+              return;
+            }
+            setOpen(true);
+          }}
+          style={
+            launcherPos
+              ? { left: `${launcherPos.x}px`, top: `${launcherPos.y}px`, right: 'auto', bottom: 'auto' }
+              : undefined
+          }
           aria-label="مساعد المحضر"
           title="مساعد المحضر"
-          className="fixed bottom-[86px] lg:bottom-6 left-4 lg:left-6 z-40 h-13 px-4 rounded-full bg-gradient-to-l from-[#2E3A87] to-[#0E7CC4] hover:from-[#222C6B] hover:to-[#0A64A0] text-white shadow-xl flex items-center gap-2 cursor-pointer transition-transform hover:scale-105 active:scale-95"
+          className={`fixed z-40 h-14 w-14 sm:w-auto sm:px-4 rounded-full bg-gradient-to-l from-[#2E3A87] to-[#0E7CC4] hover:from-[#222C6B] hover:to-[#0A64A0] text-white shadow-xl flex items-center justify-center gap-2 cursor-grab active:cursor-grabbing touch-none select-none ${
+            launcherPos ? '' : 'bottom-[94px] lg:bottom-6 left-4 lg:left-6'
+          }`}
         >
-          <Bot className="w-5 h-5 shrink-0" />
+          <Bot className="w-6 h-6 shrink-0" />
           <span className="text-xs font-bold whitespace-nowrap hidden sm:inline">مساعد المحضر</span>
         </button>
       )}

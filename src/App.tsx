@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   LayoutDashboard,
   UploadCloud,
@@ -26,6 +26,8 @@ import {
   LayoutGrid,
   Sparkles,
   Bot,
+  FileSearch,
+  Loader2,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -47,27 +49,37 @@ import { Banner, type Notice } from './components/Banner.tsx';
 import { OverviewDashboardView } from './components/OverviewDashboardView.tsx';
 import { ImportView, type ImportDraftState } from './components/ImportView.tsx';
 import { MethodSelectionView } from './components/MethodSelectionView.tsx';
-import { HoneywellView } from './components/HoneywellView.tsx';
-import { PaperManualView } from './components/PaperManualView.tsx';
-import { ItemLookupView } from './components/ItemLookupView.tsx';
-import { ItemBarcodesView } from './components/ItemBarcodesView.tsx';
-import { ItemLabelsView } from './components/ItemLabelsView.tsx';
 import { MoreMenuView, type MoreMenuItem } from './components/MoreMenuView.tsx';
-import { DrugPriceAIView } from './components/DrugPriceAIView.tsx';
-import { LocationsView } from './components/LocationsView.tsx';
-import { ManualCountView } from './components/ManualCountView.tsx';
-import { VarianceReviewView } from './components/VarianceReviewView.tsx';
-import { ReportsView } from './components/ReportsView.tsx';
-import { UsersAuditView } from './components/UsersAuditView.tsx';
-import { OwnerStudioView } from './components/OwnerStudioView.tsx';
-import { PreparersView } from './components/PreparersView.tsx';
 import { AIChatPanel, AIChatWidget } from './components/AIChatAssistant.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 
+// Lazy-loaded heavy views for much faster initial boot & mobile performance
+const HoneywellView = lazy(() => import('./components/HoneywellView.tsx').then((m) => ({ default: m.HoneywellView })));
+const PaperManualView = lazy(() => import('./components/PaperManualView.tsx').then((m) => ({ default: m.PaperManualView })));
+const ItemLookupView = lazy(() => import('./components/ItemLookupView.tsx').then((m) => ({ default: m.ItemLookupView })));
+const ItemBarcodesView = lazy(() => import('./components/ItemBarcodesView.tsx').then((m) => ({ default: m.ItemBarcodesView })));
+const ItemLabelsView = lazy(() => import('./components/ItemLabelsView.tsx').then((m) => ({ default: m.ItemLabelsView })));
+const DrugPriceAIView = lazy(() => import('./components/DrugPriceAIView.tsx').then((m) => ({ default: m.DrugPriceAIView })));
+const LocationsView = lazy(() => import('./components/LocationsView.tsx').then((m) => ({ default: m.LocationsView })));
+const ManualCountView = lazy(() => import('./components/ManualCountView.tsx').then((m) => ({ default: m.ManualCountView })));
+const VarianceReviewView = lazy(() => import('./components/VarianceReviewView.tsx').then((m) => ({ default: m.VarianceReviewView })));
+const ReportsView = lazy(() => import('./components/ReportsView.tsx').then((m) => ({ default: m.ReportsView })));
+const UsersAuditView = lazy(() => import('./components/UsersAuditView.tsx').then((m) => ({ default: m.UsersAuditView })));
+const OwnerStudioView = lazy(() => import('./components/OwnerStudioView.tsx').then((m) => ({ default: m.OwnerStudioView })));
+const PreparersView = lazy(() => import('./components/PreparersView.tsx').then((m) => ({ default: m.PreparersView })));
+const FileDiagnosticsView = lazy(() => import('./components/FileDiagnosticsView.tsx').then((m) => ({ default: m.FileDiagnosticsView })));
+
+const ViewFallback = () => (
+  <div className="bg-white border border-slate-200 rounded-2xl p-10 flex items-center justify-center">
+    <Loader2 className="w-6 h-6 text-[#2E3A87] animate-spin" />
+  </div>
+);
+
 type ViewId =
   | 'overview'
   | 'import'
+  | 'diagnostics'
   | 'method'
   | 'honeywell'
   | 'paper'
@@ -166,7 +178,7 @@ export default function App() {
 
   // Sync document title & Apple PWA title whenever brandName / brandNameEn change
   useEffect(() => {
-    const ar = (settings.brandName || 'المحضر').trim();
+    const ar = (settings.brandName || 'Al-Mohader').trim();
     const en = (settings.brandNameEn || 'Al-Mohader').trim();
     const fullTitle = en && en.toLowerCase() !== ar.toLowerCase() ? `${ar} — ${en}` : ar;
     document.title = fullTitle;
@@ -414,7 +426,7 @@ export default function App() {
   }
 
   const activeLogo = settings.companyLogo?.trim() ? settings.companyLogo : OFFICIAL_LOGO_PATH;
-  const activeBrand = settings.brandName?.trim() || 'المحضر';
+  const activeBrand = settings.brandName?.trim() || 'Al-Mohader';
 
   if (booting) {
     return (
@@ -456,6 +468,7 @@ export default function App() {
         { id: 'method', label: 'اختيار نطاق الجرد', shortLabel: 'الجرد', icon: Compass, screen: 'inventory', show: can('inventory', 'view') || can('handheld', 'view'), needsCycle: true },
         { id: 'honeywell', label: 'جرد الهاند هيلد', shortLabel: 'هاند هيلد', icon: ScanBarcode, screen: 'handheld', show: features.handheld && (can('handheld', 'view') || can('inventory', 'view')), needsCycle: true },
         { id: 'paper', label: 'كشوف الجرد والطباعة', shortLabel: 'ورقي', icon: Printer, screen: 'paper', show: features.paper && can('paper', 'view'), needsCycle: true },
+        { id: 'diagnostics', label: 'تحليل الملف والمواقع', shortLabel: 'تحليل', icon: FileSearch, screen: 'import', show: can('import', 'view') || can('overview', 'view'), needsCycle: true },
         { id: 'lookup', label: 'بحث الصنف والموقع', shortLabel: 'بحث', icon: Search, screen: 'lookup', show: features.lookup && can('lookup', 'view'), needsCycle: true },
         { id: 'drug-ai', label: 'السعر والبدائل (AI)', shortLabel: 'أسعار', icon: Sparkles, screen: 'lookup', show: features.lookup || can('lookup', 'view') || can('overview', 'view') },
         { id: 'ai-chat', label: 'مساعد المحضر', shortLabel: 'المساعد', icon: Bot, screen: 'overview', show: true },
@@ -467,6 +480,14 @@ export default function App() {
   // Secondary/management pages organized cleanly inside the "المزيد" card hub
   const moreMenuItems: MoreMenuItem[] = [
     {
+      id: 'diagnostics',
+      label: 'تحليل الملف والمواقع',
+      description: '',
+      icon: FileSearch,
+      disabled: !cycleInfo,
+      accent: 'bg-rose-50 text-rose-700',
+    },
+    {
       id: 'ai-chat',
       label: 'مساعد المحضر',
       description: '',
@@ -476,14 +497,14 @@ export default function App() {
     {
       id: 'import',
       label: 'رفع وإدارة الملفات',
-      description: 'رفع ملف Excel وبدء جرد جديد أو تحديث الأرصدة',
+      description: '',
       icon: UploadCloud,
       accent: 'bg-sky-50 text-sky-700',
     },
     {
       id: 'locations',
       label: 'إدارة اللوكيشنات',
-      description: 'توزيع ومتابعة حالة كل موقع داخل المخزن',
+      description: '',
       icon: MapPin,
       disabled: !cycleInfo,
       accent: 'bg-teal-50 text-teal-700',
@@ -541,6 +562,7 @@ export default function App() {
     },
   ].filter((it) => {
     if (it.id === 'ai-chat') return true;
+    if (it.id === 'diagnostics') return can('import', 'view') || can('overview', 'view') || can('locations', 'view');
     if (it.id === 'import') return can('import', 'view');
     if (it.id === 'locations') return can('locations', 'view');
     if (it.id === 'barcodes') return can('barcodes', 'view');
@@ -609,19 +631,21 @@ export default function App() {
         <div className="fixed top-16 left-4 z-50 max-w-sm">
           <Banner notice={notice} onClose={() => setNotice(null)} />
         </div>
-        <HoneywellView
-          user={user}
-          cycleInfo={cycleInfo}
-          selectedLocations={selectedLocations}
-          selectedPrefixes={selectedPrefixes}
-          defaultConsolidate={features.consolidateShelfStockDefault}
-          beepOnScan={features.beepOnScan}
-          fullScreen
-          onExitFullScreen={() => goTo(isPreparerOnly ? 'lookup' : 'method')}
-          onOpenBarcodes={() => goTo('barcodes')}
-          onNotice={showNotice}
-          onRefreshCycle={() => loadCycles(cycleInfo.cycle.id, true)}
-        />
+        <Suspense fallback={<ViewFallback />}>
+          <HoneywellView
+            user={user}
+            cycleInfo={cycleInfo}
+            selectedLocations={selectedLocations}
+            selectedPrefixes={selectedPrefixes}
+            defaultConsolidate={features.consolidateShelfStockDefault}
+            beepOnScan={features.beepOnScan}
+            fullScreen
+            onExitFullScreen={() => goTo(isPreparerOnly ? 'lookup' : 'method')}
+            onOpenBarcodes={() => goTo('barcodes')}
+            onNotice={showNotice}
+            onRefreshCycle={() => loadCycles(cycleInfo.cycle.id, true)}
+          />
+        </Suspense>
       </>
     );
   }
@@ -813,7 +837,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 p-3 sm:p-4 lg:p-6 pb-28 lg:pb-6 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-3 sm:p-4 lg:p-6 pb-32 lg:pb-6 max-w-[1440px] w-full mx-auto">
           <Banner notice={notice} onClose={() => setNotice(null)} />
 
           {isPreparerOnly && !cycleInfo && (
@@ -860,6 +884,11 @@ export default function App() {
               }}
               onProceedToHub={() => goTo('method')}
             />
+          )}
+
+          <Suspense fallback={<ViewFallback />}>
+          {view === 'diagnostics' && (can('import', 'view') || can('overview', 'view') || can('locations', 'view')) && (
+            <FileDiagnosticsView cycleInfo={cycleInfo} />
           )}
 
           {view === 'paper' && cycleInfo && can('paper', 'view') && (
@@ -1020,6 +1049,7 @@ export default function App() {
               }}
             />
           )}
+          </Suspense>
 
           <footer
             className="no-print mt-8 pt-3 border-t border-slate-200 text-center text-xs font-bold text-[#2E3A87] tracking-wide"
@@ -1039,8 +1069,8 @@ export default function App() {
           />
         )}
 
-        {/* Enlarged Android / Honeywell Bottom Navigation Bar (min-h-[60px]) */}
-        <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 px-1.5 pt-1.5 pb-safe flex items-center justify-around gap-1 shadow-[0_-2px_10px_rgba(15,23,42,0.05)]">
+        {/* Enlarged Android / Honeywell Bottom Navigation Bar */}
+        <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 px-1.5 pt-2 pb-safe flex items-center justify-around gap-1 shadow-[0_-4px_14px_rgba(15,23,42,0.07)]">
           {bottomNavItems.map((item) => {
             const Icon = item.icon;
             const active = view === item.id;
@@ -1052,22 +1082,20 @@ export default function App() {
                 type="button"
                 disabled={disabled}
                 onClick={() => goTo(item.id)}
-                className={`flex-1 min-h-[60px] flex flex-col items-center justify-center py-1.5 px-1 rounded-xl text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap ${
+                className={`flex-1 min-h-[70px] flex flex-col items-center justify-center py-2 px-1 rounded-xl text-xs font-bold transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap ${
                   isCenterChat
-                    ? active
-                      ? 'text-[#2E3A87]'
-                      : 'text-[#2E3A87]'
+                    ? 'text-[#2E3A87]'
                     : active
                       ? 'bg-[#E8EBF7] text-[#2E3A87]'
                       : 'text-slate-600'
                 }`}
               >
                 {isCenterChat ? (
-                  <span className={`w-11 h-11 -mt-5 mb-0.5 rounded-full shadow-lg flex items-center justify-center bg-gradient-to-l from-[#2E3A87] to-[#0E7CC4] text-white border-2 border-white ${active ? 'ring-2 ring-[#2E3A87]/35' : ''}`}>
-                    <Icon className="w-5 h-5 shrink-0" />
+                  <span className={`w-13 h-13 -mt-7 mb-1 rounded-full shadow-lg flex items-center justify-center bg-gradient-to-l from-[#2E3A87] to-[#0E7CC4] text-white border-2 border-white ${active ? 'ring-2 ring-[#2E3A87]/40' : ''}`}>
+                    <Icon className="w-6 h-6 shrink-0" />
                   </span>
                 ) : (
-                  <Icon className="w-5 h-5 mb-1 shrink-0" />
+                  <Icon className="w-6 h-6 mb-1 shrink-0" />
                 )}
                 <span>{item.shortLabel || item.label}</span>
               </button>
@@ -1077,7 +1105,7 @@ export default function App() {
             <button
               type="button"
               onClick={handleLogout}
-              className="flex-1 min-h-[60px] flex flex-col items-center justify-center py-2 px-1 rounded-xl text-xs font-bold text-rose-600 cursor-pointer whitespace-nowrap"
+              className="flex-1 min-h-[70px] flex flex-col items-center justify-center py-2 px-1 rounded-xl text-xs font-bold text-rose-600 cursor-pointer whitespace-nowrap"
             >
               <LogOut className="w-6 h-6 mb-1 shrink-0" />
               <span>خروج</span>

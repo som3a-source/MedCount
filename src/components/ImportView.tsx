@@ -1,8 +1,17 @@
 import { useState, useRef, type DragEvent } from 'react';
-import { Upload, FileSpreadsheet, CheckCircle2, Trash2, Save, RefreshCw, AlertTriangle } from 'lucide-react';
+import {
+  Upload,
+  FileSpreadsheet,
+  CheckCircle2,
+  Trash2,
+  Save,
+  RefreshCw,
+  AlertTriangle,
+} from 'lucide-react';
 import type { Cycle, CycleInfo, FieldMapping, ImportRow, UploadResponse } from '../shared/types.ts';
 import { FIELD_LABELS } from '../shared/types.ts';
 import { apiDelete, apiPost, apiUpload, formatNum } from '../lib/api.ts';
+import { FileDiagnosticsPanel, FileDiagnosticsView } from './FileDiagnosticsView.tsx';
 import type { Notice } from './Banner.tsx';
 
 export interface ImportDraftState {
@@ -230,6 +239,7 @@ export function ImportView({
 
   const currentSheet = uploaded ? uploaded.sheets[sheetIdx] : null;
   const summary = currentSheet?.summary;
+  const diag = summary?.diagnostics;
   const isDraft = cycleInfo?.cycle.status === 'draft';
   const allCoreAutoMatched = mapping ? CORE_KEYS.every((k) => mapping[k] >= 0) : false;
 
@@ -320,6 +330,13 @@ export function ImportView({
                 {formatNum(summary.missingDataCount, 0)}
               </div>
             </div>
+          </div>
+        )}
+
+        {/* Smart File Diagnostics (Staged Upload) */}
+        {uploaded && currentSheet && diag && (
+          <div className="mt-4">
+            <FileDiagnosticsPanel diagnostics={diag} defaultOpen maxHeightClass="max-h-72" />
           </div>
         )}
 
@@ -543,6 +560,13 @@ export function ImportView({
           </div>
         )}
       </section>
+
+      {/* Permanently pinned Active Cycle Diagnostics */}
+      {cycleInfo && !uploaded && (
+        <section className="bg-white border border-slate-200 rounded-2xl p-5">
+          <FileDiagnosticsView cycleInfo={cycleInfo} />
+        </section>
+      )}
 
       {/* Saved Cycles List with Optional Delete */}
       {cycles.length > 0 && canDelete && (
