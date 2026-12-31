@@ -19,9 +19,9 @@ export default defineConfig(() => {
         includeAssets: ['apple-touch-icon.png', 'ibn-sina-logo.jpg'],
         manifest: {
           id: '/',
-          name: 'ibnsina pharma — نظام إدارة وجرد المخازن',
-          short_name: 'ibnsina pharma',
-          description: 'نظام إدارة وتنفيذ جرد المخازن — ibnsina pharma',
+          name: 'المحضر — Al-Mohader',
+          short_name: 'المحضر',
+          description: 'المحضر — نظام إدارة وتنفيذ الجرد',
           theme_color: '#2E3A87',
           background_color: '#F4F6FA',
           display: 'standalone',

@@ -2,7 +2,10 @@ import React, { useState } from 'react';
 import { Download, Share, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
-export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
+export const PWAInstallButton: React.FC<{ compact?: boolean; appName?: string }> = ({
+  compact = false,
+  appName = 'المحضر',
+}) => {
   const { canInstall, isIOS, isInstalled, installApp } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
@@ -22,7 +25,7 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
         className={`inline-flex items-center justify-center gap-1.5 rounded-lg border border-brand/30 bg-brand-soft font-semibold text-brand-deep transition active:scale-[0.98] ${
           compact ? 'px-2.5 py-1.5 text-xs' : 'px-3 py-2 text-xs'
         }`}
-        title="تثبيت التطبيق على الجهاز"
+        title={`تثبيت ${appName}`}
       >
         <Download className="h-3.5 w-3.5" />
         <span>{compact ? 'تثبيت' : 'تثبيت التطبيق'}</span>
@@ -32,7 +35,7 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
         <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm">
           <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
             <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900">تثبيت MedCount Pro</h3>
+              <h3 className="text-sm font-bold text-slate-900">تثبيت {appName}</h3>
               <button
                 type="button"
                 onClick={() => setShowIOSGuide(false)}

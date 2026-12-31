@@ -699,6 +699,8 @@ export function getAppSettings(): AppSettings {
     return {
       ...DEFAULT_APP_SETTINGS,
       ...parsed,
+      brandName: String(parsed.brandName || '').trim() || DEFAULT_APP_SETTINGS.brandName,
+      brandNameEn: String(parsed.brandNameEn || '').trim() || DEFAULT_APP_SETTINGS.brandNameEn,
       companyLogo: sanitizeLogoDataUrl(parsed.companyLogo),
       columnAliases: {
         ...DEFAULT_APP_SETTINGS.columnAliases,
@@ -733,6 +735,10 @@ export function saveAppSettings(next: Partial<AppSettings>): AppSettings {
     ...cur,
     ...next,
     brandName: String(next.brandName ?? cur.brandName).trim().slice(0, 80) || DEFAULT_APP_SETTINGS.brandName,
+    brandNameEn:
+      String(next.brandNameEn ?? cur.brandNameEn ?? DEFAULT_APP_SETTINGS.brandNameEn)
+        .trim()
+        .slice(0, 80) || DEFAULT_APP_SETTINGS.brandNameEn,
     companyName: String(next.companyName ?? cur.companyName).trim().slice(0, 120),
     branchName: String(next.branchName ?? cur.branchName).trim().slice(0, 120),
     companyLogo:

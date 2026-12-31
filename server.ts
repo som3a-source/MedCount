@@ -53,7 +53,15 @@ import {
   REQUIRED_FIELDS,
   validateRow,
 } from './server/excel.ts';
-import { lookupEgyptDrugWithAI } from './server/ai.ts';
+import {
+  AIServiceError,
+  isAllowedDrugImageUrl,
+  lookupEgyptDrugWithAI,
+  runGeneralAIChat,
+  streamGeneralAIChat,
+  synthesizeAISpeech,
+  transcribeAIAudio,
+} from './server/ai.ts';
 import {
   addExtraItemInternal,
   buildCycleAnalysis,
@@ -820,7 +828,51 @@ app.post('/api/items/query', requireAuth, (req: AuthedRequest, res) => {
   }
 });
 
+app.get('/api/settings/public', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const s = getAppSettings();
+  res.json({
+    brandName: s.brandName || 'المحضر',
+    brandNameEn: s.brandNameEn || 'Al-Mohader',
+    companyName: s.companyName || s.brandName || 'المحضر',
+    branchName: s.branchName || '',
+    companyLogo: s.companyLogo || '',
+    accentTheme: s.accentTheme || 'indigo',
+  });
+});
+
+function sendDynamicManifest(_req: Request, res: Response) {
+  const s = getAppSettings();
+  const arName = (s.brandName || 'المحضر').trim();
+  const enName = (s.brandNameEn || 'Al-Mohader').trim();
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+  res.json({
+    id: '/',
+    name: enName && enName.toLowerCase() !== arName.toLowerCase() ? `${arName} — ${enName}` : arName,
+    short_name: arName.slice(0, 20),
+    description: `${arName} — ${enName}`,
+    theme_color: '#2E3A87',
+    background_color: '#F4F6FA',
+    display: 'standalone',
+    orientation: 'portrait-primary',
+    lang: 'ar',
+    dir: 'rtl',
+    start_url: '/',
+    scope: '/',
+    icons: [
+      { src: '/pwa-192x192.png?v=2', sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: '/pwa-512x512.png?v=2', sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: '/pwa-maskable-512x512.png?v=2', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+    ],
+  });
+}
+
+app.get('/manifest.webmanifest', sendDynamicManifest);
+app.get('/manifest.json', sendDynamicManifest);
+
 app.get('/api/settings', requireAuth, (_req: AuthedRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   res.json(getAppSettings());
 });
 
@@ -833,6 +885,7 @@ app.put('/api/settings', requireAuth, (req: AuthedRequest, res) => {
     const saved = saveAppSettings(req.body || {});
     invalidateCycleCache();
     writeAudit(0, req.user!, 'تعديل إعدادات مدير النظام', saved.brandName, `theme=${saved.accentTheme}`);
+    res.setHeader('Cache-Control', 'no-store');
     res.json(saved);
   } catch (err) {
     handleErr(res, err, 400);
@@ -914,6 +967,138 @@ app.post('/api/ai/drug-info', requireAuth, async (req: AuthedRequest, res) => {
     const info = await lookupEgyptDrugWithAI(query, code || undefined, force);
     res.json(info);
   } catch (err) {
+    handleErr(res, err, 500);
+  }
+});
+
+// Safe allowlisted HTTPS image proxy for drug photos (bypasses hotlink/referrer blocking)
+app.get('/api/ai/drug-image', async (req: Request, res: Response) => {
+  const rawUrl = String(req.query?.url || '').trim();
+  if (!rawUrl || !isAllowedDrugImageUrl(rawUrl)) {
+    res.status(400).end();
+    return;
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 5000);
+  try {
+    const parsed = new URL(rawUrl);
+    const resp = await fetch(parsed.toString(), {
+      signal: ctrl.signal,
+      redirect: 'error',
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36',
+        Accept: 'image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8',
+        Referer: parsed.hostname.includes('dwaprices') ? 'https://dwaprices.com/' : `${parsed.origin}/`,
+      },
+    });
+    if (!resp.ok) {
+      res.status(404).end();
+      return;
+    }
+    const ct = (resp.headers.get('content-type') || '').toLowerCase();
+    if (!ct.startsWith('image/')) {
+      res.status(415).end();
+      return;
+    }
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.length === 0 || buf.length > 5 * 1024 * 1024) {
+      res.status(413).end();
+      return;
+    }
+    res.setHeader('Content-Type', ct.split(';')[0]);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(buf);
+  } catch {
+    res.status(502).end();
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+// --- General Multimodal AI Assistant (Chat, Streaming SSE, TTS, Voice Transcription) ---
+app.post('/api/ai/chat/stream', requireAuth, async (req: AuthedRequest, res: Response) => {
+  const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+  const attachments = Array.isArray(req.body?.attachments) ? req.body.attachments : [];
+  const accent = req.body?.accent === 'egyptian' ? 'egyptian' : 'arabic';
+  const systemContext =
+    typeof req.body?.systemContext === 'string' ? req.body.systemContext.slice(0, 400) : '';
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  const sendEvent = (event: string, data: Record<string, unknown>) => {
+    if (!res.writableEnded) {
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    }
+  };
+
+  try {
+    const result = await streamGeneralAIChat(
+      { messages, attachments, accent, systemContext },
+      (delta) => sendEvent('delta', { text: delta })
+    );
+    sendEvent('done', { reply: result.reply, model: result.model });
+  } catch (err) {
+    if (err instanceof AIServiceError) {
+      sendEvent('error', { error: err.message, code: err.code });
+    } else {
+      sendEvent('error', { error: 'تعذر الحصول على رد حالياً.' });
+    }
+  } finally {
+    if (!res.writableEnded) res.end();
+  }
+});
+
+app.post('/api/ai/chat', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+    const attachments = Array.isArray(req.body?.attachments) ? req.body.attachments : [];
+    const accent = req.body?.accent === 'egyptian' ? 'egyptian' : 'arabic';
+    const systemContext =
+      typeof req.body?.systemContext === 'string' ? req.body.systemContext.slice(0, 500) : '';
+    const result = await runGeneralAIChat({ messages, attachments, accent, systemContext });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof AIServiceError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    handleErr(res, err, 500);
+  }
+});
+
+app.post('/api/ai/tts', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const text = String(req.body?.text || '');
+    const gender = req.body?.gender === 'female' ? 'female' : 'male';
+    const accent = req.body?.accent === 'egyptian' ? 'egyptian' : 'arabic';
+    const result = await synthesizeAISpeech({ text, gender, accent });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof AIServiceError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    handleErr(res, err, 500);
+  }
+});
+
+app.post('/api/ai/transcribe', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const dataBase64 = String(req.body?.dataBase64 || '');
+    const mimeType = String(req.body?.mimeType || 'audio/webm');
+    const accent = req.body?.accent === 'egyptian' ? 'egyptian' : 'arabic';
+    const result = await transcribeAIAudio({ dataBase64, mimeType, accent });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof AIServiceError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
     handleErr(res, err, 500);
   }
 });
@@ -3044,10 +3229,65 @@ app.get('/api/users', requireAuth, (req: AuthedRequest, res) => {
   }
 });
 
+app.get('/api/users/managed-passwords', requireAuth, (req: AuthedRequest, res) => {
+  if (req.user!.role !== 'owner' && req.user!.role !== 'admin') {
+    res.status(403).json({ error: 'تغيير كلمات المرور متاح لمدير النظام أو أمين المخزن فقط' });
+    return;
+  }
+  const rows = db
+    .prepare('SELECT id, username, name, role, active FROM users WHERE active = 1 ORDER BY id')
+    .all() as { id: number; username: string; name: string; role: UserRole; active: number }[];
+  const filtered =
+    req.user!.role === 'owner'
+      ? rows.filter((u) => ['owner', 'admin', 'counter1', 'counter2'].includes(u.role))
+      : rows.filter((u) => ['counter1', 'counter2'].includes(u.role));
+  res.json(filtered);
+});
+
+app.put('/api/users/:id/password', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    if (req.user!.role !== 'owner' && req.user!.role !== 'admin') {
+      res.status(403).json({ error: 'تغيير كلمات المرور متاح لمدير النظام أو أمين المخزن فقط' });
+      return;
+    }
+    const uidNum = Number(req.params.id);
+    if (!Number.isInteger(uidNum) || uidNum <= 0) {
+      res.status(400).json({ error: 'معرّف المستخدم غير صحيح' });
+      return;
+    }
+    const newPassword = String(req.body?.newPassword || '').trim();
+    if (newPassword.length < 4) {
+      res.status(400).json({ error: 'كلمة المرور يجب ألا تقل عن 4 أحرف أو أرقام' });
+      return;
+    }
+    if (newPassword.length > 100) {
+      res.status(400).json({ error: 'كلمة المرور طويلة جداً' });
+      return;
+    }
+    const target = db.prepare('SELECT id, username, name, role FROM users WHERE id = ?').get(uidNum) as
+      | { id: number; username: string; name: string; role: UserRole }
+      | undefined;
+    if (!target) {
+      res.status(404).json({ error: 'الحساب غير موجود' });
+      return;
+    }
+    if (req.user!.role === 'admin' && target.role !== 'counter1' && target.role !== 'counter2') {
+      res.status(403).json({ error: 'يمكن لأمين المخزن تغيير كلمة مرور المحضر فقط' });
+      return;
+    }
+    const { hash, salt } = hashPassword(newPassword);
+    db.prepare('UPDATE users SET pass_hash = ?, salt = ? WHERE id = ?').run(hash, salt, uidNum);
+    writeAudit(0, req.user!, 'تغيير كلمة مرور حساب', target.username, target.role);
+    res.json({ ok: true, id: target.id, name: target.name, username: target.username });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
 app.post('/api/users', requireAuth, (req: AuthedRequest, res) => {
   try {
     if (req.user!.role !== 'owner' && req.user!.role !== 'admin' && !hasPerm(req.user!, 'users', 'add')) {
-      res.status(403).json({ error: 'إدارة المستخدمين لمدير النظام أو الأدمن فقط' });
+      res.status(403).json({ error: 'إدارة المستخدمين لمدير النظام أو أمين المخزن فقط' });
       return;
     }
     const id = req.body.id ? Number(req.body.id) : 0;

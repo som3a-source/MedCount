@@ -25,6 +25,7 @@ import {
   Tag,
   LayoutGrid,
   Sparkles,
+  Bot,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -60,6 +61,7 @@ import { ReportsView } from './components/ReportsView.tsx';
 import { UsersAuditView } from './components/UsersAuditView.tsx';
 import { OwnerStudioView } from './components/OwnerStudioView.tsx';
 import { PreparersView } from './components/PreparersView.tsx';
+import { AIChatPanel, AIChatWidget } from './components/AIChatAssistant.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 
@@ -73,6 +75,7 @@ type ViewId =
   | 'barcodes'
   | 'labels'
   | 'drug-ai'
+  | 'ai-chat'
   | 'more'
   | 'variance'
   | 'locations'
@@ -161,10 +164,38 @@ export default function App() {
     document.documentElement.setAttribute('data-accent', settings.accentTheme || 'indigo');
   }, [settings.accentTheme]);
 
-  // Boot: restore persistent session cookie via /api/me (never logs out on refresh!)
+  // Sync document title & Apple PWA title whenever brandName / brandNameEn change
+  useEffect(() => {
+    const ar = (settings.brandName || 'المحضر').trim();
+    const en = (settings.brandNameEn || 'Al-Mohader').trim();
+    const fullTitle = en && en.toLowerCase() !== ar.toLowerCase() ? `${ar} — ${en}` : ar;
+    document.title = fullTitle;
+    const appleTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+    if (appleTitle) appleTitle.setAttribute('content', ar);
+    const ogTitle = document.querySelector('meta[property="og:title"]');
+    if (ogTitle) ogTitle.setAttribute('content', fullTitle);
+  }, [settings.brandName, settings.brandNameEn]);
+
+  // Boot: load public branding/name + restore persistent session cookie via /api/me
   useEffect(() => {
     let active = true;
     (async () => {
+      try {
+        const pub = await apiFetch<Partial<AppSettings>>('/api/settings/public');
+        if (active && pub) {
+          setSettings((prev) => ({
+            ...prev,
+            brandName: pub.brandName || prev.brandName,
+            brandNameEn: pub.brandNameEn || prev.brandNameEn,
+            companyName: pub.companyName || prev.companyName,
+            branchName: pub.branchName || prev.branchName,
+            companyLogo: pub.companyLogo || prev.companyLogo,
+            accentTheme: pub.accentTheme || prev.accentTheme,
+          }));
+        }
+      } catch {
+        // ignore
+      }
       try {
         const st = await apiFetch<{ needsSetup: boolean }>('/api/auth/status');
         if (active) setNeedsSetup(st.needsSetup);
@@ -383,12 +414,12 @@ export default function App() {
   }
 
   const activeLogo = settings.companyLogo?.trim() ? settings.companyLogo : OFFICIAL_LOGO_PATH;
-  const activeBrand = settings.brandName?.trim() || 'ibnsina pharma';
+  const activeBrand = settings.brandName?.trim() || 'المحضر';
 
   if (booting) {
     return (
       <div className="min-h-screen bg-[#F4F6FA] flex flex-col items-center justify-center gap-3 text-sm text-slate-600">
-        <img src={OFFICIAL_LOGO_PATH} alt="ibnsina pharma" className="h-12 w-auto object-contain" />
+        <img src={activeLogo} alt={activeBrand} className="h-12 w-auto object-contain" />
         <span>جارٍ تحميل النظام...</span>
       </div>
     );
@@ -426,7 +457,8 @@ export default function App() {
         { id: 'honeywell', label: 'جرد الهاند هيلد', shortLabel: 'هاند هيلد', icon: ScanBarcode, screen: 'handheld', show: features.handheld && (can('handheld', 'view') || can('inventory', 'view')), needsCycle: true },
         { id: 'paper', label: 'كشوف الجرد والطباعة', shortLabel: 'ورقي', icon: Printer, screen: 'paper', show: features.paper && can('paper', 'view'), needsCycle: true },
         { id: 'lookup', label: 'بحث الصنف والموقع', shortLabel: 'بحث', icon: Search, screen: 'lookup', show: features.lookup && can('lookup', 'view'), needsCycle: true },
-        { id: 'drug-ai', label: 'السعر والبدائل (AI)', shortLabel: 'أسعار AI', icon: Sparkles, screen: 'lookup', show: features.lookup || can('lookup', 'view') || can('overview', 'view') },
+        { id: 'drug-ai', label: 'السعر والبدائل (AI)', shortLabel: 'أسعار', icon: Sparkles, screen: 'lookup', show: features.lookup || can('lookup', 'view') || can('overview', 'view') },
+        { id: 'ai-chat', label: 'مساعد المحضر', shortLabel: 'المساعد', icon: Bot, screen: 'overview', show: true },
         { id: 'more', label: 'المزيد', shortLabel: 'المزيد', icon: LayoutGrid, screen: 'overview', show: true },
       ],
     },
@@ -434,6 +466,13 @@ export default function App() {
 
   // Secondary/management pages organized cleanly inside the "المزيد" card hub
   const moreMenuItems: MoreMenuItem[] = [
+    {
+      id: 'ai-chat',
+      label: 'مساعد المحضر',
+      description: '',
+      icon: Bot,
+      accent: 'bg-[#E8EBF7] text-[#2E3A87]',
+    },
     {
       id: 'import',
       label: 'رفع وإدارة الملفات',
@@ -501,6 +540,7 @@ export default function App() {
       accent: 'bg-[#E8EBF7] text-[#2E3A87]',
     },
   ].filter((it) => {
+    if (it.id === 'ai-chat') return true;
     if (it.id === 'import') return can('import', 'view');
     if (it.id === 'locations') return can('locations', 'view');
     if (it.id === 'barcodes') return can('barcodes', 'view');
@@ -519,9 +559,12 @@ export default function App() {
 
   const flatVisibleItems = visibleGroups.flatMap((g) => g.items);
 
-  const bottomNavItems = isPreparerOnly
-    ? flatVisibleItems.filter((n) => ['honeywell', 'lookup', 'drug-ai', 'more'].includes(n.id))
-    : flatVisibleItems.filter((n) => ['overview', 'method', 'drug-ai', 'more'].includes(n.id));
+  const orderedBottomIds = isPreparerOnly
+    ? ['honeywell', 'lookup', 'ai-chat', 'drug-ai', 'more']
+    : ['overview', 'method', 'ai-chat', 'drug-ai', 'more'];
+  const bottomNavItems = orderedBottomIds
+    .map((id) => flatVisibleItems.find((n) => n.id === id))
+    .filter((n): n is NavItemDef => Boolean(n));
 
   // Dedicated Full-Screen Views
   if (view === 'method' && cycleInfo && (can('inventory', 'view') || can('handheld', 'view'))) {
@@ -729,7 +772,7 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <PWAInstallButton compact />
+            <PWAInstallButton compact appName={activeBrand} />
 
             {cycles.length > 0 && (
               <select
@@ -868,6 +911,14 @@ export default function App() {
             />
           )}
 
+          {view === 'ai-chat' && (
+            <AIChatPanel
+              systemContext={`المستخدم: ${user.name} (${ROLE_LABELS[user.role] || user.role})${
+                cycleInfo ? ` · الدورة النشطة: ${cycleInfo.cycle.ref}` : ''
+              }`}
+            />
+          )}
+
           {view === 'more' && (
             <MoreMenuView
               items={moreMenuItems}
@@ -960,6 +1011,7 @@ export default function App() {
           {view === 'owner' && (isOwner || can('owner', 'view')) && (
             <OwnerStudioView
               settings={settings}
+              currentUserRole={user.role}
               onSaved={(next) => setSettings(next)}
               onNotice={showNotice}
               onRestored={async () => {
@@ -979,23 +1031,44 @@ export default function App() {
 
         <OfflineIndicator />
 
+        {view !== 'ai-chat' && (
+          <AIChatWidget
+            systemContext={`المستخدم: ${user.name} (${ROLE_LABELS[user.role] || user.role})${
+              cycleInfo ? ` · الدورة النشطة: ${cycleInfo.cycle.ref}` : ''
+            }`}
+          />
+        )}
+
         {/* Enlarged Android / Honeywell Bottom Navigation Bar (min-h-[60px]) */}
         <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 px-1.5 pt-1.5 pb-safe flex items-center justify-around gap-1 shadow-[0_-2px_10px_rgba(15,23,42,0.05)]">
           {bottomNavItems.map((item) => {
             const Icon = item.icon;
             const active = view === item.id;
             const disabled = Boolean(item.needsCycle && !cycleInfo);
+            const isCenterChat = item.id === 'ai-chat';
             return (
               <button
                 key={item.id}
                 type="button"
                 disabled={disabled}
                 onClick={() => goTo(item.id)}
-                className={`flex-1 min-h-[60px] flex flex-col items-center justify-center py-2 px-1 rounded-xl text-xs font-bold transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap ${
-                  active ? 'bg-[#E8EBF7] text-[#2E3A87]' : 'text-slate-600'
+                className={`flex-1 min-h-[60px] flex flex-col items-center justify-center py-1.5 px-1 rounded-xl text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap ${
+                  isCenterChat
+                    ? active
+                      ? 'text-[#2E3A87]'
+                      : 'text-[#2E3A87]'
+                    : active
+                      ? 'bg-[#E8EBF7] text-[#2E3A87]'
+                      : 'text-slate-600'
                 }`}
               >
-                <Icon className="w-6 h-6 mb-1 shrink-0" />
+                {isCenterChat ? (
+                  <span className={`w-11 h-11 -mt-5 mb-0.5 rounded-full shadow-lg flex items-center justify-center bg-gradient-to-l from-[#2E3A87] to-[#0E7CC4] text-white border-2 border-white ${active ? 'ring-2 ring-[#2E3A87]/35' : ''}`}>
+                    <Icon className="w-5 h-5 shrink-0" />
+                  </span>
+                ) : (
+                  <Icon className="w-5 h-5 mb-1 shrink-0" />
+                )}
                 <span>{item.shortLabel || item.label}</span>
               </button>
             );

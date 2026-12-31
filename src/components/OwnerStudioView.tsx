@@ -15,7 +15,12 @@ import {
   Upload,
   Printer,
   Tag,
+  KeyRound,
+  Eye,
+  EyeOff,
+  Check,
 } from 'lucide-react';
+import { useEffect } from 'react';
 import type {
   AccentTheme,
   AppSettings,
@@ -26,6 +31,7 @@ import type {
   LabelTemplateConfig,
   LabelZone,
   PrintTemplateConfig,
+  UserRole,
   ZoneDefinition,
 } from '../shared/types.ts';
 import {
@@ -34,13 +40,22 @@ import {
   DEFAULT_ZONE_DEFINITIONS,
   FIELD_LABELS,
   OFFICIAL_LOGO_PATH,
+  ROLE_LABELS,
 } from '../shared/types.ts';
-import { apiDelete, apiPost, apiPut, apiUploadField, downloadWithAuth } from '../lib/api.ts';
+import { apiDelete, apiFetch, apiPost, apiPut, apiUploadField, downloadWithAuth } from '../lib/api.ts';
 import { FreeNumberInput } from './FreeNumberInput.tsx';
 import type { Notice } from './Banner.tsx';
 
+interface ManagedPasswordAccount {
+  id: number;
+  username: string;
+  name: string;
+  role: UserRole;
+}
+
 interface OwnerStudioViewProps {
   settings: AppSettings;
+  currentUserRole?: UserRole;
   onSaved: (next: AppSettings) => void;
   onNotice: (n: Notice) => void;
   onRestored?: () => Promise<void>;
@@ -55,13 +70,81 @@ const THEMES: { id: AccentTheme; label: string; swatch: string }[] = [
 
 const ALIAS_FIELDS: (keyof FieldMapping)[] = ['code', 'name', 'location', 'qty', 'price', 'batch', 'expiry', 'unit'];
 
-export function OwnerStudioView({ settings, onSaved, onNotice, onRestored }: OwnerStudioViewProps) {
+export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, onRestored }: OwnerStudioViewProps) {
   const [draft, setDraft] = useState<AppSettings>({
     ...settings,
+    brandNameEn: settings.brandNameEn || 'Al-Mohader',
     zones: settings.zones?.length ? settings.zones : DEFAULT_ZONE_DEFINITIONS,
     printTemplate: { ...DEFAULT_PRINT_TEMPLATE, ...(settings.printTemplate || {}) },
     labelTemplate: { ...DEFAULT_LABEL_TEMPLATE, ...(settings.labelTemplate || {}) },
   });
+  const [lastSavedJson, setLastSavedJson] = useState(() =>
+    JSON.stringify({
+      ...settings,
+      brandNameEn: settings.brandNameEn || 'Al-Mohader',
+      zones: settings.zones?.length ? settings.zones : DEFAULT_ZONE_DEFINITIONS,
+      printTemplate: { ...DEFAULT_PRINT_TEMPLATE, ...(settings.printTemplate || {}) },
+      labelTemplate: { ...DEFAULT_LABEL_TEMPLATE, ...(settings.labelTemplate || {}) },
+    })
+  );
+
+  // Sync draft when server settings update and user has no unsaved edits
+  useEffect(() => {
+    const normalized: AppSettings = {
+      ...settings,
+      brandNameEn: settings.brandNameEn || 'Al-Mohader',
+      zones: settings.zones?.length ? settings.zones : DEFAULT_ZONE_DEFINITIONS,
+      printTemplate: { ...DEFAULT_PRINT_TEMPLATE, ...(settings.printTemplate || {}) },
+      labelTemplate: { ...DEFAULT_LABEL_TEMPLATE, ...(settings.labelTemplate || {}) },
+    };
+    const nextJson = JSON.stringify(normalized);
+    setDraft((curDraft) => {
+      if (JSON.stringify(curDraft) === lastSavedJson) {
+        return normalized;
+      }
+      return curDraft;
+    });
+    setLastSavedJson(nextJson);
+  }, [settings]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const isDirty = JSON.stringify(draft) !== lastSavedJson;
+
+  // Password management state for core accounts (owner, admin/storekeeper, prep)
+  const [managedAccounts, setManagedAccounts] = useState<ManagedPasswordAccount[]>([]);
+  const [loadingPasswords, setLoadingPasswords] = useState(false);
+  const [pwDrafts, setPwDrafts] = useState<Record<number, string>>({});
+  const [pwVisible, setPwVisible] = useState<Record<number, boolean>>({});
+  const [pwSavingId, setPwSavingId] = useState<number | null>(null);
+  const [pwSavedId, setPwSavedId] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (currentUserRole && currentUserRole !== 'owner' && currentUserRole !== 'admin') return;
+    setLoadingPasswords(true);
+    apiFetch<ManagedPasswordAccount[]>('/api/users/managed-passwords')
+      .then((rows) => setManagedAccounts(Array.isArray(rows) ? rows : []))
+      .catch(() => setManagedAccounts([]))
+      .finally(() => setLoadingPasswords(false));
+  }, [currentUserRole]);
+
+  async function handleUpdateAccountPassword(acc: ManagedPasswordAccount) {
+    const val = (pwDrafts[acc.id] || '').trim();
+    if (val.length < 4) {
+      onNotice({ type: 'err', text: 'كلمة المرور يجب ألا تقل عن 4 أحرف أو أرقام.' });
+      return;
+    }
+    setPwSavingId(acc.id);
+    try {
+      await apiPut(`/api/users/${acc.id}/password`, { newPassword: val });
+      setPwDrafts((prev) => ({ ...prev, [acc.id]: '' }));
+      setPwSavedId(acc.id);
+      setTimeout(() => setPwSavedId((cur) => (cur === acc.id ? null : cur)), 2500);
+      onNotice({ type: 'ok', text: `تم تغيير كلمة مرور «${acc.name}» بنجاح.` });
+    } catch (err) {
+      onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر تغيير كلمة المرور' });
+    } finally {
+      setPwSavingId(null);
+    }
+  }
 
   const pt: PrintTemplateConfig = {
     ...DEFAULT_PRINT_TEMPLATE,
@@ -241,8 +324,17 @@ export function OwnerStudioView({ settings, onSaved, onNotice, onRestored }: Own
     setSaving(true);
     try {
       const saved = await apiPut<AppSettings>('/api/settings', draft);
-      onSaved(saved);
-      onNotice({ type: 'ok', text: 'تم حفظ إعدادات المالك وتطبيقها على النظام بالكامل.' });
+      const normalized: AppSettings = {
+        ...saved,
+        brandNameEn: saved.brandNameEn || 'Al-Mohader',
+        zones: saved.zones?.length ? saved.zones : DEFAULT_ZONE_DEFINITIONS,
+        printTemplate: { ...DEFAULT_PRINT_TEMPLATE, ...(saved.printTemplate || {}) },
+        labelTemplate: { ...DEFAULT_LABEL_TEMPLATE, ...(saved.labelTemplate || {}) },
+      };
+      setDraft(normalized);
+      setLastSavedJson(JSON.stringify(normalized));
+      onSaved(normalized);
+      onNotice({ type: 'ok', text: 'تم حفظ الإعدادات بشكل دائم وتطبيقها على كل المستخدمين.' });
     } catch (err) {
       onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر حفظ الإعدادات' });
     } finally {
@@ -334,13 +426,24 @@ export function OwnerStudioView({ settings, onSaved, onNotice, onRestored }: Own
           <span>الهوية والمظهر العام</span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <label className="block">
-            <span className="block text-xs font-semibold text-slate-600 mb-1">اسم النظام</span>
+            <span className="block text-xs font-semibold text-slate-600 mb-1">اسم البرنامج (عربي)</span>
             <input
               value={draft.brandName}
               onChange={(e) => setDraft({ ...draft, brandName: e.target.value })}
-              className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
+              placeholder="المحضر"
+              className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm font-bold"
+            />
+          </label>
+          <label className="block">
+            <span className="block text-xs font-semibold text-slate-600 mb-1">اسم البرنامج (إنجليزي)</span>
+            <input
+              dir="ltr"
+              value={draft.brandNameEn || ''}
+              onChange={(e) => setDraft({ ...draft, brandNameEn: e.target.value })}
+              placeholder="Al-Mohader"
+              className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm font-bold"
             />
           </label>
           <label className="block">
@@ -348,7 +451,7 @@ export function OwnerStudioView({ settings, onSaved, onNotice, onRestored }: Own
             <input
               value={draft.companyName}
               onChange={(e) => setDraft({ ...draft, companyName: e.target.value })}
-              placeholder="اختياري — يظهر أعلى الورق"
+              placeholder="يظهر أعلى الورق"
               className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
             />
           </label>
@@ -357,7 +460,7 @@ export function OwnerStudioView({ settings, onSaved, onNotice, onRestored }: Own
             <input
               value={draft.branchName || ''}
               onChange={(e) => setDraft({ ...draft, branchName: e.target.value })}
-              placeholder="اختياري — يظهر أعلى الورق"
+              placeholder="يظهر أعلى الورق"
               className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm"
             />
           </label>
@@ -1319,6 +1422,110 @@ export function OwnerStudioView({ settings, onSaved, onNotice, onRestored }: Own
         </section>
       </div>
 
+      {/* 4.5 Account Passwords Management (Preparer, Storekeeper, Manager) */}
+      {(currentUserRole === 'owner' || currentUserRole === 'admin' || !currentUserRole) && (
+        <section className="bg-white border border-[#E2E8F0] rounded-2xl p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+              <KeyRound className="w-4 h-4 text-[#2E3A87]" />
+              <span>تغيير كلمات المرور (المدير · أمين المخزن · المحضر)</span>
+            </div>
+            <span className="text-[11px] text-slate-500">4 أحرف أو أرقام على الأقل</span>
+          </div>
+
+          {loadingPasswords ? (
+            <div className="text-xs text-slate-400 py-2">جارٍ تحميل الحسابات...</div>
+          ) : managedAccounts.length === 0 ? (
+            <div className="text-xs text-slate-400 py-2">لا توجد حسابات متاحة للتعديل.</div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {managedAccounts.map((acc) => {
+                const isVisible = Boolean(pwVisible[acc.id]);
+                const isSaving = pwSavingId === acc.id;
+                const isSaved = pwSavedId === acc.id;
+                const roleLabel =
+                  acc.role === 'owner'
+                    ? 'مدير النظام'
+                    : acc.role === 'admin'
+                      ? 'أمين المخزن'
+                      : acc.role === 'counter1'
+                        ? 'المحضر'
+                        : ROLE_LABELS[acc.role] || acc.name;
+                return (
+                  <div
+                    key={acc.id}
+                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 truncate">{roleLabel}</div>
+                        <div className="text-[11px] font-mono text-slate-500 ltr-code">{acc.username}</div>
+                      </div>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                          acc.role === 'owner'
+                            ? 'bg-[#E8EBF7] text-[#2E3A87]'
+                            : acc.role === 'admin'
+                              ? 'bg-sky-50 text-sky-700'
+                              : 'bg-emerald-50 text-emerald-700'
+                        }`}
+                      >
+                        {acc.name}
+                      </span>
+                    </div>
+
+                    <div className="relative">
+                      <input
+                        type="text"
+                        inputMode="text"
+                        autoComplete="off"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        data-lpignore="true"
+                        data-1p-ignore="true"
+                        data-form-type="other"
+                        value={pwDrafts[acc.id] || ''}
+                        onChange={(e) => setPwDrafts((prev) => ({ ...prev, [acc.id]: e.target.value }))}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleUpdateAccountPassword(acc);
+                        }}
+                        placeholder="كلمة المرور الجديدة"
+                        className={`w-full pl-9 pr-3 py-2.5 rounded-lg border border-slate-300 bg-white text-xs font-mono focus:outline-none focus:border-[#2E3A87] ${
+                          isVisible ? '' : 'masked-pin-input'
+                        }`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setPwVisible((prev) => ({ ...prev, [acc.id]: !isVisible }))}
+                        className="absolute left-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                        aria-label={isVisible ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                      >
+                        {isVisible ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={isSaving || !(pwDrafts[acc.id] || '').trim()}
+                      onClick={() => handleUpdateAccountPassword(acc)}
+                      className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors disabled:opacity-50 ${
+                        isSaved
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-[#2E3A87] hover:bg-[#222C6B] text-white'
+                      }`}
+                    >
+                      {isSaved ? <Check className="w-3.5 h-3.5" /> : <KeyRound className="w-3.5 h-3.5" />}
+                      <span>{isSaving ? 'جارٍ الحفظ...' : isSaved ? 'تم التحديث' : 'تحديث كلمة المرور'}</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* 5. Full Database Backup & Restore */}
       <section className="bg-white border border-[#E2E8F0] rounded-2xl p-6 space-y-4">
         <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
@@ -1386,6 +1593,22 @@ export function OwnerStudioView({ settings, onSaved, onNotice, onRestored }: Own
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Sticky Save Bar when there are unsaved changes */}
+      {isDirty && (
+        <div className="no-print sticky bottom-[76px] lg:bottom-4 z-30 flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[#2E3A87] text-white shadow-xl border border-white/15">
+          <span className="text-xs font-bold">يوجد تعديلات غير محفوظة</span>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={handleSave}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white text-[#2E3A87] hover:bg-slate-100 text-xs font-extrabold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+          >
+            <Save className="w-4 h-4" />
+            <span>{saving ? 'جارٍ الحفظ...' : 'حفظ دائم الآن'}</span>
+          </button>
         </div>
       )}
     </div>

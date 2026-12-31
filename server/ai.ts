@@ -1,12 +1,28 @@
 import { GoogleGenAI } from '@google/genai';
 import { db } from './db.ts';
-import type { DrugAIAlternative, DrugAIInfo } from '../src/shared/types.ts';
+import type { DrugAIAlternative, DrugAIConcentration, DrugAIInfo } from '../src/shared/types.ts';
 
 const DWA_BASE = 'https://dwaprices.com';
 const DWA_UA =
   'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
 const CACHE_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 const SESSION_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
+// Shared module-scope Gemini clients (audioAi uses v1beta for TTS & transcription models)
+function getGeminiApiKey(): string {
+  return (process.env.GEMINI_API_KEY || '').trim();
+}
+
+const ai = new GoogleGenAI({
+  apiKey: getGeminiApiKey(),
+  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+});
+
+const audioAi = new GoogleGenAI({
+  apiKey: getGeminiApiKey(),
+  apiVersion: 'v1beta',
+  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+});
 
 interface DwaSession {
   cookie: string;
@@ -261,24 +277,96 @@ function buildSearchTerms(rawQuery: string): string[] {
   return Array.from(new Set(terms.map((t) => t.trim()).filter((t) => t.length >= 2))).slice(0, 5);
 }
 
-async function fetchMedPageImage(medId: string): Promise<string> {
-  if (!medId || !/^\d+$/.test(medId)) return '';
+export const ALLOWED_DRUG_IMAGE_HOSTS = new Set([
+  'dwaprices.com',
+  'www.dwaprices.com',
+  'upload.wikimedia.org',
+  'commons.wikimedia.org',
+  'chefaa.com',
+  'cdn.chefaa.com',
+  'd1b3667xvzs6rz.cloudfront.net',
+  'images.vezeeta.com',
+  'www.vezeeta.com',
+]);
+
+export function isAllowedDrugImageUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:') return false;
+    return ALLOWED_DRUG_IMAGE_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+async function fetchMedPageImages(medId: string): Promise<string[]> {
+  if (!medId || !/^\d+$/.test(medId)) return [];
   try {
     const resp = await fetchWithTimeout(
       `${DWA_BASE}/med.php?id=${medId}`,
-      { method: 'GET', headers: { 'User-Agent': DWA_UA } },
-      3000
+      {
+        method: 'GET',
+        headers: { 'User-Agent': DWA_UA, Referer: `${DWA_BASE}/` },
+      },
+      3500
     );
-    if (!resp.ok) return '';
+    if (!resp.ok) return [];
     const html = await resp.text();
-    const og = html.match(/property=["']og:image["'][^>]*content=["']([^"']+)["']/i);
-    if (og?.[1]) return resolveDwaImage(og[1]);
-    const up = html.match(/src=["'](\/?upload\/[^"']+)["']/i);
-    if (up?.[1]) return resolveDwaImage(up[1]);
-    return '';
+    const found: string[] = [];
+    const ogMatches = html.matchAll(/property=["']og:image["'][^>]*content=["']([^"']+)["']/gi);
+    for (const m of ogMatches) {
+      const u = resolveDwaImage(m[1]);
+      if (u) found.push(u);
+    }
+    const imgMatches = html.matchAll(/src=["'](\/?(?:upload|images\/drugs?|uploads|pics)\/[^"']+\.(?:jpg|jpeg|png|webp))["']/gi);
+    for (const m of imgMatches) {
+      const u = resolveDwaImage(m[1]);
+      if (u) found.push(u);
+    }
+    return Array.from(new Set(found)).slice(0, 6);
   } catch {
-    return '';
+    return [];
   }
+}
+
+async function fetchWikimediaImages(query: string): Promise<string[]> {
+  const clean = String(query || '').replace(/[^A-Za-z0-9\s-]/g, ' ').trim().slice(0, 60);
+  if (clean.length < 3) return [];
+  try {
+    const apiUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
+      clean
+    )}&gsrnamespace=6&gsrlimit=6&prop=imageinfo&iiprop=url|mime&iiurlwidth=600&format=json`;
+    const resp = await fetchWithTimeout(
+      apiUrl,
+      { method: 'GET', headers: { 'User-Agent': 'AlMohaderApp/1.0' } },
+      2800
+    );
+    if (!resp.ok) return [];
+    const json = (await resp.json()) as {
+      query?: { pages?: Record<string, { imageinfo?: { url?: string; thumburl?: string; mime?: string }[] }> };
+    };
+    const pages = json?.query?.pages ? Object.values(json.query.pages) : [];
+    const out: string[] = [];
+    for (const p of pages) {
+      const info = p?.imageinfo?.[0];
+      if (!info) continue;
+      if (info.mime && !/^image\/(jpeg|png|webp)$/i.test(info.mime)) continue;
+      const u = safeHttpsUrl(info.thumburl || info.url || '');
+      if (u && isAllowedDrugImageUrl(u)) out.push(u);
+    }
+    return out.slice(0, 5);
+  } catch {
+    return [];
+  }
+}
+
+function extractBrandRoot(name: string): string {
+  const words = String(name || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0600-\u06FF\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3);
+  return words[0] || '';
 }
 
 function pickBestMatch(records: DwaRecord[], query: string): DwaRecord {
@@ -390,40 +478,81 @@ export async function lookupEgyptDrugWithAI(
     const primary = pickBestMatch(dwaRecords, query);
     const active = String(primary.active || '').trim();
     const primaryId = String(primary.id ?? '');
-    const primaryNameLower = String(primary.name || '').toLowerCase();
-
-    // Fetch real Egyptian substitutes using the active ingredient (fast, non-blocking fallback)
-    let altRecords: DwaRecord[] = [];
+    const primaryName = String(primary.name || query).trim();
+    const primaryNameLower = primaryName.toLowerCase();
+    const brandRoot = extractBrandRoot(primaryName);
     const activeQuery = extractPrimaryIngredientQuery(active);
-    if (activeQuery && activeQuery.length >= 4) {
-      try {
-        altRecords = await searchDwaPrices(activeQuery);
-      } catch {
-        altRecords = [];
-      }
-    }
 
-    const seenNames = new Set<string>([primaryNameLower]);
-    const alternatives: DrugAIAlternative[] = [];
+    // Run substitutes search, brand page images, and Wikimedia Commons images IN PARALLEL for maximum speed!
+    const [altRes, pageImgsRes, wikiImgsRes] = await Promise.allSettled([
+      activeQuery && activeQuery.length >= 4 ? searchDwaPrices(activeQuery) : Promise.resolve([] as DwaRecord[]),
+      primaryId ? fetchMedPageImages(primaryId) : Promise.resolve([] as string[]),
+      fetchWikimediaImages(activeQuery || primaryName),
+    ]);
 
-    // First prefer true same-active-ingredient matches from the same company database
+    const altRecords = altRes.status === 'fulfilled' ? altRes.value : [];
+    const pageImgs = pageImgsRes.status === 'fulfilled' ? pageImgsRes.value : [];
+    const wikiImgs = wikiImgsRes.status === 'fulfilled' ? wikiImgsRes.value : [];
+
     const combinedPool = [...dwaRecords, ...altRecords];
+    const seenConcNames = new Set<string>([primaryNameLower]);
+    const concentrations: DrugAIConcentration[] = [];
+    const seenAltNames = new Set<string>([primaryNameLower]);
+    const alternatives: DrugAIAlternative[] = [];
+    const collectedImages: string[] = [];
+
+    const pushImg = (u: string) => {
+      if (!u) return;
+      if (!collectedImages.includes(u)) collectedImages.push(u);
+    };
+
+    pushImg(resolveDwaImage(primary.img));
+    for (const u of pageImgs) pushImg(u);
+
     for (const r of combinedPool) {
       const name = String(r.name || '').trim();
       const id = String(r.id ?? '');
-      if (!name || id === primaryId || seenNames.has(name.toLowerCase())) continue;
-      seenNames.add(name.toLowerCase());
-      const sameActive =
-        active && String(r.active || '').trim().toLowerCase() === active.toLowerCase();
-      alternatives.push({
-        name,
-        activeIngredient: String(r.active || '').trim().slice(0, 160),
-        priceEgp: formatPriceEgp(r.price) || '—',
-        form: r.units ? `${r.units} وحدة` : '',
-        manufacturer: String(r.company || '').trim().slice(0, 80),
-        note: sameActive ? 'مثيل بنفس المادة الفعالة' : String(r.arabic || '').trim().slice(0, 90),
-      });
-      if (alternatives.length >= 8) break;
+      if (!name || id === primaryId) continue;
+      const nameLower = name.toLowerCase();
+      const rImg = resolveDwaImage(r.img);
+      const rRoot = extractBrandRoot(name);
+
+      // Same brand family -> Concentrations / Other forms
+      if (brandRoot && brandRoot.length >= 3 && rRoot === brandRoot) {
+        if (!seenConcNames.has(nameLower) && concentrations.length < 10) {
+          seenConcNames.add(nameLower);
+          concentrations.push({
+            name,
+            priceEgp: formatPriceEgp(r.price) || '—',
+            form: r.units ? `${r.units} وحدة` : '',
+            manufacturer: String(r.company || '').trim().slice(0, 80),
+            imageUrl: rImg || undefined,
+          });
+        }
+        if (rImg && collectedImages.length < 8) pushImg(rImg);
+        continue;
+      }
+
+      // Different brand -> Alternative / Substitute
+      if (!seenAltNames.has(nameLower) && alternatives.length < 10) {
+        seenAltNames.add(nameLower);
+        const sameActive =
+          active && String(r.active || '').trim().toLowerCase() === active.toLowerCase();
+        alternatives.push({
+          name,
+          activeIngredient: String(r.active || '').trim().slice(0, 160),
+          priceEgp: formatPriceEgp(r.price) || '—',
+          form: r.units ? `${r.units} وحدة` : '',
+          manufacturer: String(r.company || '').trim().slice(0, 80),
+          note: sameActive ? 'مثيل' : String(r.arabic || '').trim().slice(0, 60),
+        });
+        if (rImg && collectedImages.length < 10) pushImg(rImg);
+      }
+    }
+
+    for (const u of wikiImgs) {
+      if (collectedImages.length >= 12) break;
+      pushImg(u);
     }
 
     const updatedDate = formatDwaDate(primary.Date_updated);
@@ -431,28 +560,25 @@ export async function lookupEgyptDrugWithAI(
     const oldPriceEgp = formatPriceEgp(primary.oldprice);
     const medUrl = primaryId ? `${DWA_BASE}/med.php?id=${primaryId}` : `${DWA_BASE}/`;
 
-    let resolvedImg = resolveDwaImage(primary.img);
-    if (!resolvedImg && primaryId) {
-      resolvedImg = await fetchMedPageImage(primaryId);
-    }
-
     const result: DrugAIInfo = {
       query,
       found: true,
-      tradeName: String(primary.name || query).trim(),
+      tradeName: primaryName,
       arabicName: String(primary.arabic || '').trim(),
       activeIngredient: active,
-      dosageForm: primary.units ? `عدد الوحدات / الشرائط بالعبوة: ${primary.units}` : '',
+      dosageForm: primary.units ? `${primary.units} وحدة` : '',
       manufacturer: String(primary.company || '').trim(),
       priceEgp,
       oldPriceEgp: oldPriceEgp && oldPriceEgp !== priceEgp ? oldPriceEgp : undefined,
       localPrice: localPrice || undefined,
-      priceUpdatedNote: updatedDate ? `آخر تحديث للسعر: ${updatedDate}` : '',
+      priceUpdatedNote: updatedDate ? `${updatedDate}` : '',
       indications: String(primary.description || '').trim(),
-      imageUrl: resolvedImg,
+      imageUrl: collectedImages[0] || '',
+      images: collectedImages,
+      concentrations,
       alternatives,
       sources: [
-        { url: medUrl, title: 'DwaPrices مصر — صفحة الصنف' },
+        { url: medUrl, title: 'DwaPrices' },
         { url: 'https://www.drugeye.pharorg.com/', title: 'Drug Eye' },
       ],
       externalLinks,
@@ -581,3 +707,357 @@ export async function lookupEgyptDrugWithAI(
     checkedAt: nowStr,
   };
 }
+
+// --- General Multimodal AI Assistant (Chat, Image/File Understanding, TTS, Transcribe) ---
+
+export type AIAccent = 'egyptian' | 'arabic';
+export type AIVoiceGender = 'male' | 'female';
+
+export interface AIChatAttachmentInput {
+  name: string;
+  mimeType: string;
+  dataBase64?: string;
+  textContent?: string;
+}
+
+export interface AIChatMessageInput {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export class AIServiceError extends Error {
+  status: number;
+  code: 'NO_KEY' | 'QUOTA' | 'BAD_INPUT' | 'UPSTREAM';
+
+  constructor(message: string, status: number, code: 'NO_KEY' | 'QUOTA' | 'BAD_INPUT' | 'UPSTREAM') {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const ALLOWED_DOC_MIMES = new Set(['application/pdf']);
+const ALLOWED_AUDIO_MIMES = new Set([
+  'audio/webm',
+  'audio/mp4',
+  'audio/m4a',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/ogg',
+  'audio/x-m4a',
+]);
+const MAX_ATTACHMENT_BASE64_LEN = 11_500_000; // ~8.5 MB binary
+
+function classifyGeminiError(err: unknown, fallbackMsg: string): AIServiceError {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  if (/429|RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(msg)) {
+    return new AIServiceError(
+      'تم الوصول للحد الأقصى المؤقت لرصيد الذكاء الاصطناعي (429). يرجى المحاولة بعد قليل أو استخدام مفتاح مدفوع من إعدادات المفاتيح.',
+      429,
+      'QUOTA'
+    );
+  }
+  if (/401|403|PERMISSION_DENIED|API_KEY_INVALID|api.?key/i.test(msg)) {
+    return new AIServiceError(
+      'مفتاح الذكاء الاصطناعي غير مضبوط أو غير صالح. يرجى التحقق منه في إعدادات المفاتيح (Settings > Secrets).',
+      403,
+      'NO_KEY'
+    );
+  }
+  return new AIServiceError(fallbackMsg, 502, 'UPSTREAM');
+}
+
+function buildGeneralChatPayload(params: {
+  messages: AIChatMessageInput[];
+  attachments?: AIChatAttachmentInput[];
+  accent?: AIAccent;
+  systemContext?: string;
+}): {
+  contentBlocks: Array<Record<string, unknown>>;
+  systemInstruction: string;
+  model: string;
+} {
+  if (!getGeminiApiKey()) {
+    throw new AIServiceError(
+      'مفتاح الذكاء الاصطناعي غير مضبوط حالياً في إعدادات النظام (Settings > Secrets).',
+      503,
+      'NO_KEY'
+    );
+  }
+
+  const rawMsgs = Array.isArray(params.messages) ? params.messages : [];
+  const trimmedMsgs = rawMsgs
+    .map((m) => ({
+      role: m?.role === 'assistant' ? ('assistant' as const) : ('user' as const),
+      text: String(m?.text || '').trim().slice(0, 12000),
+    }))
+    .filter((m) => m.text.length > 0)
+    .slice(-10);
+
+  const attachments = Array.isArray(params.attachments) ? params.attachments.slice(0, 4) : [];
+  if (trimmedMsgs.length === 0 && attachments.length === 0) {
+    throw new AIServiceError('يرجى كتابة سؤال أو إرفاق ملف أو صورة أولاً.', 400, 'BAD_INPUT');
+  }
+
+  const accent: AIAccent = params.accent === 'egyptian' ? 'egyptian' : 'arabic';
+  const dialectRule =
+    accent === 'egyptian'
+      ? 'رد بالعامية المصرية المهذبة والسريعة والمباشرة مع إبقاء المعادلات والأكواد وأسماء الأدوية بالإنجليزية الدقيقة.'
+      : 'رد بالعربية الفصحى السريعة والواضحة والمباشرة مع إبقاء المعادلات والأكواد وأسماء الأدوية بالإنجليزية الدقيقة.';
+
+  const extraCtx = String(params.systemContext || '').trim().slice(0, 400);
+  const systemInstruction = [
+    'اسمك: مساعد المحضر.',
+    'إذا سألك المستخدم "انت مين" أو "من أنت" أو "عرفني بنفسك" أو ما يشبه ذلك، قل له بوضوح: "أنا مساعد المحضر وأقدر أجاوب على أي استفسار وأساعدك في أي حاجة."',
+    'أنت مساعد فائق السرعة والدقة تجيب عن أي سؤال في العالم: المعادلات، Excel، البرمجة، الرياضيات، العلوم، الأدوية والصيدلة، الجرد والمخازن، تحليل الصور وPDF وExcel، الترجمة، وحل أي مشكلة.',
+    dialectRule,
+    'ادخل في الإجابة فوراً باختصار ووضوح بدون مقدمات طويلة. استخدم مربعات كود ``` للمعادلات أو الأكواد.',
+    extraCtx ? `السياق: ${extraCtx}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const contentBlocks: Array<Record<string, unknown>> = [];
+
+  if (trimmedMsgs.length > 1) {
+    const historyLines = trimmedMsgs
+      .slice(0, -1)
+      .map((m) => `${m.role === 'user' ? 'المستخدم' : 'مساعد المحضر'}: ${m.text}`)
+      .join('\n\n');
+    contentBlocks.push({
+      type: 'text',
+      text: `المحادثة السابقة:\n${historyLines}\n\n--- السؤال الحالي ---`,
+    });
+  }
+
+  for (const att of attachments) {
+    const name = String(att?.name || 'مرفق').trim().slice(0, 120);
+    const mime = String(att?.mimeType || '').trim().toLowerCase().split(';')[0];
+
+    if (att?.textContent && String(att.textContent).trim()) {
+      contentBlocks.push({
+        type: 'text',
+        text: `مرفق (${name}):\n${String(att.textContent).slice(0, 22000)}`,
+      });
+      continue;
+    }
+
+    const b64 = String(att?.dataBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
+    if (!b64) continue;
+    if (b64.length > MAX_ATTACHMENT_BASE64_LEN) {
+      throw new AIServiceError(`الملف "${name}" كبير جداً (الحد الأقصى 8 ميجابايت).`, 400, 'BAD_INPUT');
+    }
+
+    if (ALLOWED_IMAGE_MIMES.has(mime)) {
+      contentBlocks.push({ type: 'image', mime_type: mime, data: b64 });
+    } else if (ALLOWED_DOC_MIMES.has(mime)) {
+      contentBlocks.push({ type: 'document', mime_type: mime, data: b64 });
+    } else {
+      throw new AIServiceError(`نوع الملف "${name}" غير مدعوم.`, 400, 'BAD_INPUT');
+    }
+  }
+
+  const lastMsg = trimmedMsgs[trimmedMsgs.length - 1];
+  contentBlocks.push({
+    type: 'text',
+    text: lastMsg && lastMsg.role === 'user' ? lastMsg.text : 'حلل المرفقات.',
+  });
+
+  // Fastest low-latency model with minimal thinking for instant responses!
+  return { contentBlocks, systemInstruction, model: 'gemini-3.5-flash-lite' };
+}
+
+export async function runGeneralAIChat(params: {
+  messages: AIChatMessageInput[];
+  attachments?: AIChatAttachmentInput[];
+  accent?: AIAccent;
+  systemContext?: string;
+}): Promise<{ reply: string; model: string }> {
+  const { contentBlocks, systemInstruction, model } = buildGeneralChatPayload(params);
+  try {
+    const interaction = await ai.interactions.create({
+      model,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      input: contentBlocks as any,
+      system_instruction: systemInstruction,
+      generation_config: { thinking_level: 'minimal' },
+      store: false,
+    });
+    const reply = (interaction.output_text || '').trim();
+    if (!reply) {
+      throw new AIServiceError('لم يصل رد نصي من مساعد المحضر.', 502, 'UPSTREAM');
+    }
+    return { reply, model };
+  } catch (err) {
+    if (err instanceof AIServiceError) throw err;
+    throw classifyGeminiError(err, 'تعذر الحصول على رد حالياً. حاول مرة أخرى.');
+  }
+}
+
+export async function streamGeneralAIChat(
+  params: {
+    messages: AIChatMessageInput[];
+    attachments?: AIChatAttachmentInput[];
+    accent?: AIAccent;
+    systemContext?: string;
+  },
+  onDelta: (chunk: string) => void
+): Promise<{ reply: string; model: string }> {
+  const { contentBlocks, systemInstruction, model } = buildGeneralChatPayload(params);
+  let fullReply = '';
+  try {
+    const stream = await ai.interactions.create({
+      model,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      input: contentBlocks as any,
+      system_instruction: systemInstruction,
+      generation_config: { thinking_level: 'minimal' },
+      stream: true,
+      store: false,
+    });
+    for await (const event of stream) {
+      if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
+        fullReply += event.delta.text;
+        onDelta(event.delta.text);
+      }
+    }
+    return { reply: fullReply.trim(), model };
+  } catch (err) {
+    if (err instanceof AIServiceError) throw err;
+    throw classifyGeminiError(err, 'تعذر الاتصال بمساعد المحضر حالياً.');
+  }
+}
+
+export async function synthesizeAISpeech(params: {
+  text: string;
+  gender?: AIVoiceGender;
+  accent?: AIAccent;
+}): Promise<{ audioBase64: string; mimeType: string }> {
+  if (!getGeminiApiKey()) {
+    throw new AIServiceError(
+      'مفتاح الذكاء الاصطناعي غير مضبوط حالياً في إعدادات النظام.',
+      503,
+      'NO_KEY'
+    );
+  }
+
+  // Strip markdown & cap concisely for ultra-fast TTS playback startup
+  const cleanText = String(params.text || '')
+    .replace(/```[\s\S]*?```/g, ' تم عرض الكود على الشاشة. ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/#{1,6}\s*/g, '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 680);
+
+  if (!cleanText) {
+    throw new AIServiceError('لا يوجد نص لتحويله إلى صوت.', 400, 'BAD_INPUT');
+  }
+
+  const gender: AIVoiceGender = params.gender === 'female' ? 'female' : 'male';
+  const accent: AIAccent = params.accent === 'egyptian' ? 'egyptian' : 'arabic';
+  const voice = gender === 'male' ? 'Charon' : 'Kore';
+  const language = accent === 'egyptian' ? 'ar-EG' : 'ar-XA';
+  const style =
+    accent === 'egyptian'
+      ? gender === 'male'
+        ? 'Natural, friendly, clear Egyptian Arabic male assistant voice'
+        : 'Natural, warm, clear Egyptian Arabic female assistant voice'
+      : gender === 'male'
+        ? 'Clear, articulate Modern Standard Arabic male assistant voice'
+        : 'Clear, articulate Modern Standard Arabic female assistant voice';
+
+  try {
+    const interaction = await audioAi.interactions.create({
+      model: 'gemini-3.8-flash-lite-tts',
+      input: [
+        {
+          type: 'text',
+          text: cleanText,
+          annotations: [
+            {
+              type: 'speech_metadata',
+              style,
+            },
+          ],
+        },
+      ],
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [
+          {
+            language,
+            voice,
+          },
+        ],
+      },
+      store: false,
+    });
+    const audio = interaction.output_audio;
+    if (!audio?.data) {
+      throw new AIServiceError('تعذر توليد الصوت لهذه الرسالة حالياً.', 502, 'UPSTREAM');
+    }
+    return { audioBase64: audio.data, mimeType: audio.mime_type || 'audio/wav' };
+  } catch (err) {
+    if (err instanceof AIServiceError) throw err;
+    throw classifyGeminiError(err, 'تعذر تشغيل النطق الصوتي بالذكاء الاصطناعي حالياً.');
+  }
+}
+
+export async function transcribeAIAudio(params: {
+  dataBase64: string;
+  mimeType: string;
+  accent?: AIAccent;
+}): Promise<{ text: string }> {
+  if (!getGeminiApiKey()) {
+    throw new AIServiceError(
+      'مفتاح الذكاء الاصطناعي غير مضبوط حالياً في إعدادات النظام.',
+      503,
+      'NO_KEY'
+    );
+  }
+
+  const rawMime = String(params.mimeType || 'audio/webm').trim().toLowerCase().split(';')[0];
+  const mime = ALLOWED_AUDIO_MIMES.has(rawMime) ? rawMime : 'audio/webm';
+  const b64 = String(params.dataBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
+  if (!b64) {
+    throw new AIServiceError('لم يتم استقبال أي تسجيل صوتي.', 400, 'BAD_INPUT');
+  }
+  if (b64.length > MAX_ATTACHMENT_BASE64_LEN) {
+    throw new AIServiceError('التسجيل الصوتي طويل جداً.', 400, 'BAD_INPUT');
+  }
+
+  const hint =
+    params.accent === 'egyptian'
+      ? 'Transcribe this Egyptian Arabic (with any English technical/medical words) audio accurately into plain text only.'
+      : 'Transcribe this Arabic (with any English technical/medical words) audio accurately into plain text only.';
+
+  try {
+    const interaction = await audioAi.interactions.create({
+      model: 'gemini-3.5-transcribe',
+      input: [
+        {
+          type: 'audio',
+          data: b64,
+          mime_type: mime,
+        },
+        {
+          type: 'text',
+          text: hint,
+        },
+      ],
+      store: false,
+    });
+    const text = (interaction.output_text || '').trim();
+    return { text };
+  } catch (err) {
+    if (err instanceof AIServiceError) throw err;
+    throw classifyGeminiError(err, 'تعذر تحويل الصوت إلى نص حالياً.');
+  }
+}
+

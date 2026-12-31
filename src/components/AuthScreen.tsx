@@ -85,7 +85,7 @@ export function AuthScreen({
   }
 
   const resolvedLogo = logoUrl && logoUrl.trim() ? logoUrl : OFFICIAL_LOGO_PATH;
-  const resolvedBrand = brandName && brandName.trim() ? brandName : 'ibnsina pharma';
+  const resolvedBrand = brandName && brandName.trim() ? brandName : 'المحضر';
   const isOwnerMode = roleTab === 'owner';
 
   return (

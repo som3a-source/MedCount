@@ -576,6 +576,14 @@ export interface DrugAIAlternative {
   note: string;
 }
 
+export interface DrugAIConcentration {
+  name: string;
+  priceEgp: string;
+  form?: string;
+  manufacturer?: string;
+  imageUrl?: string;
+}
+
 export interface DrugAIInfo {
   query: string;
   found: boolean;
@@ -590,6 +598,8 @@ export interface DrugAIInfo {
   priceUpdatedNote: string;
   indications: string;
   imageUrl: string;
+  images?: string[];
+  concentrations?: DrugAIConcentration[];
   alternatives: DrugAIAlternative[];
   sources: { url: string; title?: string }[];
   externalLinks?: { label: string; url: string }[];
@@ -600,6 +610,7 @@ export interface DrugAIInfo {
 
 export interface AppSettings {
   brandName: string;
+  brandNameEn?: string;
   companyName: string;
   branchName: string;
   companyLogo: string;
@@ -617,8 +628,9 @@ export interface AppSettings {
 export const OFFICIAL_LOGO_PATH = '/ibn-sina-logo.jpg';
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
-  brandName: 'ibnsina pharma',
-  companyName: 'ibnsina pharma',
+  brandName: 'المحضر',
+  brandNameEn: 'Al-Mohader',
+  companyName: 'المحضر',
   branchName: '',
   companyLogo: '',
   accentTheme: 'indigo',
