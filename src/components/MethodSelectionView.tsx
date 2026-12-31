@@ -99,12 +99,16 @@ export function MethodSelectionView({
             <span>الرئيسية</span>
           </button>
           <div className="hidden sm:flex flex-col items-center shrink-0 leading-none">
-            <img
-              src={logoUrl || OFFICIAL_LOGO_PATH}
-              alt="ibnsina pharma"
-              className="h-9 w-auto max-w-[170px] object-contain shrink-0"
-            />
-            <span className="text-[11px] font-extrabold text-[#2E3A87] leading-none mt-0.5">المحضر</span>
+            <div className="h-[34px] flex items-center justify-center overflow-hidden">
+              <img
+                src={logoUrl || OFFICIAL_LOGO_PATH}
+                alt="ibnsina pharma"
+                className="h-[50px] w-auto max-w-[170px] object-contain shrink-0"
+              />
+            </div>
+            <span className="text-[11px] font-extrabold text-[#2E3A87] leading-none tracking-wide" dir="ltr">
+              Al-Mohader
+            </span>
           </div>
           <h1 className="text-sm sm:text-base font-bold text-slate-900 truncate">
             اختيار نطاق وطريقة الجرد

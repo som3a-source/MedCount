@@ -2,74 +2,143 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Boxes,
   CopyCheck,
-  Download,
   FileSearch,
+  FileSpreadsheet,
   Layers,
-  MapPinOff,
   RefreshCw,
   Search,
 } from 'lucide-react';
 import type { CycleInfo, UploadDiagnostics } from '../shared/types.ts';
-import { apiFetch, formatNum } from '../lib/api.ts';
+import { apiFetch, formatNum, getAuthToken } from '../lib/api.ts';
 
 export type DiagTab = 'multiShelf' | 'multiStock' | 'noLocation' | 'similarInLine';
 
-function exportDiagnosticsCsv(diag: UploadDiagnostics, kind: DiagTab) {
-  const esc = (v: string | number) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  let lines: string[] = [];
-  let fileName = 'diagnostics.csv';
-  if (kind === 'multiShelf') {
-    fileName = 'multi_shelf_locations.csv';
-    lines = ['الكود,اسم الصنف,عدد المواقع,الإجمالي,المواقع والكميات'];
-    for (const it of diag.multiShelf) {
-      lines.push(
-        [
-          esc(it.code),
-          esc(it.name),
-          it.locations.length,
-          it.totalQty,
-          esc(it.locations.map((l) => `${l.location} (${l.qty})`).join(' | ')),
-        ].join(',')
-      );
-    }
-  } else if (kind === 'multiStock') {
-    fileName = 'multi_stock_locations.csv';
-    lines = ['الكود,اسم الصنف,عدد المواقع,الإجمالي,المواقع والكميات'];
-    for (const it of diag.multiStock) {
-      lines.push(
-        [
-          esc(it.code),
-          esc(it.name),
-          it.locations.length,
-          it.totalQty,
-          esc(it.locations.map((l) => `${l.location} (${l.qty})`).join(' | ')),
-        ].join(',')
-      );
-    }
-  } else if (kind === 'noLocation') {
-    fileName = 'items_without_location.csv';
-    lines = ['الصف,الكود,اسم الصنف,الكمية'];
-    for (const it of diag.noLocation) {
-      lines.push([it.row, esc(it.code), esc(it.name), it.qty].join(','));
-    }
-  } else {
-    fileName = 'similar_names_in_line.csv';
-    lines = ['اللاين,المقطع,الكود,اسم الصنف,الموقع,الكمية'];
-    for (const grp of diag.similarInLine) {
-      for (const it of grp.items) {
-        lines.push([esc(grp.line), esc(grp.root), esc(it.code), esc(it.name), esc(it.location), it.qty].join(','));
+async function exportDiagnosticsExcel(
+  diag: UploadDiagnostics,
+  kind: DiagTab,
+  cycleId?: number
+) {
+  // Prefer server-side RTL .xlsx generation when cycle is saved
+  if (cycleId) {
+    try {
+      const token = getAuthToken();
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`/api/cycle/diagnostics/export?id=${cycleId}&kind=${kind}`, {
+        credentials: 'include',
+        headers,
+      });
+      if (res.ok) {
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download =
+          kind === 'similarInLine'
+            ? 'transfer_suggestions_5chars.xlsx'
+            : kind === 'multiShelf'
+              ? 'multi_shelf_locations.xlsx'
+              : kind === 'multiStock'
+                ? 'multi_stock_locations.xlsx'
+                : 'items_without_location.xlsx';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        return;
       }
+    } catch {
+      // fall through to client-side Excel generation
     }
   }
-  const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+
+  // Client-side Excel (.xlsx) fallback for staged uploads before import
+  const XLSX = await import('xlsx');
+  let sheetName = 'تحليل';
+  let fileName = 'diagnostics.xlsx';
+  let aoa: (string | number)[][] = [];
+
+  if (kind === 'multiShelf') {
+    sheetName = 'تعدد الشلف';
+    fileName = 'multi_shelf_locations.xlsx';
+    aoa = [
+      ['كود الصنف', 'اسم الصنف', 'عدد المواقع', 'الإجمالي', 'المواقع والكميات'],
+      ...diag.multiShelf.map((it) => [
+        it.code,
+        it.name,
+        it.locations.length,
+        it.totalQty,
+        it.locations.map((l) => `${l.location} (${l.qty})`).join(' | '),
+      ]),
+    ];
+  } else if (kind === 'multiStock') {
+    sheetName = 'تعدد الاستوك';
+    fileName = 'multi_stock_locations.xlsx';
+    aoa = [
+      ['كود الصنف', 'اسم الصنف', 'عدد المواقع', 'الإجمالي', 'المواقع والكميات'],
+      ...diag.multiStock.map((it) => [
+        it.code,
+        it.name,
+        it.locations.length,
+        it.totalQty,
+        it.locations.map((l) => `${l.location} (${l.qty})`).join(' | '),
+      ]),
+    ];
+  } else if (kind === 'noLocation') {
+    sheetName = 'بدون لوكيشن';
+    fileName = 'items_without_location.xlsx';
+    aoa = [
+      ['الصف', 'كود الصنف', 'اسم الصنف', 'الكمية'],
+      ...diag.noLocation.map((it) => [it.row, it.code, it.name, it.qty]),
+    ];
+  } else {
+    sheetName = 'اقتراحات النقل';
+    fileName = 'transfer_suggestions_5chars.xlsx';
+    aoa = [
+      [
+        'اللاين الحالي',
+        'المقطع المتشابه',
+        'كود الصنف',
+        'اسم الصنف',
+        'اللوكيشن الحالي',
+        'الكمية',
+        'الإجراء',
+        'اللوكيشن المقترح (5 خانات)',
+        'بدائل أخرى',
+      ],
+    ];
+    for (const grp of diag.similarInLine) {
+      const suggList = (grp.suggestedLines?.length
+        ? grp.suggestedLines
+        : grp.suggestedLine
+          ? [grp.suggestedLine]
+          : []
+      ).filter((l) => l.length === 5);
+      grp.items.forEach((it, idx) => {
+        const keepAnchor = idx === 0;
+        const targetLine = keepAnchor || suggList.length === 0 ? '' : suggList[(idx - 1) % suggList.length];
+        const otherSugg = keepAnchor ? '' : suggList.filter((l) => l !== targetLine).join(' | ');
+        aoa.push([
+          grp.line,
+          grp.root,
+          it.code,
+          it.name,
+          it.location,
+          it.qty,
+          keepAnchor ? 'يبقى في اللاين' : targetLine ? 'نقل' : '—',
+          targetLine,
+          otherSugg,
+        ]);
+      });
+    }
+  }
+
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = aoa[0].map((h) => ({ wch: Math.max(14, Math.min(36, String(h).length + 6)) }));
+  ws['!dir'] = 'rtl';
+  XLSX.utils.book_append_sheet(wb, ws, sheetName);
+  XLSX.writeFile(wb, fileName);
 }
 
 function pickInitialTab(diag: UploadDiagnostics): DiagTab | null {
@@ -84,13 +153,16 @@ export function FileDiagnosticsPanel({
   diagnostics,
   defaultOpen = true,
   maxHeightClass = 'max-h-[420px]',
+  cycleId,
 }: {
   diagnostics: UploadDiagnostics;
   defaultOpen?: boolean;
   maxHeightClass?: string;
+  cycleId?: number;
 }) {
   const [diagTab, setDiagTab] = useState<DiagTab | null>(() => (defaultOpen ? pickInitialTab(diagnostics) : null));
   const [filter, setFilter] = useState('');
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     if (defaultOpen) {
@@ -154,6 +226,15 @@ export function FileDiagnosticsPanel({
     [diagnostics.similarInLine, q]
   );
 
+  async function handleExport(kind: DiagTab) {
+    setExporting(true);
+    try {
+      await exportDiagnosticsExcel(diagnostics, kind, cycleId);
+    } finally {
+      setExporting(false);
+    }
+  }
+
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
@@ -179,7 +260,7 @@ export function FileDiagnosticsPanel({
               id: 'noLocation',
               label: 'بدون لوكيشن',
               count: diagnostics.noLocationCount,
-              icon: MapPinOff,
+              icon: MapPinOffIcon,
               activeCls: 'border-rose-600 bg-rose-50 text-rose-900 ring-2 ring-rose-500/20',
               warnCls: 'border-rose-200 bg-rose-50/50 text-rose-900 hover:bg-rose-50',
             },
@@ -245,11 +326,12 @@ export function FileDiagnosticsPanel({
               </div>
               <button
                 type="button"
-                onClick={() => exportDiagnosticsCsv(diagnostics, diagTab)}
-                className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-bold text-slate-800 cursor-pointer"
+                disabled={exporting}
+                onClick={() => void handleExport(diagTab)}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-[11px] font-bold text-white cursor-pointer disabled:opacity-50"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>CSV</span>
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>{diagTab === 'similarInLine' ? 'شيت اقتراحات النقل (Excel)' : 'تصدير Excel'}</span>
               </button>
             </div>
           </div>
@@ -336,42 +418,97 @@ export function FileDiagnosticsPanel({
                 <div className="p-6 text-center text-xs font-semibold text-emerald-700">لا يوجد</div>
               ) : (
                 <div className="divide-y divide-slate-200">
-                  {filteredSimilar.map((grp, gIdx) => (
-                    <div key={`${grp.line}-${grp.root}-${gIdx}`} className="p-2.5 space-y-1.5">
-                      <div className="flex items-center gap-2 text-xs">
-                        <span className="px-2 py-0.5 rounded bg-[#2E3A87] text-white font-mono font-bold ltr-code">
-                          {grp.line}
-                        </span>
-                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 font-bold">
-                          {grp.root}
-                        </span>
-                        <span className="text-[11px] font-bold text-slate-500">({grp.items.length})</span>
+                  {filteredSimilar.map((grp, gIdx) => {
+                    const suggList = (grp.suggestedLines?.length
+                      ? grp.suggestedLines
+                      : grp.suggestedLine
+                        ? [grp.suggestedLine]
+                        : []
+                    ).filter((l) => l.length === 5);
+
+                    return (
+                      <div key={`${grp.line}-${grp.root}-${gIdx}`} className="p-2.5 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="px-2 py-0.5 rounded bg-[#2E3A87] text-white font-mono font-bold ltr-code">
+                            {grp.line}
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 font-bold">
+                            {grp.root}
+                          </span>
+                          <span className="text-[11px] font-bold text-slate-500">({grp.items.length})</span>
+                          {suggList.length > 0 && (
+                            <span
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono font-bold ltr-code"
+                              dir="ltr"
+                            >
+                              <span>→</span>
+                              <span>{suggList.slice(0, 3).join(' / ')}</span>
+                            </span>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                          {grp.items.map((it, idx) => {
+                            const suggestedTarget =
+                              idx > 0 && suggList.length > 0 ? suggList[(idx - 1) % suggList.length] : '';
+                            return (
+                              <div
+                                key={`${grp.line}-${grp.root}-${it.code}-${it.location}`}
+                                className="px-2.5 py-2 rounded-lg border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 text-[11px]"
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-bold text-slate-900 truncate">{it.name}</div>
+                                  <div className="flex items-center gap-2 mt-0.5">
+                                    <span className="font-mono text-[#2E3A87] ltr-code text-[10px] font-bold">
+                                      {it.code}
+                                    </span>
+                                    {suggestedTarget && (
+                                      <span
+                                        className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono font-bold text-[10px] ltr-code"
+                                        dir="ltr"
+                                      >
+                                        → {suggestedTarget}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                                <div className="text-left shrink-0 font-mono font-bold" dir="ltr">
+                                  <div className="text-slate-800">{it.location}</div>
+                                  <div className="text-[10px] text-slate-500">{formatNum(it.qty, 0)}</div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
                       </div>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
-                        {grp.items.map((it) => (
-                          <div
-                            key={`${grp.line}-${it.code}-${it.location}`}
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 text-[11px]"
-                          >
-                            <div className="min-w-0">
-                              <div className="font-bold text-slate-900 truncate">{it.name}</div>
-                              <div className="font-mono text-[#2E3A87] ltr-code text-[10px]">{it.code}</div>
-                            </div>
-                            <div className="text-left shrink-0 font-mono font-bold" dir="ltr">
-                              <div className="text-slate-800">{it.location}</div>
-                              <div className="text-[10px] text-slate-500">{formatNum(it.qty, 0)}</div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ))}
           </div>
         </div>
       )}
     </div>
+  );
+}
+
+// Inline icon alias to keep imports minimal
+function MapPinOffIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <path d="M12.75 7.09a3 3 0 0 1 2.16 2.16" />
+      <path d="M17.072 17.072c-1.634 2.17-3.527 3.912-4.471 4.727a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 1.432-4.568" />
+      <path d="m2 2 20 20" />
+      <path d="M8.475 2.818A8 8 0 0 1 20 10c0 1.183-.31 2.377-.81 3.533" />
+      <path d="M9.13 9.13a3 3 0 0 0 3.74 3.74" />
+    </svg>
   );
 }
 
@@ -444,7 +581,12 @@ export function FileDiagnosticsView({ cycleInfo }: { cycleInfo: CycleInfo | null
           <RefreshCw className="w-6 h-6 text-[#2E3A87] animate-spin mx-auto" />
         </div>
       ) : diag ? (
-        <FileDiagnosticsPanel diagnostics={diag} defaultOpen maxHeightClass="max-h-[62vh]" />
+        <FileDiagnosticsPanel
+          diagnostics={diag}
+          defaultOpen
+          maxHeightClass="max-h-[62vh]"
+          cycleId={cycleInfo.cycle.id}
+        />
       ) : null}
     </div>
   );

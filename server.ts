@@ -45,6 +45,7 @@ import {
   writeAudit,
 } from './server/db.ts';
 import {
+  buildDiagnosticsExcelBuffer,
   buildExcelReportBuffer,
   buildTemplateWorkbook,
   computeDiagnosticsFromItems,
@@ -443,6 +444,83 @@ app.get('/api/cycle/diagnostics', requireAuth, (req: AuthedRequest, res) => {
     if (diagnosticsCache.size > 16) diagnosticsCache.clear();
     diagnosticsCache.set(cacheKey, { ts: Date.now(), data });
     res.json(data);
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.get('/api/cycle/diagnostics/export', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const cycleId = Number(req.query.id);
+    if (!Number.isFinite(cycleId) || cycleId <= 0) {
+      res.status(400).json({ error: 'رقم الدورة غير صالح' });
+      return;
+    }
+    const rawKind = String(req.query.kind || 'similarInLine');
+    const kind: 'multiShelf' | 'multiStock' | 'noLocation' | 'similarInLine' =
+      rawKind === 'multiShelf' || rawKind === 'multiStock' || rawKind === 'noLocation'
+        ? rawKind
+        : 'similarInLine';
+    const settings = getAppSettings();
+    const zonesKey = JSON.stringify(settings.zones || []);
+    const cacheKey = `${cycleId}|${zonesKey}`;
+    let diag = diagnosticsCache.get(cacheKey)?.data;
+    if (!diag) {
+      const rows = db
+        .prepare('SELECT row, code, name, location, qty FROM rows WHERE cycle = ? ORDER BY row ASC')
+        .all(cycleId) as { row: number; code: string; name: string; location: string; qty: string }[];
+      diag = computeDiagnosticsFromItems(rows, settings.zones);
+      if (diagnosticsCache.size > 16) diagnosticsCache.clear();
+      diagnosticsCache.set(cacheKey, { ts: Date.now(), data: diag });
+    }
+    const { buffer, filename } = buildDiagnosticsExcelBuffer(diag, kind);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(buffer);
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.post('/api/items/stock-locations', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const cycleId = Number(req.body?.cycleId);
+    const rawCodes = Array.isArray(req.body?.codes) ? req.body.codes : [];
+    const codes = Array.from(
+      new Set<string>(
+        rawCodes
+          .map((c: unknown) => String(c || '').trim())
+          .filter((c: string) => c.length > 0 && c !== '—')
+          .slice(0, 500)
+      )
+    );
+    if (!Number.isFinite(cycleId) || cycleId <= 0 || codes.length === 0) {
+      res.json({ stockMap: {}, shelfMap: {} });
+      return;
+    }
+    const zones = getAppSettings().zones;
+    const placeholders = codes.map(() => '?').join(',');
+    const rows = db
+      .prepare(`SELECT code, location FROM rows WHERE cycle = ? AND TRIM(code) IN (${placeholders})`)
+      .all(cycleId, ...codes) as { code: string; location: string }[];
+    const stockMap: Record<string, string[]> = {};
+    const shelfMap: Record<string, string[]> = {};
+    for (const r of rows) {
+      const codeKey = String(r.code || '').trim().toLowerCase();
+      const loc = String(r.location || '').trim().toUpperCase();
+      if (!codeKey || !loc) continue;
+      const cls = classifyLocationZone(loc, zones);
+      if (cls.kind === 'stock') {
+        const arr = stockMap[codeKey] || [];
+        if (!arr.includes(loc)) arr.push(loc);
+        stockMap[codeKey] = arr;
+      } else if (cls.kind === 'shelf') {
+        const arr = shelfMap[codeKey] || [];
+        if (!arr.includes(loc)) arr.push(loc);
+        shelfMap[codeKey] = arr;
+      }
+    }
+    res.json({ stockMap, shelfMap });
   } catch (err) {
     handleErr(res, err, 400);
   }

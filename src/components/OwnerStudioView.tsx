@@ -620,6 +620,23 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
               />
             </label>
           </div>
+          {(draft.telegramContact?.trim() || draft.whatsappContact?.trim()) && (
+            <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+              <span className="font-bold text-slate-700">{(draft.contactLabel || 'للاستفسار كلمني').trim()}</span>
+              {draft.telegramContact?.trim() && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-50 border border-sky-200 text-[#1976A3] font-bold">
+                  <TelegramIcon className="w-4 h-4 shrink-0" />
+                  <span>تليجرام</span>
+                </span>
+              )}
+              {draft.whatsappContact?.trim() && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[#168C45] font-bold">
+                  <WhatsAppIcon className="w-4 h-4 shrink-0" />
+                  <span>واتساب</span>
+                </span>
+              )}
+            </div>
+          )}
         </div>
       </section>
       )}
@@ -1073,13 +1090,13 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
       </section>
       )}
 
-      {/* 2B. Owner Label Card Designer (14 Labels / A4) */}
+      {/* 2B. Owner Label Card Designer */}
       {activeTab === 'labels' && (
       <section className="bg-white border border-[#E5E9F0] rounded-2xl p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
             <Tag className="w-4 h-4 text-brand" />
-            <span>تخصيص كارت الليبل والباركود (14 ليبل / صفحة A4)</span>
+            <span>تخصيص كارت الليبل والباركود ({lt.labelsPerPage ?? 14} ليبل / صفحة A4)</span>
           </div>
           <button
             type="button"
@@ -1092,6 +1109,26 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">عدد الليبلات بالصفحة</span>
+            <FreeNumberInput
+              min={1}
+              max={60}
+              value={lt.labelsPerPage ?? 14}
+              onChange={(v) => updateLabelTemplate({ labelsPerPage: v })}
+              className="w-full px-3 py-2 rounded-lg border border-[#2E3A87]/40 font-mono font-bold text-[#1E2761]"
+            />
+          </label>
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">عدد الأعمدة بالصفحة</span>
+            <FreeNumberInput
+              min={1}
+              max={6}
+              value={lt.columnsPerPage ?? 2}
+              onChange={(v) => updateLabelTemplate({ columnsPerPage: v })}
+              className="w-full px-3 py-2 rounded-lg border border-[#2E3A87]/40 font-mono font-bold text-[#1E2761]"
+            />
+          </label>
           <label className="block">
             <span className="block font-semibold text-slate-600 mb-1">نوع التسطير</span>
             <select
@@ -1177,7 +1214,7 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
             />
           </label>
           <label className="block">
-            <span className="block font-semibold text-slate-600 mb-1">ارتفاع باركود اللوكيشن</span>
+            <span className="block font-semibold text-slate-600 mb-1">ارتفاع باركود الشلف</span>
             <FreeNumberInput
               min={10}
               max={90}
@@ -1187,7 +1224,7 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
             />
           </label>
           <label className="block">
-            <span className="block font-semibold text-slate-600 mb-1">عرض باركود اللوكيشن</span>
+            <span className="block font-semibold text-slate-600 mb-1">عرض باركود الشلف</span>
             <FreeNumberInput
               min={0.5}
               max={4}
@@ -1195,6 +1232,27 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
               value={lt.locBarcodeWidth}
               onChange={(v) => updateLabelTemplate({ locBarcodeWidth: v })}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
+            />
+          </label>
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">ارتفاع باركود الاستوك</span>
+            <FreeNumberInput
+              min={10}
+              max={90}
+              value={lt.stockBarcodeHeightPx ?? 20}
+              onChange={(v) => updateLabelTemplate({ stockBarcodeHeightPx: v })}
+              className="w-full px-3 py-2 rounded-lg border border-amber-300 bg-amber-50/40 font-mono font-bold"
+            />
+          </label>
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">عرض باركود الاستوك</span>
+            <FreeNumberInput
+              min={0.5}
+              max={4}
+              allowDecimal
+              value={lt.stockBarcodeWidth ?? 1.15}
+              onChange={(v) => updateLabelTemplate({ stockBarcodeWidth: v })}
+              className="w-full px-3 py-2 rounded-lg border border-amber-300 bg-amber-50/40 font-mono font-bold"
             />
           </label>
           <label className="block">
@@ -1208,13 +1266,23 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
             />
           </label>
           <label className="block">
-            <span className="block font-semibold text-slate-600 mb-1">حجم نص اللوكيشن</span>
+            <span className="block font-semibold text-slate-600 mb-1">حجم نص الشلف (px)</span>
             <FreeNumberInput
               min={6}
               max={28}
               value={lt.locationTextSizePx}
               onChange={(v) => updateLabelTemplate({ locationTextSizePx: v })}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono font-bold"
+            />
+          </label>
+          <label className="block">
+            <span className="block font-semibold text-slate-600 mb-1">حجم نص الاستوك (px)</span>
+            <FreeNumberInput
+              min={6}
+              max={28}
+              value={lt.stockTextSizePx ?? 9}
+              onChange={(v) => updateLabelTemplate({ stockTextSizePx: v })}
+              className="w-full px-3 py-2 rounded-lg border border-amber-300 bg-amber-50/40 font-mono font-bold"
             />
           </label>
           <label className="block">
@@ -1243,46 +1311,101 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
 
         <div className="pt-3 border-t border-slate-100 space-y-2 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="font-bold text-slate-800">مكان كل عنصر داخل الكارت (أعلى / وسط / أسفل / يسار / يمين)</div>
+            <div className="font-bold text-slate-800">مكان كل عنصر داخل الكارت</div>
             <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
-                onClick={() => updateLabelTemplate({ nameZone: 'top', codeZone: 'middle', locationZone: 'bottom' })}
-                className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700 cursor-pointer"
+                onClick={() =>
+                  updateLabelTemplate({
+                    showLogo: true,
+                    logoZone: 'top',
+                    logoAlign: 'left',
+                    showStockLocation: true,
+                    stockLocationZone: 'top',
+                    stockLocationAlign: 'right',
+                    nameZone: 'middle',
+                    nameAlign: 'center',
+                    codeZone: 'bottom',
+                    codeTextZone: 'bottom',
+                    codeAlign: 'left',
+                    locationZone: 'bottom',
+                    locationAlign: 'right',
+                  })
+                }
+                className="px-2.5 py-1 rounded-lg border border-[#2E3A87]/40 bg-[#E8EBF7] text-[11px] font-bold text-[#1E2761] cursor-pointer"
               >
-                فوق بعض
+                الاستوك بجانب اللوجو + اللوكيشن أسفل اليمين
               </button>
               <button
                 type="button"
-                onClick={() => updateLabelTemplate({ nameZone: 'top', codeZone: 'left', locationZone: 'right' })}
-                className="px-2.5 py-1 rounded-lg border border-[#2E3A87]/40 bg-[#E8EBF7] text-[11px] font-bold text-[#1E2761] cursor-pointer"
+                onClick={() =>
+                  updateLabelTemplate({
+                    logoZone: 'top',
+                    logoAlign: 'center',
+                    nameZone: 'top',
+                    nameAlign: 'center',
+                    locationZone: 'middle',
+                    locationAlign: 'center',
+                    stockLocationZone: 'middle',
+                    stockLocationAlign: 'center',
+                    codeZone: 'bottom',
+                    codeTextZone: 'bottom',
+                    codeAlign: 'center',
+                  })
+                }
+                className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700 cursor-pointer"
               >
-                الباركودان بجانب بعض
+                الكل بالوسط والكود أسفل
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  updateLabelTemplate({
+                    logoZone: 'top',
+                    logoAlign: 'left',
+                    nameZone: 'top',
+                    nameAlign: 'center',
+                    locationZone: 'left',
+                    locationAlign: 'center',
+                    stockLocationZone: 'right',
+                    stockLocationAlign: 'center',
+                    codeZone: 'bottom',
+                    codeTextZone: 'bottom',
+                    codeAlign: 'center',
+                  })
+                }
+                className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700 cursor-pointer"
+              >
+                الشلف والاستوك جنب بعض
               </button>
             </div>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
             {(
               [
-                ['اسم الصنف', 'showName', 'nameZone', 'nameAlign'],
-                ['باركود الكود', 'showCode', 'codeZone', 'codeAlign'],
-                ['باركود اللوكيشن', 'showLocation', 'locationZone', 'locationAlign'],
+                { label: 'الشعار (Logo)', showKey: 'showLogo', zoneKey: 'logoZone', alignKey: 'logoAlign' },
+                { label: 'اسم الصنف', showKey: 'showName', zoneKey: 'nameZone', alignKey: 'nameAlign' },
+                { label: 'باركود الكود', showKey: 'showCode', zoneKey: 'codeZone', alignKey: 'codeAlign' },
+                { label: 'رقم الكود (نص)', showKey: 'showCodeText', zoneKey: 'codeTextZone', alignKey: 'codeAlign' },
+                { label: 'باركود الشلف', showKey: 'showLocation', zoneKey: 'locationZone', alignKey: 'locationAlign' },
+                { label: 'باركود الاستوك', showKey: 'showStockLocation', zoneKey: 'stockLocationZone', alignKey: 'stockLocationAlign' },
               ] as const
-            ).map(([label, showKey, zoneKey, alignKey]) => (
-              <div key={zoneKey} className="p-3 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
+            ).map((item) => (
+              <div key={item.label} className="p-3 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
                 <label className="flex items-center gap-2 font-bold text-slate-900 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={lt[showKey]}
-                    onChange={(e) => updateLabelTemplate({ [showKey]: e.target.checked })}
+                    checked={Boolean(lt[item.showKey])}
+                    onChange={(e) => updateLabelTemplate({ [item.showKey]: e.target.checked })}
                     className="w-4 h-4 accent-[#2E3A87]"
                   />
-                  <span>{label}</span>
+                  <span>{item.label}</span>
                 </label>
                 <div className="grid grid-cols-2 gap-1.5">
                   <select
-                    value={lt[zoneKey]}
-                    onChange={(e) => updateLabelTemplate({ [zoneKey]: e.target.value as LabelZone })}
+                    value={(lt[item.zoneKey] as LabelZone) || (item.zoneKey === 'codeTextZone' ? lt.codeZone : 'bottom')}
+                    onChange={(e) => updateLabelTemplate({ [item.zoneKey]: e.target.value as LabelZone })}
                     className="px-2 py-1.5 rounded-lg border border-[#2E3A87]/40 bg-white font-bold text-[#1E2761]"
                   >
                     <option value="top">أعلى</option>
@@ -1292,18 +1415,19 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
                     <option value="right">يمين</option>
                   </select>
                   <select
-                    value={lt[alignKey]}
-                    onChange={(e) => updateLabelTemplate({ [alignKey]: e.target.value as LabelFieldAlign })}
+                    value={(lt[item.alignKey] as LabelFieldAlign) || 'center'}
+                    onChange={(e) => updateLabelTemplate({ [item.alignKey]: e.target.value as LabelFieldAlign })}
                     className="px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-bold"
                   >
-                    <option value="left">محاذاة يسار</option>
-                    <option value="center">محاذاة وسط</option>
-                    <option value="right">محاذاة يمين</option>
+                    <option value="left">يسار</option>
+                    <option value="center">وسط</option>
+                    <option value="right">يمين</option>
                   </select>
                 </div>
               </div>
             ))}
           </div>
+
           <div className="flex flex-wrap gap-2 pt-2">
             <label className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer">
               <input
@@ -1317,20 +1441,29 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
             <label className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer">
               <input
                 type="checkbox"
-                checked={lt.showLogo}
-                onChange={(e) => updateLabelTemplate({ showLogo: e.target.checked })}
-                className="w-4 h-4 accent-[#2E3A87]"
-              />
-              <span className="font-bold text-slate-800">إظهار شعار الشركة</span>
-            </label>
-            <label className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer">
-              <input
-                type="checkbox"
                 checked={lt.singleLineName}
                 onChange={(e) => updateLabelTemplate({ singleLineName: e.target.checked })}
                 className="w-4 h-4 accent-[#2E3A87]"
               />
               <span className="font-bold text-slate-800">الاسم في سطر واحد</span>
+            </label>
+            <label className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={lt.showLocationText}
+                onChange={(e) => updateLabelTemplate({ showLocationText: e.target.checked })}
+                className="w-4 h-4 accent-[#2E3A87]"
+              />
+              <span className="font-bold text-slate-800">نص الشلف</span>
+            </label>
+            <label className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={lt.showStockLocationText !== false}
+                onChange={(e) => updateLabelTemplate({ showStockLocationText: e.target.checked })}
+                className="w-4 h-4 accent-[#2E3A87]"
+              />
+              <span className="font-bold text-slate-800">نص الاستوك</span>
             </label>
           </div>
         </div>

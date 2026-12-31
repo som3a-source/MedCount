@@ -506,64 +506,88 @@ export type LabelBarcodeFormat =
   | 'DATAMATRIX';
 
 export interface LabelTemplateConfig {
+  labelsPerPage?: number;
+  columnsPerPage?: number;
   borderStyle: LabelBorderStyle;
   borderWidth: number;
   borderColor: string;
   innerDividers: boolean;
   gapMm: number;
   paddingMm: number;
+  logoZone?: LabelZone;
+  logoAlign?: LabelFieldAlign;
   nameZone: LabelZone;
   codeZone: LabelZone;
+  codeTextZone?: LabelZone;
   locationZone: LabelZone;
+  stockLocationZone?: LabelZone;
   nameAlign: LabelFieldAlign;
   codeAlign: LabelFieldAlign;
   locationAlign: LabelFieldAlign;
+  stockLocationAlign?: LabelFieldAlign;
   barcodeFormat: LabelBarcodeFormat;
   showName: boolean;
   showCode: boolean;
   showLocation: boolean;
+  showStockLocation?: boolean;
   showCodeText: boolean;
   showLocationText: boolean;
+  showStockLocationText?: boolean;
   showLogo: boolean;
   logoHeightPx: number;
   nameFontSizePx: number;
   codeTextSizePx: number;
   locationTextSizePx: number;
+  stockTextSizePx?: number;
   codeBarcodeHeightPx: number;
   codeBarcodeWidth: number;
   locBarcodeHeightPx: number;
   locBarcodeWidth: number;
+  stockBarcodeHeightPx?: number;
+  stockBarcodeWidth?: number;
   singleLineName: boolean;
 }
 
 export const DEFAULT_LABEL_TEMPLATE: LabelTemplateConfig = {
+  labelsPerPage: 14,
+  columnsPerPage: 2,
   borderStyle: 'solid',
   borderWidth: 1.5,
   borderColor: '#0f172a',
   innerDividers: true,
   gapMm: 0,
   paddingMm: 2,
-  nameZone: 'top',
-  codeZone: 'middle',
+  logoZone: 'top',
+  logoAlign: 'left',
+  nameZone: 'middle',
+  codeZone: 'bottom',
+  codeTextZone: 'bottom',
   locationZone: 'bottom',
+  stockLocationZone: 'top',
   nameAlign: 'center',
-  codeAlign: 'center',
-  locationAlign: 'center',
+  codeAlign: 'left',
+  locationAlign: 'right',
+  stockLocationAlign: 'right',
   barcodeFormat: 'CODE128',
   showName: true,
   showCode: true,
   showLocation: true,
+  showStockLocation: true,
   showCodeText: true,
   showLocationText: true,
-  showLogo: false,
+  showStockLocationText: true,
+  showLogo: true,
   logoHeightPx: 18,
   nameFontSizePx: 11,
   codeTextSizePx: 9,
   locationTextSizePx: 9,
-  codeBarcodeHeightPx: 24,
-  codeBarcodeWidth: 1.25,
-  locBarcodeHeightPx: 24,
-  locBarcodeWidth: 1.25,
+  stockTextSizePx: 9,
+  codeBarcodeHeightPx: 22,
+  codeBarcodeWidth: 1.15,
+  locBarcodeHeightPx: 22,
+  locBarcodeWidth: 1.15,
+  stockBarcodeHeightPx: 18,
+  stockBarcodeWidth: 1.05,
   singleLineName: true,
 };
 
@@ -633,6 +657,14 @@ export const OFFICIAL_LOGO_PATH = '/ibn-sina-logo.jpg';
 export function normalizeWhatsappUrl(raw?: string): string {
   const s = String(raw || '').trim();
   if (!s) return '';
+  // Convert accidental "https://201099612334" or "http://+201099612334" into a valid wa.me link
+  const protoDigits = s.match(/^https?:\/\/\+?(\d[\d\s\-()]{5,18})\/?$/i);
+  if (protoDigits) {
+    let d = protoDigits[1].replace(/[^\d]/g, '');
+    if (d.startsWith('00')) d = d.slice(2);
+    if (/^01\d{9}$/.test(d)) d = `2${d}`;
+    if (d.length >= 7 && d.length <= 15) return `https://wa.me/${d}`;
+  }
   if (/^https?:\/\//i.test(s)) {
     try {
       const u = new URL(s);
@@ -878,6 +910,8 @@ export interface UploadNoLocItem {
 export interface UploadSimilarInLineGroup {
   line: string;
   root: string;
+  suggestedLine?: string;
+  suggestedLines?: string[];
   items: { code: string; name: string; location: string; qty: number }[];
 }
 

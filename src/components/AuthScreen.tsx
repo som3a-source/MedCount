@@ -102,16 +102,18 @@ export function AuthScreen({
           <div
             onClick={handleSecretLogoTap}
             role="presentation"
-            className="w-full max-w-[270px] flex flex-col items-center justify-center gap-1 bg-white rounded-xl px-2 py-1 select-none cursor-default"
+            className="w-full max-w-[270px] flex flex-col items-center justify-center bg-white rounded-xl px-2 select-none cursor-default"
           >
-            <img
-              src={resolvedLogo}
-              alt={resolvedBrand}
-              draggable={false}
-              className="max-h-20 w-auto object-contain select-none"
-            />
-            <span className="text-lg font-extrabold text-[#2E3A87] tracking-tight leading-none">
-              المحضر
+            <div className="h-[58px] w-full flex items-center justify-center overflow-hidden">
+              <img
+                src={resolvedLogo}
+                alt={resolvedBrand}
+                draggable={false}
+                className="h-[88px] w-auto object-contain select-none"
+              />
+            </div>
+            <span className="text-base font-extrabold text-[#2E3A87] tracking-wide leading-none -mt-0.5" dir="ltr">
+              Al-Mohader
             </span>
           </div>
           {isOwnerMode && (

@@ -330,19 +330,8 @@ export function initDatabase(): void {
 
   const envOwnerPass = (process.env.OWNER_PASS || '').trim();
   const existingOwner = db.prepare('SELECT id FROM users WHERE username = ?').get('owner');
-  if (envOwnerPass) {
-    const { hash, salt } = hashPassword(envOwnerPass);
-    if (!existingOwner) {
-      db.prepare(
-        'INSERT INTO users(username, name, role, pass_hash, salt, active, can_see_sys_qty, created) VALUES(?,?,?,?,?,1,1,?)'
-      ).run('owner', 'مدير النظام', 'owner', hash, salt, nowStr());
-    } else {
-      db.prepare(
-        'UPDATE users SET pass_hash = ?, salt = ?, role = ?, active = 1, can_see_sys_qty = 1 WHERE id = ?'
-      ).run(hash, salt, 'owner', existingOwner.id);
-    }
-  } else if (!existingOwner) {
-    const { hash, salt } = hashPassword('123456');
+  if (!existingOwner) {
+    const { hash, salt } = hashPassword(envOwnerPass || '123456');
     db.prepare(
       'INSERT INTO users(username, name, role, pass_hash, salt, active, can_see_sys_qty, created) VALUES(?,?,?,?,?,1,1,?)'
     ).run('owner', 'مدير النظام', 'owner', hash, salt, nowStr());
@@ -352,19 +341,8 @@ export function initDatabase(): void {
   const existingAdmin = db.prepare('SELECT id, name FROM users WHERE username = ?').get('admin') as
     | { id: number; name?: string }
     | undefined;
-  if (envAdminPass) {
-    const { hash, salt } = hashPassword(envAdminPass);
-    if (!existingAdmin) {
-      db.prepare(
-        'INSERT INTO users(username, name, role, pass_hash, salt, active, can_see_sys_qty, created) VALUES(?,?,?,?,?,1,1,?)'
-      ).run('admin', 'أمين المخزن', 'admin', hash, salt, nowStr());
-    } else {
-      db.prepare(
-        'UPDATE users SET pass_hash = ?, salt = ?, role = ?, name = ?, active = 1, can_see_sys_qty = 1 WHERE id = ?'
-      ).run(hash, salt, 'admin', existingAdmin.name === 'الأدمن' || existingAdmin.name === 'مدير النظام' ? 'أمين المخزن' : (existingAdmin.name || 'أمين المخزن'), existingAdmin.id);
-    }
-  } else if (!existingAdmin) {
-    const { hash, salt } = hashPassword('1111');
+  if (!existingAdmin) {
+    const { hash, salt } = hashPassword(envAdminPass || '5555');
     db.prepare(
       'INSERT INTO users(username, name, role, pass_hash, salt, active, can_see_sys_qty, created) VALUES(?,?,?,?,?,1,1,?)'
     ).run('admin', 'أمين المخزن', 'admin', hash, salt, nowStr());
@@ -374,7 +352,7 @@ export function initDatabase(): void {
 
   const existingPrep = db.prepare('SELECT id FROM users WHERE username = ?').get('prep');
   if (!existingPrep) {
-    const { hash, salt } = hashPassword('2222');
+    const { hash, salt } = hashPassword('1234');
     db.prepare(
       'INSERT INTO users(username, name, role, pass_hash, salt, active, can_see_sys_qty, created) VALUES(?,?,?,?,?,1,1,?)'
     ).run('prep', 'المحضر', 'counter1', hash, salt, nowStr());
@@ -653,33 +631,45 @@ function sanitizeLabelTemplate(raw: unknown, fallback: LabelTemplateConfig): Lab
   const borderColor = /^#[0-9a-fA-F]{3,8}$/.test(colorRaw) ? colorRaw : fallback.borderColor;
 
   return {
+    labelsPerPage: Math.round(clampNum(src.labelsPerPage, fallback.labelsPerPage ?? 14, 1, 60)),
+    columnsPerPage: Math.round(clampNum(src.columnsPerPage, fallback.columnsPerPage ?? 2, 1, 6)),
     borderStyle,
     borderWidth: clampNum(src.borderWidth, fallback.borderWidth, 0.5, 5),
     borderColor,
     innerDividers: bool(src.innerDividers, fallback.innerDividers),
     gapMm: clampNum(src.gapMm, fallback.gapMm, 0, 10),
     paddingMm: clampNum(src.paddingMm, fallback.paddingMm, 0.5, 10),
+    logoZone: pickZone(src.logoZone, fallback.logoZone ?? 'top'),
+    logoAlign: pickAlign(src.logoAlign, fallback.logoAlign ?? 'center'),
     nameZone: pickZone(src.nameZone, fallback.nameZone),
     codeZone: pickZone(src.codeZone, fallback.codeZone),
+    codeTextZone: pickZone(src.codeTextZone, fallback.codeTextZone ?? pickZone(src.codeZone, fallback.codeZone)),
     locationZone: pickZone(src.locationZone, fallback.locationZone),
+    stockLocationZone: pickZone(src.stockLocationZone, fallback.stockLocationZone ?? 'middle'),
     nameAlign: pickAlign(src.nameAlign, fallback.nameAlign),
     codeAlign: pickAlign(src.codeAlign, fallback.codeAlign),
     locationAlign: pickAlign(src.locationAlign, fallback.locationAlign),
+    stockLocationAlign: pickAlign(src.stockLocationAlign, fallback.stockLocationAlign ?? 'center'),
     barcodeFormat,
     showName: bool(src.showName, fallback.showName),
     showCode: bool(src.showCode, fallback.showCode),
     showLocation: bool(src.showLocation, fallback.showLocation),
+    showStockLocation: bool(src.showStockLocation, fallback.showStockLocation ?? true),
     showCodeText: bool(src.showCodeText, fallback.showCodeText),
     showLocationText: bool(src.showLocationText, fallback.showLocationText),
+    showStockLocationText: bool(src.showStockLocationText, fallback.showStockLocationText ?? true),
     showLogo: bool(src.showLogo, fallback.showLogo),
     logoHeightPx: Math.round(clampNum(src.logoHeightPx, fallback.logoHeightPx, 8, 60)),
     nameFontSizePx: Math.round(clampNum(src.nameFontSizePx, fallback.nameFontSizePx, 6, 36)),
     codeTextSizePx: Math.round(clampNum(src.codeTextSizePx, fallback.codeTextSizePx, 6, 28)),
     locationTextSizePx: Math.round(clampNum(src.locationTextSizePx, fallback.locationTextSizePx, 6, 28)),
+    stockTextSizePx: Math.round(clampNum(src.stockTextSizePx, fallback.stockTextSizePx ?? 9, 6, 28)),
     codeBarcodeHeightPx: Math.round(clampNum(src.codeBarcodeHeightPx, fallback.codeBarcodeHeightPx, 10, 90)),
     codeBarcodeWidth: clampNum(src.codeBarcodeWidth, fallback.codeBarcodeWidth, 0.5, 4),
     locBarcodeHeightPx: Math.round(clampNum(src.locBarcodeHeightPx, fallback.locBarcodeHeightPx, 10, 90)),
     locBarcodeWidth: clampNum(src.locBarcodeWidth, fallback.locBarcodeWidth, 0.5, 4),
+    stockBarcodeHeightPx: Math.round(clampNum(src.stockBarcodeHeightPx, fallback.stockBarcodeHeightPx ?? 20, 10, 90)),
+    stockBarcodeWidth: clampNum(src.stockBarcodeWidth, fallback.stockBarcodeWidth ?? 1.15, 0.5, 4),
     singleLineName: bool(src.singleLineName, fallback.singleLineName),
   };
 }

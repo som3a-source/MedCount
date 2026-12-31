@@ -20,7 +20,9 @@ import {
   Save,
 } from 'lucide-react';
 import {
+  classifyLocationZone,
   DEFAULT_LABEL_TEMPLATE,
+  DEFAULT_ZONE_DEFINITIONS,
   OFFICIAL_LOGO_PATH,
   type AppSettings,
   type CycleInfo,
@@ -37,47 +39,41 @@ import { BarcodeSvg } from './BarcodeSvg.tsx';
 import { FreeNumberInput } from './FreeNumberInput.tsx';
 import type { Notice } from './Banner.tsx';
 
-type LabelFieldKey = 'name' | 'code' | 'location';
+type LabelFieldKey = 'logo' | 'name' | 'code' | 'codeText' | 'location' | 'stockLocation';
 
 interface LabelItem {
   id: string;
   name: string;
   code: string;
   location: string;
+  stockLocation: string;
+  stockStatus?: 'has_stock' | 'no_stock' | 'unknown';
   copies: number;
 }
 
 const STORAGE_KEY_ITEMS = 'ibnsina_label_items_v1';
-
-const LABELS_PER_PAGE = 14; // 2 columns x 7 rows = 7 left + 7 right
 const A4_PREVIEW_PX_W = 794; // 210mm @ 96dpi
 const A4_PREVIEW_PX_H = 1123; // 297mm @ 96dpi
 
-const FIELD_LABELS_AR: Record<LabelFieldKey, string> = {
-  name: 'اسم الصنف',
-  code: 'كود الصنف (باركود)',
-  location: 'اللوكيشن (باركود)',
-};
-
 const ZONE_OPTIONS: { value: LabelZone; label: string }[] = [
-  { value: 'top', label: 'أعلى (Top)' },
-  { value: 'middle', label: 'وسط (Middle)' },
-  { value: 'bottom', label: 'أسفل (Bottom)' },
-  { value: 'left', label: 'يسار (Left)' },
-  { value: 'right', label: 'يمين (Right)' },
+  { value: 'top', label: 'أعلى' },
+  { value: 'middle', label: 'وسط' },
+  { value: 'bottom', label: 'أسفل' },
+  { value: 'left', label: 'يسار' },
+  { value: 'right', label: 'يمين' },
 ];
 
 const BARCODE_FORMAT_OPTIONS: { value: LabelBarcodeFormat; label: string }[] = [
-  { value: 'CODE128', label: 'CODE 128 (قياسي)' },
-  { value: 'CODE128B', label: 'CODE 128B (نصوص وأرقام)' },
+  { value: 'CODE128', label: 'CODE 128' },
+  { value: 'CODE128B', label: 'CODE 128B' },
   { value: 'CODE39', label: 'CODE 39' },
   { value: 'CODE93', label: 'CODE 93' },
-  { value: 'PDF417', label: 'PDF417 (ثنائي الأبعاد)' },
+  { value: 'PDF417', label: 'PDF417' },
   { value: 'QRCODE', label: 'QR Code' },
-  { value: 'DATAMATRIX', label: 'DataMatrix (دوائي)' },
-  { value: 'EAN13', label: 'EAN-13 (أرقام)' },
+  { value: 'DATAMATRIX', label: 'DataMatrix' },
+  { value: 'EAN13', label: 'EAN-13' },
   { value: 'CODABAR', label: 'Codabar' },
-  { value: 'ITF', label: 'ITF (أرقام زوجية)' },
+  { value: 'ITF', label: 'ITF' },
 ];
 
 function loadSavedLabels(): LabelItem[] {
@@ -86,13 +82,24 @@ function loadSavedLabels(): LabelItem[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.slice(0, 500).map((it: Record<string, unknown>, i: number) => ({
-      id: String(it.id || `lbl_${i}`),
-      name: String(it.name || ''),
-      code: String(it.code || ''),
-      location: String(it.location || ''),
-      copies: Math.max(1, Math.min(200, Number(it.copies) || 1)),
-    }));
+    return parsed.slice(0, 500).map((it: Record<string, unknown>, i: number) => {
+      const stockLoc = String(it.stockLocation || '');
+      const status =
+        it.stockStatus === 'has_stock' || it.stockStatus === 'no_stock'
+          ? it.stockStatus
+          : stockLoc
+            ? 'has_stock'
+            : 'unknown';
+      return {
+        id: String(it.id || `lbl_${i}`),
+        name: String(it.name || ''),
+        code: String(it.code || ''),
+        location: String(it.location || ''),
+        stockLocation: stockLoc,
+        stockStatus: status,
+        copies: Math.max(1, Math.min(200, Number(it.copies) || 1)),
+      };
+    });
   } catch {
     return [];
   }
@@ -102,6 +109,29 @@ function alignClass(align: LabelFieldAlign): string {
   if (align === 'left') return 'items-start text-left';
   if (align === 'right') return 'items-end text-right';
   return 'items-center text-center';
+}
+
+function justifyStyle(align: LabelFieldAlign): 'flex-start' | 'flex-end' | 'center' {
+  if (align === 'left') return 'flex-start';
+  if (align === 'right') return 'flex-end';
+  return 'center';
+}
+
+function buildStockLookup(items: InventoryItem[], zones: ZoneDefinition[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const it of items) {
+    const code = String(it.code || '').trim().toLowerCase();
+    if (!code) continue;
+    const loc = String(it.location || '').trim().toUpperCase();
+    if (loc && classifyLocationZone(loc, zones).kind === 'stock' && !map.has(code)) {
+      map.set(code, loc);
+    }
+    if (it.merged_stock_locs && !map.has(code)) {
+      const first = String(it.merged_stock_locs).split(/[\s,;،]+/)[0]?.replace(/\(.*\)/, '').trim().toUpperCase();
+      if (first) map.set(code, first);
+    }
+  }
+  return map;
 }
 
 interface ItemLabelsViewProps {
@@ -116,12 +146,14 @@ interface ItemLabelsViewProps {
 
 export function ItemLabelsView({
   cycleInfo,
+  zones,
   companyLogo,
   labelTemplate,
   isOwner = false,
   onSettingsUpdated,
   onNotice,
 }: ItemLabelsViewProps) {
+  const effectiveZones = zones && zones.length > 0 ? zones : DEFAULT_ZONE_DEFINITIONS;
   const [tpl, setTpl] = useState<LabelTemplateConfig>(() => ({
     ...DEFAULT_LABEL_TEMPLATE,
     ...(labelTemplate || {}),
@@ -137,6 +169,7 @@ export function ItemLabelsView({
   const [mName, setMName] = useState('');
   const [mCode, setMCode] = useState('');
   const [mLoc, setMLoc] = useState('');
+  const [mStockLoc, setMStockLoc] = useState('');
   const [mCopies, setMCopies] = useState('1');
 
   // Cycle search / zone import
@@ -145,6 +178,9 @@ export function ItemLabelsView({
   const [searching, setSearching] = useState(false);
   const [zonePrefix, setZonePrefix] = useState('');
   const [loadingZone, setLoadingZone] = useState(false);
+  const [cycleStockMap, setCycleStockMap] = useState<Record<string, string[]>>({});
+  const [cycleShelfMap, setCycleShelfMap] = useState<Record<string, string[]>>({});
+  const [checkingStock, setCheckingStock] = useState(false);
 
   // Settings modal & full-screen PDF print preview
   const [showSettings, setShowSettings] = useState(false);
@@ -157,6 +193,10 @@ export function ItemLabelsView({
   // Auto-fit scaling for mobile screens
   const containerRef = useRef<HTMLDivElement>(null);
   const [fitScale, setFitScale] = useState(1);
+
+  const labelsPerPage = Math.max(1, Math.min(60, Math.round(tpl.labelsPerPage ?? 14)));
+  const columnsPerPage = Math.max(1, Math.min(6, Math.round(tpl.columnsPerPage ?? 2)));
+  const rowsPerPage = Math.max(1, Math.ceil(labelsPerPage / columnsPerPage));
 
   useEffect(() => {
     try {
@@ -196,7 +236,7 @@ export function ItemLabelsView({
     setTpl((prev) => ({ ...prev, ...patch }));
   }, []);
 
-  async function saveTemplateAsOfficial() {
+  async function saveTemplatePermanently() {
     if (!isOwner) {
       setShowSettings(false);
       return;
@@ -205,33 +245,138 @@ export function ItemLabelsView({
     try {
       const saved = await apiPut<AppSettings>('/api/settings', { labelTemplate: tpl });
       if (onSettingsUpdated) onSettingsUpdated(saved);
-      onNotice({ type: 'ok', text: 'تم حفظ إعدادات كارت الليبل رسمياً لجميع المستخدمين' });
+      onNotice({ type: 'ok', text: 'تم الحفظ بشكل دائم' });
       setShowSettings(false);
     } catch (err) {
-      onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر حفظ إعدادات الليبل' });
+      onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر الحفظ' });
     } finally {
       setSavingTpl(false);
     }
   }
 
-  function addManualLabel() {
+  const fetchStockForCodes = useCallback(
+    async (codes: string[]) => {
+      if (!cycleInfo?.cycle.id) return { stockMap: {} as Record<string, string[]>, shelfMap: {} as Record<string, string[]> };
+      const cleaned = Array.from(new Set(codes.map((c) => String(c || '').trim()).filter((c) => c && c !== '—')));
+      if (cleaned.length === 0) return { stockMap: {} as Record<string, string[]>, shelfMap: {} as Record<string, string[]> };
+      try {
+        const res = await apiPost<{
+          stockMap: Record<string, string[]>;
+          shelfMap: Record<string, string[]>;
+        }>('/api/items/stock-locations', {
+          cycleId: cycleInfo.cycle.id,
+          codes: cleaned.slice(0, 500),
+        });
+        const sm = res.stockMap || {};
+        const sh = res.shelfMap || {};
+        setCycleStockMap((prev) => ({ ...prev, ...sm }));
+        setCycleShelfMap((prev) => ({ ...prev, ...sh }));
+        return { stockMap: sm, shelfMap: sh };
+      } catch {
+        return { stockMap: {} as Record<string, string[]>, shelfMap: {} as Record<string, string[]> };
+      }
+    },
+    [cycleInfo?.cycle.id]
+  );
+
+  const syncAllQueuedStock = useCallback(async () => {
+    if (!cycleInfo?.cycle.id || labels.length === 0) return;
+    setCheckingStock(true);
+    try {
+      const codes = labels.map((l) => l.code).filter(Boolean);
+      const { stockMap, shelfMap } = await fetchStockForCodes(codes);
+      setLabels((prev) =>
+        prev.map((lb) => {
+          const ck = String(lb.code || '').trim().toLowerCase();
+          if (!ck) return lb;
+          const stocks = stockMap[ck] || [];
+          const shelves = shelfMap[ck] || [];
+          const resolvedStock = stocks[0] || lb.stockLocation || '';
+          const resolvedShelf = lb.location || shelves[0] || '';
+          return {
+            ...lb,
+            location: resolvedShelf,
+            stockLocation: stocks.length > 0 ? stocks[0] : lb.stockLocation,
+            stockStatus: resolvedStock ? 'has_stock' : 'no_stock',
+          };
+        })
+      );
+    } finally {
+      setCheckingStock(false);
+    }
+  }, [cycleInfo?.cycle.id, fetchStockForCodes, labels]);
+
+  useEffect(() => {
+    if (!cycleInfo?.cycle.id) return;
+    const unknownCodes = labels.filter((l) => l.code && (!l.stockStatus || l.stockStatus === 'unknown')).map((l) => l.code);
+    if (unknownCodes.length === 0) return;
+    let active = true;
+    (async () => {
+      const { stockMap, shelfMap } = await fetchStockForCodes(unknownCodes);
+      if (!active) return;
+      setLabels((prev) =>
+        prev.map((lb) => {
+          const ck = String(lb.code || '').trim().toLowerCase();
+          if (!ck) return lb;
+          const stocks = stockMap[ck] || [];
+          const shelves = shelfMap[ck] || [];
+          if (stocks.length > 0) {
+            return {
+              ...lb,
+              location: lb.location || shelves[0] || '',
+              stockLocation: lb.stockLocation || stocks[0],
+              stockStatus: 'has_stock',
+            };
+          }
+          if (lb.stockLocation) return { ...lb, stockStatus: 'has_stock' };
+          return { ...lb, stockStatus: 'no_stock' };
+        })
+      );
+    })();
+    return () => {
+      active = false;
+    };
+  }, [cycleInfo?.cycle.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function addManualLabel() {
     const name = mName.trim();
     const code = mCode.trim();
-    const location = mLoc.trim();
-    if (!name && !code && !location) {
-      onNotice({ type: 'warn', text: 'أدخل اسم الصنف أو الكود أو اللوكيشن على الأقل' });
+    let location = mLoc.trim().toUpperCase();
+    let stockLocation = mStockLoc.trim().toUpperCase();
+    if (!name && !code && !location && !stockLocation) {
+      onNotice({ type: 'warn', text: 'أدخل بيانات الصنف' });
       return;
+    }
+    let stockStatus: 'has_stock' | 'no_stock' | 'unknown' = stockLocation ? 'has_stock' : 'unknown';
+    if (code && cycleInfo?.cycle.id) {
+      const { stockMap, shelfMap } = await fetchStockForCodes([code]);
+      const ck = code.toLowerCase();
+      if (!stockLocation && stockMap[ck]?.[0]) {
+        stockLocation = stockMap[ck][0];
+      }
+      if (!location && shelfMap[ck]?.[0]) {
+        location = shelfMap[ck][0];
+      }
+      stockStatus = stockLocation ? 'has_stock' : 'no_stock';
     }
     const copies = Math.max(1, Math.min(200, parseInt(mCopies, 10) || 1));
     setLabels((prev) => [
-      { id: `lbl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, name, code, location, copies },
+      {
+        id: `lbl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        code,
+        location,
+        stockLocation,
+        stockStatus,
+        copies,
+      },
       ...prev,
     ]);
     setMName('');
     setMCode('');
     setMLoc('');
+    setMStockLoc('');
     setMCopies('1');
-    onNotice({ type: 'ok', text: 'تمت إضافة الليبل للقائمة' });
   }
 
   async function runCycleSearch() {
@@ -249,9 +394,10 @@ export function ItemLabelsView({
         page: 1,
         limit: 60,
       });
-      setSearchResults(res.items || []);
-      if ((res.items || []).length === 0) {
-        onNotice({ type: 'warn', text: 'لا توجد أصناف مطابقة للبحث' });
+      const items = res.items || [];
+      setSearchResults(items);
+      if (items.length > 0) {
+        void fetchStockForCodes(items.map((x) => x.code));
       }
     } catch (err) {
       onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر البحث' });
@@ -260,32 +406,73 @@ export function ItemLabelsView({
     }
   }
 
+  const searchStockMap = useMemo(
+    () => buildStockLookup(searchResults, effectiveZones),
+    [searchResults, effectiveZones]
+  );
+
+  const resolveItemLocations = useCallback(
+    (item: InventoryItem, localMap?: Map<string, string>) => {
+      const loc = String(item.location || '').trim().toUpperCase();
+      const cls = classifyLocationZone(loc, effectiveZones);
+      const ck = String(item.code || '').trim().toLowerCase();
+      const serverStocks = cycleStockMap[ck] || [];
+      const serverShelves = cycleShelfMap[ck] || [];
+      const foundStock =
+        cls.kind === 'stock'
+          ? loc
+          : serverStocks[0] || localMap?.get(ck) || searchStockMap.get(ck) || '';
+      const shelfLoc =
+        cls.kind === 'shelf'
+          ? loc
+          : serverShelves[0] || (cls.kind === 'stock' ? '' : loc);
+      return {
+        location: shelfLoc || loc,
+        stockLocation: foundStock,
+        stockStatus: (foundStock ? 'has_stock' : 'no_stock') as 'has_stock' | 'no_stock',
+      };
+    },
+    [effectiveZones, cycleStockMap, cycleShelfMap, searchStockMap]
+  );
+
   function addItemToLabels(item: InventoryItem) {
+    const resolved = resolveItemLocations(item);
     setLabels((prev) => [
       ...prev,
       {
         id: `lbl_${Date.now()}_${item.row}_${Math.random().toString(36).slice(2, 5)}`,
         name: item.name,
         code: item.code,
-        location: item.location,
+        location: resolved.location,
+        stockLocation: resolved.stockLocation,
+        stockStatus: resolved.stockStatus,
         copies: 1,
       },
     ]);
   }
 
-  function addAllSearchResults() {
+  async function addAllSearchResults() {
     if (searchResults.length === 0) return;
+    const { stockMap, shelfMap } = await fetchStockForCodes(searchResults.map((x) => x.code));
     setLabels((prev) => [
       ...prev,
-      ...searchResults.map((item, i) => ({
-        id: `lbl_${Date.now()}_${i}_${item.row}`,
-        name: item.name,
-        code: item.code,
-        location: item.location,
-        copies: 1,
-      })),
+      ...searchResults.map((item, i) => {
+        const loc = String(item.location || '').trim().toUpperCase();
+        const cls = classifyLocationZone(loc, effectiveZones);
+        const ck = String(item.code || '').trim().toLowerCase();
+        const foundStock = cls.kind === 'stock' ? loc : stockMap[ck]?.[0] || searchStockMap.get(ck) || '';
+        const shelfLoc = cls.kind === 'shelf' ? loc : shelfMap[ck]?.[0] || (cls.kind === 'stock' ? '' : loc);
+        return {
+          id: `lbl_${Date.now()}_${i}_${item.row}`,
+          name: item.name,
+          code: item.code,
+          location: shelfLoc || loc,
+          stockLocation: foundStock,
+          stockStatus: (foundStock ? 'has_stock' : 'no_stock') as 'has_stock' | 'no_stock',
+          copies: 1,
+        };
+      }),
     ]);
-    onNotice({ type: 'ok', text: `تمت إضافة ${searchResults.length} صنف لقائمة الليبلات` });
   }
 
   async function addWholeZone() {
@@ -299,31 +486,38 @@ export function ItemLabelsView({
         limit: 500,
       });
       const items = res.items || [];
-      if (items.length === 0) {
-        onNotice({ type: 'warn', text: `لا توجد أصناف في المنطقة ${zonePrefix}` });
-        return;
-      }
+      if (items.length === 0) return;
+      const localStockMap = buildStockLookup(items, effectiveZones);
+      const { stockMap, shelfMap } = await fetchStockForCodes(items.map((x) => x.code));
       setLabels((prev) => [
         ...prev,
-        ...items.map((item, i) => ({
-          id: `lbl_${Date.now()}_${i}_${item.row}`,
-          name: item.name,
-          code: item.code,
-          location: item.location,
-          copies: 1,
-        })),
+        ...items.map((item, i) => {
+          const loc = String(item.location || '').trim().toUpperCase();
+          const cls = classifyLocationZone(loc, effectiveZones);
+          const ck = String(item.code || '').trim().toLowerCase();
+          const foundStock =
+            cls.kind === 'stock' ? loc : stockMap[ck]?.[0] || localStockMap.get(ck) || '';
+          const shelfLoc = cls.kind === 'shelf' ? loc : shelfMap[ck]?.[0] || (cls.kind === 'stock' ? '' : loc);
+          return {
+            id: `lbl_${Date.now()}_${i}_${item.row}`,
+            name: item.name,
+            code: item.code,
+            location: shelfLoc || loc,
+            stockLocation: foundStock,
+            stockStatus: (foundStock ? 'has_stock' : 'no_stock') as 'has_stock' | 'no_stock',
+            copies: 1,
+          };
+        }),
       ]);
-      onNotice({ type: 'ok', text: `تمت إضافة ${items.length} صنف من منطقة ${zonePrefix}` });
     } catch (err) {
-      onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر تحميل أصناف المنطقة' });
+      onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر التحميل' });
     } finally {
       setLoadingZone(false);
     }
   }
 
-  // Expand copies into printable slots (14 labels per page: 7 left + 7 right)
   const expandedLabels = useMemo(() => {
-    const out: { key: string; name: string; code: string; location: string }[] = [];
+    const out: { key: string; name: string; code: string; location: string; stockLocation: string }[] = [];
     for (const item of labels) {
       const count = Math.max(1, Math.min(200, item.copies || 1));
       for (let c = 0; c < count; c++) {
@@ -332,6 +526,7 @@ export function ItemLabelsView({
           name: item.name,
           code: item.code,
           location: item.location,
+          stockLocation: item.stockLocation || '',
         });
       }
     }
@@ -341,14 +536,13 @@ export function ItemLabelsView({
   const pages = useMemo(() => {
     const out: (typeof expandedLabels[number] | null)[][] = [];
     if (expandedLabels.length === 0) return out;
-    for (let i = 0; i < expandedLabels.length; i += LABELS_PER_PAGE) {
-      const slice: (typeof expandedLabels[number] | null)[] = expandedLabels.slice(i, i + LABELS_PER_PAGE);
-      // Pad empty slots so ruled grid always prints a crisp 2 x 7 sheet (7 left + 7 right)
-      while (slice.length < LABELS_PER_PAGE) slice.push(null);
+    for (let i = 0; i < expandedLabels.length; i += labelsPerPage) {
+      const slice: (typeof expandedLabels[number] | null)[] = expandedLabels.slice(i, i + labelsPerPage);
+      while (slice.length < labelsPerPage) slice.push(null);
       out.push(slice);
     }
     return out;
-  }, [expandedLabels]);
+  }, [expandedLabels, labelsPerPage]);
 
   const totalPages = Math.max(1, pages.length);
   const safeIdx = Math.min(Math.max(0, pageIdx), Math.max(0, pages.length - 1));
@@ -362,7 +556,7 @@ export function ItemLabelsView({
   }
 
   function renderLabelCard(
-    slot: { key: string; name: string; code: string; location: string } | null,
+    slot: { key: string; name: string; code: string; location: string; stockLocation: string } | null,
     slotKey: string
   ) {
     const borderCss =
@@ -380,44 +574,65 @@ export function ItemLabelsView({
       );
     }
 
+    const codeZone = tpl.codeZone || 'bottom';
+    const codeTextZone = tpl.codeTextZone || codeZone;
+    const logoZone = tpl.logoZone || 'top';
+    const logoAlign = tpl.logoAlign || 'left';
+    const stockZone = tpl.stockLocationZone || 'top';
+    const stockAlign = tpl.stockLocationAlign || 'right';
+    const showStock = tpl.showStockLocation !== false && Boolean(slot.stockLocation?.trim());
+    const showCodeTextInline = tpl.showCodeText && tpl.showCode && codeTextZone === codeZone;
+
+    const getFieldAlign = (field: LabelFieldKey): LabelFieldAlign => {
+      if (field === 'logo') return logoAlign;
+      if (field === 'name') return tpl.nameAlign || 'center';
+      if (field === 'location') return tpl.locationAlign || 'right';
+      if (field === 'stockLocation') return stockAlign;
+      return tpl.codeAlign || 'left';
+    };
+
     const renderField = (field: LabelFieldKey, compact = false) => {
-      if (field === 'name' && !tpl.showName) return null;
-      if (field === 'code' && !tpl.showCode) return null;
-      if (field === 'location' && !tpl.showLocation) return null;
+      if (field === 'logo') {
+        if (!tpl.showLogo) return null;
+        return (
+          <div
+            key="logo"
+            dir="ltr"
+            className={`flex items-center min-w-0 shrink-0 ${compact ? 'px-0.5' : 'px-1'}`}
+            style={{ justifyContent: justifyStyle(logoAlign) }}
+          >
+            <img
+              src={resolvedLogo}
+              alt=""
+              style={{ height: `${tpl.logoHeightPx}px` }}
+              className="w-auto object-contain shrink-0"
+            />
+          </div>
+        );
+      }
 
       if (field === 'name') {
+        if (!tpl.showName) return null;
         return (
           <div
             key="name"
             dir="ltr"
             className={`w-full flex flex-col justify-center ${alignClass(tpl.nameAlign)} px-1 min-w-0`}
           >
-            <div
-              className="flex items-center gap-1.5 w-full min-w-0"
-              style={{ justifyContent: tpl.nameAlign === 'left' ? 'flex-start' : tpl.nameAlign === 'right' ? 'flex-end' : 'center' }}
+            <span
+              className={`font-extrabold text-slate-900 leading-tight max-w-full ${
+                tpl.singleLineName ? 'whitespace-nowrap overflow-hidden text-ellipsis' : 'line-clamp-2 break-words'
+              }`}
+              style={{ fontSize: `${tpl.nameFontSizePx}px` }}
             >
-              {tpl.showLogo && (
-                <img
-                  src={resolvedLogo}
-                  alt=""
-                  style={{ height: `${tpl.logoHeightPx}px` }}
-                  className="w-auto object-contain shrink-0"
-                />
-              )}
-              <span
-                className={`font-extrabold text-slate-900 leading-tight ${
-                  tpl.singleLineName ? 'whitespace-nowrap overflow-hidden text-ellipsis' : 'line-clamp-2 break-words'
-                }`}
-                style={{ fontSize: `${tpl.nameFontSizePx}px` }}
-              >
-                {slot.name || '—'}
-              </span>
-            </div>
+              {slot.name || '—'}
+            </span>
           </div>
         );
       }
 
       if (field === 'code') {
+        if (!tpl.showCode) return null;
         return (
           <div
             key="code"
@@ -430,38 +645,126 @@ export function ItemLabelsView({
               value={slot.code}
               format={tpl.barcodeFormat || 'CODE128'}
               height={tpl.codeBarcodeHeightPx}
-              width={compact ? Math.max(0.7, tpl.codeBarcodeWidth - 0.25) : tpl.codeBarcodeWidth}
-              displayValue={tpl.showCodeText}
+              width={compact ? Math.max(0.7, tpl.codeBarcodeWidth - 0.15) : tpl.codeBarcodeWidth}
+              displayValue={showCodeTextInline}
               fontSize={tpl.codeTextSizePx}
             />
           </div>
         );
       }
 
+      if (field === 'codeText') {
+        if (!tpl.showCodeText || showCodeTextInline) return null;
+        return (
+          <div
+            key="codeText"
+            dir="ltr"
+            className={`flex flex-col justify-center ${alignClass(tpl.codeAlign)} ${compact ? 'min-w-0 px-0.5' : 'w-full px-1'}`}
+          >
+            <span
+              className="font-mono font-extrabold text-slate-900 leading-none tracking-wide"
+              style={{ fontSize: `${tpl.codeTextSizePx}px` }}
+            >
+              {slot.code || '—'}
+            </span>
+          </div>
+        );
+      }
+
+      if (field === 'location') {
+        if (!tpl.showLocation) return null;
+        return (
+          <div
+            key="location"
+            dir="ltr"
+            className={`flex flex-col justify-center ${alignClass(tpl.locationAlign)} ${
+              compact ? 'min-w-0 px-0.5' : 'w-full px-1'
+            }`}
+          >
+            <BarcodeSvg
+              value={slot.location}
+              format={tpl.barcodeFormat || 'CODE128'}
+              height={tpl.locBarcodeHeightPx}
+              width={compact ? Math.max(0.7, tpl.locBarcodeWidth - 0.15) : tpl.locBarcodeWidth}
+              displayValue={tpl.showLocationText}
+              fontSize={tpl.locationTextSizePx}
+            />
+          </div>
+        );
+      }
+
+      if (field === 'stockLocation') {
+        if (!showStock) return null;
+        return (
+          <div
+            key="stockLocation"
+            dir="ltr"
+            className={`flex flex-col justify-center ${alignClass(stockAlign)} ${
+              compact ? 'min-w-0 px-0.5' : 'w-full px-1'
+            }`}
+          >
+            <BarcodeSvg
+              value={slot.stockLocation}
+              format={tpl.barcodeFormat || 'CODE128'}
+              height={tpl.stockBarcodeHeightPx ?? 18}
+              width={compact ? Math.max(0.68, (tpl.stockBarcodeWidth ?? 1.05) - 0.12) : (tpl.stockBarcodeWidth ?? 1.05)}
+              displayValue={tpl.showStockLocationText !== false}
+              fontSize={tpl.stockTextSizePx ?? 9}
+            />
+          </div>
+        );
+      }
+
+      return null;
+    };
+
+    const renderHorizontalBand = (fields: LabelFieldKey[], forceCompact = false) => {
+      if (fields.length === 0) return null;
+      if (fields.length === 1) return renderField(fields[0], forceCompact);
+
+      const leftGroup = fields.filter((f) => getFieldAlign(f) === 'left');
+      const rightGroup = fields.filter((f) => getFieldAlign(f) === 'right');
+      const centerGroup = fields.filter((f) => getFieldAlign(f) === 'center');
+
+      // When left and/or right items coexist in the same band, lay them out side-by-side in one row
+      if (leftGroup.length > 0 || rightGroup.length > 0) {
+        const inlineCenters = centerGroup.filter((f) => f !== 'name');
+        const fullWidthName = centerGroup.includes('name');
+        const compact = true;
+        return (
+          <div className="w-full flex flex-col gap-0.5 min-w-0">
+            <div className="w-full flex items-center justify-between gap-1.5 min-w-0 overflow-hidden">
+              <div className="flex flex-col items-start justify-center gap-0.5 min-w-0 shrink">
+                {leftGroup.map((f) => renderField(f, compact))}
+              </div>
+              {inlineCenters.length > 0 && (
+                <div className="flex-1 flex flex-col items-center justify-center gap-0.5 min-w-0">
+                  {inlineCenters.map((f) => renderField(f, compact))}
+                </div>
+              )}
+              <div className="flex flex-col items-end justify-center gap-0.5 min-w-0 shrink ml-auto">
+                {rightGroup.map((f) => renderField(f, compact))}
+              </div>
+            </div>
+            {fullWidthName && renderField('name', false)}
+          </div>
+        );
+      }
+
       return (
-        <div
-          key="location"
-          dir="ltr"
-          className={`flex flex-col justify-center ${alignClass(tpl.locationAlign)} ${
-            compact ? 'min-w-0 px-0.5' : 'w-full px-1'
-          }`}
-        >
-          <BarcodeSvg
-            value={slot.location}
-            format={tpl.barcodeFormat || 'CODE128'}
-            height={tpl.locBarcodeHeightPx}
-            width={compact ? Math.max(0.7, tpl.locBarcodeWidth - 0.25) : tpl.locBarcodeWidth}
-            displayValue={tpl.showLocationText}
-            fontSize={tpl.locationTextSizePx}
-          />
+        <div className="w-full flex flex-col justify-center gap-0.5 min-w-0">
+          {fields.map((f) => renderField(f, forceCompact || fields.length > 1))}
         </div>
       );
     };
 
     const visibleFields: { key: LabelFieldKey; zone: LabelZone }[] = [
+      { key: 'logo' as const, zone: logoZone, show: tpl.showLogo },
       { key: 'name' as const, zone: tpl.nameZone, show: tpl.showName },
-      { key: 'code' as const, zone: tpl.codeZone, show: tpl.showCode },
       { key: 'location' as const, zone: tpl.locationZone, show: tpl.showLocation },
+      { key: 'stockLocation' as const, zone: stockZone, show: showStock },
+      { key: 'code' as const, zone: codeZone, show: tpl.showCode },
+      { key: 'codeText' as const, zone: codeTextZone, show: tpl.showCodeText && !showCodeTextInline },
     ].filter((f) => f.show);
 
     const topFields = visibleFields.filter((f) => f.zone === 'top').map((f) => f.key);
@@ -472,41 +775,41 @@ export function ItemLabelsView({
 
     const hasSides = leftFields.length > 0 || rightFields.length > 0;
     const hasMiddleRow = hasSides || middleFields.length > 0;
-    const dividerB = tpl.innerDividers ? 'border-b border-slate-300 pb-1 mb-1' : '';
-    const dividerT = tpl.innerDividers ? 'border-t border-slate-300 pt-1 mt-1' : '';
+    const dividerB = tpl.innerDividers ? 'border-b border-slate-300 pb-0.5 mb-0.5' : '';
+    const dividerT = tpl.innerDividers ? 'border-t border-slate-300 pt-0.5 mt-0.5' : '';
 
     return (
       <div
         key={slotKey}
         dir="ltr"
-        className="bg-white box-border w-full h-full flex flex-col justify-center overflow-hidden"
+        className="bg-white box-border w-full h-full flex flex-col justify-between overflow-hidden"
         style={{
           border: borderCss,
           padding: `${tpl.paddingMm}mm`,
         }}
       >
         {topFields.length > 0 && (
-          <div className={`w-full flex flex-col justify-center gap-0.5 ${hasMiddleRow || bottomFields.length > 0 ? dividerB : ''}`}>
-            {topFields.map((f) => renderField(f, false))}
+          <div className={`w-full flex flex-col justify-center shrink-0 ${hasMiddleRow || bottomFields.length > 0 ? dividerB : ''}`}>
+            {renderHorizontalBand(topFields, false)}
           </div>
         )}
 
         {hasMiddleRow && (
-          <div className={`w-full flex items-center justify-center gap-1.5 min-w-0 ${hasSides ? 'flex-1' : ''}`}>
+          <div className="w-full flex-1 flex items-center justify-center gap-1 min-w-0 overflow-hidden">
             {leftFields.length > 0 && (
-              <div className={`flex-1 min-w-0 flex flex-col justify-center gap-1 ${tpl.innerDividers && (middleFields.length > 0 || rightFields.length > 0) ? 'border-r border-slate-300 pr-1.5' : ''}`}>
+              <div className={`flex-1 min-w-0 flex flex-col justify-center gap-0.5 ${tpl.innerDividers && (middleFields.length > 0 || rightFields.length > 0) ? 'border-r border-slate-300 pr-1' : ''}`}>
                 {leftFields.map((f) => renderField(f, true))}
               </div>
             )}
 
             {middleFields.length > 0 && (
-              <div className={`${hasSides ? 'flex-1 min-w-0' : 'w-full'} flex flex-col justify-center gap-1`}>
-                {middleFields.map((f) => renderField(f, hasSides))}
+              <div className={`${hasSides ? 'flex-1 min-w-0' : 'w-full'} flex flex-col justify-center gap-0.5`}>
+                {renderHorizontalBand(middleFields, hasSides)}
               </div>
             )}
 
             {rightFields.length > 0 && (
-              <div className={`flex-1 min-w-0 flex flex-col justify-center gap-1 ${tpl.innerDividers && (leftFields.length > 0 || middleFields.length > 0) ? 'border-l border-slate-300 pl-1.5' : ''}`}>
+              <div className={`flex-1 min-w-0 flex flex-col justify-center gap-0.5 ${tpl.innerDividers && (leftFields.length > 0 || middleFields.length > 0) ? 'border-l border-slate-300 pl-1' : ''}`}>
                 {rightFields.map((f) => renderField(f, true))}
               </div>
             )}
@@ -514,8 +817,8 @@ export function ItemLabelsView({
         )}
 
         {bottomFields.length > 0 && (
-          <div className={`w-full flex flex-col justify-center gap-0.5 ${topFields.length > 0 || hasMiddleRow ? dividerT : ''}`}>
-            {bottomFields.map((f) => renderField(f, false))}
+          <div className={`w-full flex flex-col justify-center shrink-0 mt-auto ${topFields.length > 0 || hasMiddleRow ? dividerT : ''}`}>
+            {renderHorizontalBand(bottomFields, false)}
           </div>
         )}
       </div>
@@ -533,8 +836,8 @@ export function ItemLabelsView({
           height: isPrint ? '285mm' : `${A4_PREVIEW_PX_H}px`,
           padding: '6mm',
           display: 'grid',
-          gridTemplateColumns: 'repeat(2, 1fr)',
-          gridTemplateRows: 'repeat(7, 1fr)',
+          gridTemplateColumns: `repeat(${columnsPerPage}, 1fr)`,
+          gridTemplateRows: `repeat(${rowsPerPage}, 1fr)`,
           gap: `${tpl.gapMm}mm`,
           border: tpl.borderStyle === 'none' ? '1px solid #cbd5e1' : 'none',
         }}
@@ -547,20 +850,20 @@ export function ItemLabelsView({
   }
 
   function renderSettingsModal() {
-    if (!showSettings) return null;
+    if (!showSettings || !isOwner) return null;
     return (
       <div
         className="no-print fixed inset-0 z-[70] bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-4"
         onClick={() => setShowSettings(false)}
       >
         <div
-          className="w-full max-w-2xl max-h-[90vh] bg-white rounded-2xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden"
+          className="w-full max-w-3xl max-h-[90vh] bg-white rounded-2xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50 shrink-0">
             <div className="flex items-center gap-2">
               <SlidersHorizontal className="w-4 h-4 text-[#2E3A87]" />
-              <h3 className="text-sm font-bold text-slate-900">تخطيط وتسطير الليبل (14 كارت بالصفحة)</h3>
+              <h3 className="text-sm font-bold text-slate-900">تخطيط وتسطير الليبل ({labelsPerPage} / ورقة)</h3>
             </div>
             <button
               type="button"
@@ -573,189 +876,211 @@ export function ItemLabelsView({
           </div>
 
           <div className="p-4 sm:p-5 overflow-y-auto space-y-5 text-xs">
-            {/* 1. Ruled Border Options */}
-            <div className="space-y-2.5">
-              <div className="font-bold text-slate-900">تسطير وإطار الليبل</div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-600 mb-1">نوع التسطير</span>
-                  <select
-                    value={tpl.borderStyle}
-                    onChange={(e) => updateTpl({ borderStyle: e.target.value as LabelBorderStyle })}
-                    className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
-                  >
-                    <option value="solid">خط متصل</option>
-                    <option value="dashed">متقطع للقص</option>
-                    <option value="dotted">منقط</option>
-                    <option value="none">بدون إطار</option>
-                  </select>
-                </label>
-
-                <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-600 mb-1">سُمك الخط</span>
-                  <select
-                    value={tpl.borderWidth}
-                    onChange={(e) => updateTpl({ borderWidth: Number(e.target.value) })}
-                    className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-mono font-bold"
-                  >
-                    <option value={1}>1px</option>
-                    <option value={1.5}>1.5px</option>
-                    <option value={2}>2px</option>
-                    <option value={2.5}>2.5px</option>
-                  </select>
-                </label>
-
-                <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-600 mb-1">لون التسطير</span>
-                  <select
-                    value={tpl.borderColor}
-                    onChange={(e) => updateTpl({ borderColor: e.target.value })}
-                    className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
-                  >
-                    <option value="#0f172a">أسود داكن</option>
-                    <option value="#475569">رمادي</option>
-                    <option value="#2E3A87">أزرق ابن سينا</option>
-                  </select>
-                </label>
-
-                <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-600 mb-1">المسافة بين الكروت</span>
-                  <select
-                    value={tpl.gapMm}
-                    onChange={(e) => updateTpl({ gapMm: Number(e.target.value) })}
-                    className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-mono font-bold"
-                  >
-                    <option value={0}>0mm (متلاصق)</option>
-                    <option value={1.5}>1.5mm</option>
-                    <option value={3}>3mm</option>
-                  </select>
-                </label>
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                <label className="flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={tpl.innerDividers}
-                    onChange={(e) => updateTpl({ innerDividers: e.target.checked })}
-                    className="w-4 h-4 accent-[#2E3A87]"
-                  />
-                  <span className="font-bold text-slate-800">خطوط فصل داخلية</span>
-                </label>
-                <label className="flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={tpl.showLogo}
-                    onChange={(e) => updateTpl({ showLogo: e.target.checked })}
-                    className="w-4 h-4 accent-[#2E3A87]"
-                  />
-                  <span className="font-bold text-slate-800">إظهار شعار الشركة</span>
-                </label>
-                <label className="flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={tpl.singleLineName}
-                    onChange={(e) => updateTpl({ singleLineName: e.target.checked })}
-                    className="w-4 h-4 accent-[#2E3A87]"
-                  />
-                  <span className="font-bold text-slate-800">الاسم في سطر واحد</span>
-                </label>
-              </div>
-            </div>
-
-            {/* 2. Quick Layout Presets + Barcode Format + 5-Zone Placement */}
-            <div className="space-y-2.5 pt-3 border-t border-slate-100">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="font-bold text-slate-900">توزيع جاهز ونوع الباركود</div>
-                <div className="flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => updateTpl({ nameZone: 'top', codeZone: 'middle', locationZone: 'bottom' })}
-                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
-                      tpl.nameZone === 'top' && tpl.codeZone === 'middle' && tpl.locationZone === 'bottom'
-                        ? 'border-[#2E3A87] bg-[#E8EBF7] text-[#1E2761]'
-                        : 'border-slate-300 bg-white text-slate-700'
-                    }`}
-                  >
-                    فوق بعض
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => updateTpl({ nameZone: 'top', codeZone: 'left', locationZone: 'right' })}
-                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
-                      tpl.codeZone === 'left' && tpl.locationZone === 'right'
-                        ? 'border-[#2E3A87] bg-[#E8EBF7] text-[#1E2761]'
-                        : 'border-slate-300 bg-white text-slate-700'
-                    }`}
-                  >
-                    الباركودان بجانب بعض
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => updateTpl({ codeZone: 'top', nameZone: 'middle', locationZone: 'bottom' })}
-                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
-                      tpl.codeZone === 'top' && tpl.nameZone === 'middle' && tpl.locationZone === 'bottom'
-                        ? 'border-[#2E3A87] bg-[#E8EBF7] text-[#1E2761]'
-                        : 'border-slate-300 bg-white text-slate-700'
-                    }`}
-                  >
-                    الاسم بالمنتصف
-                  </button>
-                </div>
-              </div>
-
+            {/* Sheet Grid + Border */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <label className="block">
+                <span className="block text-[11px] font-semibold text-slate-600 mb-1">عدد الليبلات بالصفحة</span>
+                <FreeNumberInput
+                  min={1}
+                  max={60}
+                  value={tpl.labelsPerPage ?? 14}
+                  onChange={(v) => updateTpl({ labelsPerPage: v })}
+                  className="w-full px-2.5 py-2 rounded-lg border border-[#2E3A87]/40 bg-white font-mono font-bold text-[#1E2761]"
+                />
+              </label>
+              <label className="block">
+                <span className="block text-[11px] font-semibold text-slate-600 mb-1">عدد الأعمدة</span>
+                <FreeNumberInput
+                  min={1}
+                  max={6}
+                  value={tpl.columnsPerPage ?? 2}
+                  onChange={(v) => updateTpl({ columnsPerPage: v })}
+                  className="w-full px-2.5 py-2 rounded-lg border border-[#2E3A87]/40 bg-white font-mono font-bold text-[#1E2761]"
+                />
+              </label>
+              <label className="block">
+                <span className="block text-[11px] font-semibold text-slate-600 mb-1">نوع التسطير</span>
+                <select
+                  value={tpl.borderStyle}
+                  onChange={(e) => updateTpl({ borderStyle: e.target.value as LabelBorderStyle })}
+                  className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+                >
+                  <option value="solid">خط متصل</option>
+                  <option value="dashed">متقطع</option>
+                  <option value="dotted">منقط</option>
+                  <option value="none">بدون إطار</option>
+                </select>
+              </label>
+              <label className="block">
+                <span className="block text-[11px] font-semibold text-slate-600 mb-1">سُمك الخط</span>
+                <FreeNumberInput
+                  min={0.5}
+                  max={5}
+                  allowDecimal
+                  value={tpl.borderWidth}
+                  onChange={(v) => updateTpl({ borderWidth: v })}
+                  className="w-full px-2.5 py-2 rounded-lg border border-slate-300 font-mono font-bold"
+                />
+              </label>
+              <label className="block">
+                <span className="block text-[11px] font-semibold text-slate-600 mb-1">لون التسطير</span>
+                <select
+                  value={tpl.borderColor}
+                  onChange={(e) => updateTpl({ borderColor: e.target.value })}
+                  className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+                >
+                  <option value="#0f172a">أسود</option>
+                  <option value="#475569">رمادي</option>
+                  <option value="#2E3A87">أزرق</option>
+                </select>
+              </label>
+              <label className="block">
+                <span className="block text-[11px] font-semibold text-slate-600 mb-1">المسافة (mm)</span>
+                <FreeNumberInput
+                  min={0}
+                  max={10}
+                  allowDecimal
+                  value={tpl.gapMm}
+                  onChange={(v) => updateTpl({ gapMm: v })}
+                  className="w-full px-2.5 py-2 rounded-lg border border-slate-300 font-mono font-bold"
+                />
+              </label>
+              <label className="block">
+                <span className="block text-[11px] font-semibold text-slate-600 mb-1">الحشوة (mm)</span>
+                <FreeNumberInput
+                  min={0.5}
+                  max={10}
+                  allowDecimal
+                  value={tpl.paddingMm}
+                  onChange={(v) => updateTpl({ paddingMm: v })}
+                  className="w-full px-2.5 py-2 rounded-lg border border-slate-300 font-mono font-bold"
+                />
+              </label>
               <label className="block">
                 <span className="block text-[11px] font-semibold text-slate-600 mb-1">نوع الباركود</span>
                 <select
                   value={tpl.barcodeFormat || 'CODE128'}
                   onChange={(e) => updateTpl({ barcodeFormat: e.target.value as LabelBarcodeFormat })}
-                  className="w-full px-2.5 py-2 rounded-lg border border-[#2E3A87]/40 bg-white text-xs font-bold text-[#1E2761]"
+                  className="w-full px-2.5 py-2 rounded-lg border border-[#2E3A87]/40 bg-white font-bold text-[#1E2761]"
                 >
                   {BARCODE_FORMAT_OPTIONS.map((f) => (
                     <option key={f.value} value={f.value}>{f.label}</option>
                   ))}
                 </select>
               </label>
+            </div>
 
-              <div className="font-bold text-slate-900 pt-1">مكان كل عنصر داخل الكارت (أعلى / وسط / أسفل / يسار / يمين)</div>
-              <div className="space-y-2">
+            {/* Quick Presets + 6-Element Placement */}
+            <div className="space-y-2.5 pt-3 border-t border-slate-100">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-slate-900">موضع كل عنصر داخل الكارت</div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateTpl({
+                        showLogo: true,
+                        logoZone: 'top',
+                        logoAlign: 'left',
+                        showStockLocation: true,
+                        stockLocationZone: 'top',
+                        stockLocationAlign: 'right',
+                        nameZone: 'middle',
+                        nameAlign: 'center',
+                        codeZone: 'bottom',
+                        codeTextZone: 'bottom',
+                        codeAlign: 'left',
+                        locationZone: 'bottom',
+                        locationAlign: 'right',
+                      })
+                    }
+                    className="px-2.5 py-1 rounded-lg border border-[#2E3A87]/40 bg-[#E8EBF7] text-[11px] font-bold text-[#1E2761] cursor-pointer"
+                  >
+                    الاستوك بجانب اللوجو + اللوكيشن أسفل اليمين
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateTpl({
+                        logoZone: 'top',
+                        logoAlign: 'center',
+                        nameZone: 'top',
+                        nameAlign: 'center',
+                        locationZone: 'middle',
+                        locationAlign: 'center',
+                        stockLocationZone: 'middle',
+                        stockLocationAlign: 'center',
+                        codeZone: 'bottom',
+                        codeTextZone: 'bottom',
+                        codeAlign: 'center',
+                      })
+                    }
+                    className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700 cursor-pointer"
+                  >
+                    الكل بالوسط والكود أسفل
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateTpl({
+                        logoZone: 'top',
+                        logoAlign: 'left',
+                        nameZone: 'top',
+                        nameAlign: 'center',
+                        locationZone: 'left',
+                        locationAlign: 'center',
+                        stockLocationZone: 'right',
+                        stockLocationAlign: 'center',
+                        codeZone: 'bottom',
+                        codeTextZone: 'bottom',
+                        codeAlign: 'center',
+                      })
+                    }
+                    className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700 cursor-pointer"
+                  >
+                    الشلف والاستوك جنب بعض
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                 {(
                   [
-                    ['name', 'showName', 'nameZone', 'nameAlign'],
-                    ['code', 'showCode', 'codeZone', 'codeAlign'],
-                    ['location', 'showLocation', 'locationZone', 'locationAlign'],
+                    { label: 'الشعار (Logo)', showKey: 'showLogo', zoneKey: 'logoZone', alignKey: 'logoAlign' },
+                    { label: 'اسم الصنف', showKey: 'showName', zoneKey: 'nameZone', alignKey: 'nameAlign' },
+                    { label: 'باركود الكود', showKey: 'showCode', zoneKey: 'codeZone', alignKey: 'codeAlign' },
+                    { label: 'رقم الكود (نص)', showKey: 'showCodeText', zoneKey: 'codeTextZone', alignKey: 'codeAlign' },
+                    { label: 'باركود الشلف', showKey: 'showLocation', zoneKey: 'locationZone', alignKey: 'locationAlign' },
+                    { label: 'باركود الاستوك', showKey: 'showStockLocation', zoneKey: 'stockLocationZone', alignKey: 'stockLocationAlign' },
                   ] as const
-                ).map(([field, showKey, zoneKey, alignKey]) => (
+                ).map((item) => (
                   <div
-                    key={field}
-                    className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 bg-slate-50"
+                    key={item.label}
+                    className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 space-y-2"
                   >
                     <label className="flex items-center gap-2 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={tpl[showKey]}
-                        onChange={(e) => updateTpl({ [showKey]: e.target.checked })}
+                        checked={Boolean(tpl[item.showKey])}
+                        onChange={(e) => updateTpl({ [item.showKey]: e.target.checked })}
                         className="w-4 h-4 accent-[#2E3A87]"
                       />
-                      <span className="font-bold text-slate-900">{FIELD_LABELS_AR[field]}</span>
+                      <span className="font-bold text-slate-900">{item.label}</span>
                     </label>
-
-                    <div className="flex items-center gap-1.5">
+                    <div className="grid grid-cols-2 gap-1.5">
                       <select
-                        value={tpl[zoneKey]}
-                        onChange={(e) => updateTpl({ [zoneKey]: e.target.value as LabelZone })}
+                        value={(tpl[item.zoneKey] as LabelZone) || (item.zoneKey === 'codeTextZone' ? tpl.codeZone : 'bottom')}
+                        onChange={(e) => updateTpl({ [item.zoneKey]: e.target.value as LabelZone })}
                         className="px-2 py-1.5 rounded-lg border border-[#2E3A87]/40 bg-white text-[11px] font-bold text-[#1E2761]"
-                        aria-label={`مكان ${FIELD_LABELS_AR[field]}`}
                       >
                         {ZONE_OPTIONS.map((z) => (
                           <option key={z.value} value={z.value}>{z.label}</option>
                         ))}
                       </select>
                       <select
-                        value={tpl[alignKey]}
-                        onChange={(e) => updateTpl({ [alignKey]: e.target.value as LabelFieldAlign })}
+                        value={(tpl[item.alignKey] as LabelFieldAlign) || 'center'}
+                        onChange={(e) => updateTpl({ [item.alignKey]: e.target.value as LabelFieldAlign })}
                         className="px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] font-bold"
-                        aria-label={`محاذاة ${FIELD_LABELS_AR[field]}`}
                       >
                         <option value="left">يسار</option>
                         <option value="center">وسط</option>
@@ -770,11 +1095,20 @@ export function ItemLabelsView({
                 <label className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-white cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={tpl.showCodeText}
-                    onChange={(e) => updateTpl({ showCodeText: e.target.checked })}
+                    checked={tpl.innerDividers}
+                    onChange={(e) => updateTpl({ innerDividers: e.target.checked })}
                     className="w-3.5 h-3.5 accent-[#2E3A87]"
                   />
-                  <span className="font-semibold text-slate-700">إظهار رقم الكود تحت الباركود</span>
+                  <span className="font-semibold text-slate-700">خطوط فصل</span>
+                </label>
+                <label className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-white cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={tpl.singleLineName}
+                    onChange={(e) => updateTpl({ singleLineName: e.target.checked })}
+                    className="w-3.5 h-3.5 accent-[#2E3A87]"
+                  />
+                  <span className="font-semibold text-slate-700">الاسم سطر واحد</span>
                 </label>
                 <label className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-white cursor-pointer">
                   <input
@@ -783,98 +1117,66 @@ export function ItemLabelsView({
                     onChange={(e) => updateTpl({ showLocationText: e.target.checked })}
                     className="w-3.5 h-3.5 accent-[#2E3A87]"
                   />
-                  <span className="font-semibold text-slate-700">إظهار نص اللوكيشن تحت الباركود</span>
+                  <span className="font-semibold text-slate-700">نص الشلف</span>
+                </label>
+                <label className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-white cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={tpl.showStockLocationText !== false}
+                    onChange={(e) => updateTpl({ showStockLocationText: e.target.checked })}
+                    className="w-3.5 h-3.5 accent-[#2E3A87]"
+                  />
+                  <span className="font-semibold text-slate-700">نص الاستوك</span>
                 </label>
               </div>
             </div>
 
-            {/* 3. Granular Sizes (Free Typing Any Number) */}
-            <div className="space-y-2 pt-3 border-t border-slate-100">
-              <div className="font-bold text-slate-900">التحكم الكامل في المقاسات وأحجام الخط والباركود (اكتب أي رقم بحرية)</div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-600 mb-1">خط الاسم (px)</span>
-                  <FreeNumberInput
-                    min={6}
-                    max={36}
-                    value={tpl.nameFontSizePx}
-                    onChange={(v) => updateTpl({ nameFontSizePx: v })}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
-                  />
-                </label>
-                <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-600 mb-1">حجم رقم الكود (px)</span>
-                  <FreeNumberInput
-                    min={6}
-                    max={28}
-                    value={tpl.codeTextSizePx}
-                    onChange={(v) => updateTpl({ codeTextSizePx: v })}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
-                  />
-                </label>
-                <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-600 mb-1">حجم نص اللوكيشن</span>
-                  <FreeNumberInput
-                    min={6}
-                    max={28}
-                    value={tpl.locationTextSizePx}
-                    onChange={(v) => updateTpl({ locationTextSizePx: v })}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
-                  />
-                </label>
-                <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-600 mb-1">حجم الشعار (px)</span>
-                  <FreeNumberInput
-                    min={8}
-                    max={60}
-                    value={tpl.logoHeightPx}
-                    onChange={(v) => updateTpl({ logoHeightPx: v })}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
-                  />
-                </label>
-                <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-600 mb-1">ارتفاع باركود الكود</span>
-                  <FreeNumberInput
-                    min={10}
-                    max={90}
-                    value={tpl.codeBarcodeHeightPx}
-                    onChange={(v) => updateTpl({ codeBarcodeHeightPx: v })}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
-                  />
-                </label>
-                <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-600 mb-1">عرض باركود الكود</span>
-                  <FreeNumberInput
-                    min={0.5}
-                    max={4}
-                    allowDecimal
-                    value={tpl.codeBarcodeWidth}
-                    onChange={(v) => updateTpl({ codeBarcodeWidth: v })}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
-                  />
-                </label>
-                <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-600 mb-1">ارتفاع باركود اللوكيشن</span>
-                  <FreeNumberInput
-                    min={10}
-                    max={90}
-                    value={tpl.locBarcodeHeightPx}
-                    onChange={(v) => updateTpl({ locBarcodeHeightPx: v })}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
-                  />
-                </label>
-                <label className="block">
-                  <span className="block text-[11px] font-semibold text-slate-600 mb-1">عرض باركود اللوكيشن</span>
-                  <FreeNumberInput
-                    min={0.5}
-                    max={4}
-                    allowDecimal
-                    value={tpl.locBarcodeWidth}
-                    onChange={(v) => updateTpl({ locBarcodeWidth: v })}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
-                  />
-                </label>
-              </div>
+            {/* Sizes */}
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-3 border-t border-slate-100">
+              <label className="block">
+                <span className="block text-[11px] font-semibold text-slate-600 mb-1">خط الاسم</span>
+                <FreeNumberInput min={6} max={36} value={tpl.nameFontSizePx} onChange={(v) => updateTpl({ nameFontSizePx: v })} className="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-mono font-bold" />
+              </label>
+              <label className="block">
+                <span className="block text-[11px] font-semibold text-slate-600 mb-1">حجم الشعار</span>
+                <FreeNumberInput min={8} max={60} value={tpl.logoHeightPx} onChange={(v) => updateTpl({ logoHeightPx: v })} className="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-mono font-bold" />
+              </label>
+              <label className="block">
+                <span className="block text-[11px] font-semibold text-slate-600 mb-1">حجم الكود</span>
+                <FreeNumberInput min={6} max={28} value={tpl.codeTextSizePx} onChange={(v) => updateTpl({ codeTextSizePx: v })} className="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-mono font-bold" />
+              </label>
+              <label className="block">
+                <span className="block text-[11px] font-semibold text-slate-600 mb-1">حجم الشلف</span>
+                <FreeNumberInput min={6} max={28} value={tpl.locationTextSizePx} onChange={(v) => updateTpl({ locationTextSizePx: v })} className="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-mono font-bold" />
+              </label>
+              <label className="block">
+                <span className="block text-[11px] font-semibold text-slate-600 mb-1">حجم الاستوك</span>
+                <FreeNumberInput min={6} max={28} value={tpl.stockTextSizePx ?? 9} onChange={(v) => updateTpl({ stockTextSizePx: v })} className="w-full px-2 py-1.5 rounded-lg border border-amber-300 bg-amber-50/40 font-mono font-bold" />
+              </label>
+              <label className="block">
+                <span className="block text-[11px] font-semibold text-slate-600 mb-1">ارتفاع الكود</span>
+                <FreeNumberInput min={10} max={90} value={tpl.codeBarcodeHeightPx} onChange={(v) => updateTpl({ codeBarcodeHeightPx: v })} className="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-mono font-bold" />
+              </label>
+              <label className="block">
+                <span className="block text-[11px] font-semibold text-slate-600 mb-1">عرض الكود</span>
+                <FreeNumberInput min={0.5} max={4} allowDecimal value={tpl.codeBarcodeWidth} onChange={(v) => updateTpl({ codeBarcodeWidth: v })} className="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-mono font-bold" />
+              </label>
+              <label className="block">
+                <span className="block text-[11px] font-semibold text-slate-600 mb-1">ارتفاع الشلف</span>
+                <FreeNumberInput min={10} max={90} value={tpl.locBarcodeHeightPx} onChange={(v) => updateTpl({ locBarcodeHeightPx: v })} className="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-mono font-bold" />
+              </label>
+              <label className="block">
+                <span className="block text-[11px] font-semibold text-slate-600 mb-1">عرض الشلف</span>
+                <FreeNumberInput min={0.5} max={4} allowDecimal value={tpl.locBarcodeWidth} onChange={(v) => updateTpl({ locBarcodeWidth: v })} className="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-mono font-bold" />
+              </label>
+              <label className="block">
+                <span className="block text-[11px] font-semibold text-slate-600 mb-1">ارتفاع الاستوك</span>
+                <FreeNumberInput min={10} max={90} value={tpl.stockBarcodeHeightPx ?? 20} onChange={(v) => updateTpl({ stockBarcodeHeightPx: v })} className="w-full px-2 py-1.5 rounded-lg border border-amber-300 bg-amber-50/40 font-mono font-bold" />
+              </label>
+              <label className="block">
+                <span className="block text-[11px] font-semibold text-slate-600 mb-1">عرض الاستوك</span>
+                <FreeNumberInput min={0.5} max={4} allowDecimal value={tpl.stockBarcodeWidth ?? 1.15} onChange={(v) => updateTpl({ stockBarcodeWidth: v })} className="w-full px-2 py-1.5 rounded-lg border border-amber-300 bg-amber-50/40 font-mono font-bold" />
+              </label>
             </div>
           </div>
 
@@ -885,16 +1187,16 @@ export function ItemLabelsView({
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-700 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>استعادة الافتراضي</span>
+              <span>الافتراضي</span>
             </button>
             <button
               type="button"
               disabled={savingTpl}
-              onClick={saveTemplateAsOfficial}
+              onClick={saveTemplatePermanently}
               className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#2E3A87] hover:bg-[#222C6B] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
             >
               <Save className="w-3.5 h-3.5" />
-              <span>{isOwner ? (savingTpl ? 'جارٍ الحفظ...' : 'حفظ رسمياً للجميع') : 'تطبيق مؤقتاً وإغلاق'}</span>
+              <span>{savingTpl ? 'جارٍ الحفظ...' : 'حفظ دائم للجميع'}</span>
             </button>
           </div>
         </div>
@@ -902,7 +1204,7 @@ export function ItemLabelsView({
     );
   }
 
-  // Full-Screen A4 PDF Print Preview (Auto-fitted to Mobile Screen!)
+  // Full-Screen A4 PDF Print Preview
   if (previewOpen && pages.length > 0) {
     const effectiveScale = fitScale * (zoom / 100);
     const activePageSlots = pages[safeIdx] || [];
@@ -923,14 +1225,16 @@ export function ItemLabelsView({
                 <ArrowRight className="w-4 h-4" />
                 <span>إغلاق</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setShowSettings(true)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#2E3A87]/35 bg-[#E8EBF7] text-xs font-bold text-[#1E2761] cursor-pointer"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>تسطير وتخطيط</span>
-              </button>
+              {isOwner && (
+                <button
+                  type="button"
+                  onClick={() => setShowSettings(true)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#2E3A87]/35 bg-[#E8EBF7] text-xs font-bold text-[#1E2761] cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>تسطير وتخطيط</span>
+                </button>
+              )}
               <span className="text-xs font-bold text-slate-700 tabular-nums bg-slate-100 border border-slate-200 px-2 py-1 rounded-lg">
                 {pages.length} ورقة · {expandedLabels.length} ليبل
               </span>
@@ -938,28 +1242,13 @@ export function ItemLabelsView({
 
             <div className="flex flex-wrap items-center gap-1.5">
               <div className="flex items-center gap-0.5 bg-slate-100 rounded-lg border border-slate-200 px-1 py-0.5">
-                <button
-                  type="button"
-                  onClick={() => setZoom((z) => Math.max(60, z - 15))}
-                  className="p-1 text-slate-700 hover:bg-white rounded cursor-pointer"
-                  title="تصغير"
-                >
+                <button type="button" onClick={() => setZoom((z) => Math.max(60, z - 15))} className="p-1 text-slate-700 hover:bg-white rounded cursor-pointer">
                   <ZoomOut className="w-3.5 h-3.5" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setZoom(100)}
-                  className="ltr-code text-[11px] font-mono font-bold text-slate-800 min-w-[38px] text-center cursor-pointer"
-                  title="ملاءمة الشاشة"
-                >
+                <button type="button" onClick={() => setZoom(100)} className="ltr-code text-[11px] font-mono font-bold text-slate-800 min-w-[38px] text-center cursor-pointer">
                   {zoom}%
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setZoom((z) => Math.min(200, z + 15))}
-                  className="p-1 text-slate-700 hover:bg-white rounded cursor-pointer"
-                  title="تكبير"
-                >
+                <button type="button" onClick={() => setZoom((z) => Math.min(200, z + 15))} className="p-1 text-slate-700 hover:bg-white rounded cursor-pointer">
                   <ZoomIn className="w-3.5 h-3.5" />
                 </button>
               </div>
@@ -982,20 +1271,10 @@ export function ItemLabelsView({
           </div>
 
           <div className="bg-slate-100 border-t border-slate-200 px-2 py-2 flex items-center justify-center gap-1.5 flex-nowrap overflow-x-auto">
-            <button
-              type="button"
-              disabled={safeIdx <= 0}
-              onClick={() => { setPageIdx(0); setPageInput('1'); }}
-              className="p-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 disabled:opacity-40 cursor-pointer shrink-0"
-            >
+            <button type="button" disabled={safeIdx <= 0} onClick={() => { setPageIdx(0); setPageInput('1'); }} className="p-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 disabled:opacity-40 cursor-pointer shrink-0">
               <ChevronsRight className="w-4 h-4" />
             </button>
-            <button
-              type="button"
-              disabled={safeIdx <= 0}
-              onClick={() => { const n = Math.max(0, safeIdx - 1); setPageIdx(n); setPageInput(String(n + 1)); }}
-              className="inline-flex items-center gap-0.5 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-800 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
-            >
+            <button type="button" disabled={safeIdx <= 0} onClick={() => { const n = Math.max(0, safeIdx - 1); setPageIdx(n); setPageInput(String(n + 1)); }} className="inline-flex items-center gap-0.5 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-800 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap">
               <ChevronRight className="w-4 h-4" />
               <span>السابقة</span>
             </button>
@@ -1022,27 +1301,16 @@ export function ItemLabelsView({
               />
               <span className="text-xs font-mono font-bold text-slate-700">/ {totalPages}</span>
             </form>
-            <button
-              type="button"
-              disabled={safeIdx >= totalPages - 1}
-              onClick={() => { const n = Math.min(totalPages - 1, safeIdx + 1); setPageIdx(n); setPageInput(String(n + 1)); }}
-              className="inline-flex items-center gap-0.5 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-800 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
-            >
+            <button type="button" disabled={safeIdx >= totalPages - 1} onClick={() => { const n = Math.min(totalPages - 1, safeIdx + 1); setPageIdx(n); setPageInput(String(n + 1)); }} className="inline-flex items-center gap-0.5 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-800 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap">
               <span>التالية</span>
               <ChevronLeft className="w-4 h-4" />
             </button>
-            <button
-              type="button"
-              disabled={safeIdx >= totalPages - 1}
-              onClick={() => { setPageIdx(totalPages - 1); setPageInput(String(totalPages)); }}
-              className="p-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 disabled:opacity-40 cursor-pointer shrink-0"
-            >
+            <button type="button" disabled={safeIdx >= totalPages - 1} onClick={() => { setPageIdx(totalPages - 1); setPageInput(String(totalPages)); }} className="p-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 disabled:opacity-40 cursor-pointer shrink-0">
               <ChevronsLeft className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        {/* Auto-Fit Mobile A4 Preview */}
         <div ref={containerRef} dir="ltr" className="no-print py-3 px-2 overflow-x-auto flex justify-center">
           <div
             style={{
@@ -1062,7 +1330,6 @@ export function ItemLabelsView({
           </div>
         </div>
 
-        {/* Print Only Output */}
         <div className="hidden print-only">
           {sheetsToPrint.map((slots, i) => renderLabelSheet(slots, i, true))}
         </div>
@@ -1072,10 +1339,21 @@ export function ItemLabelsView({
     );
   }
 
-  // Sample label for live miniature preview
   const sampleSlot = labels[0]
-    ? { key: 'sample', name: labels[0].name, code: labels[0].code, location: labels[0].location }
-    : { key: 'sample', name: 'PANADOL EXTRA 24 TAB', code: '624401', location: '03-11D1-10' };
+    ? {
+        key: 'sample',
+        name: labels[0].name,
+        code: labels[0].code,
+        location: labels[0].location,
+        stockLocation: labels[0].stockLocation || '28-0200-00',
+      }
+    : {
+        key: 'sample',
+        name: 'PANADOL EXTRA 24 TAB',
+        code: '624401',
+        location: '03-11D1-10',
+        stockLocation: '28-0200-00',
+      };
 
   return (
     <div className="max-w-6xl mx-auto space-y-5">
@@ -1086,22 +1364,24 @@ export function ItemLabelsView({
             <Tag className="w-5 h-5" />
           </div>
           <div>
-            <h1 className="text-lg sm:text-xl font-bold text-slate-900">ليبل وكروت تعريف الأصناف</h1>
-            <p className="text-xs text-slate-600 tabular-nums">
-              14 كارت بالصفحة (7 يمين + 7 يسار) · المحدد: {expandedLabels.length} ليبل · {pages.length} ورقة A4
-            </p>
+            <h1 className="text-lg sm:text-xl font-bold text-slate-900">ليبل وكروت الأصناف</h1>
+            <div className="text-xs font-bold text-slate-600 tabular-nums">
+              {labelsPerPage} / ورقة · {columnsPerPage}×{rowsPerPage} · {expandedLabels.length} ليبل
+            </div>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowSettings(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-[#2E3A87]/35 bg-[#E8EBF7] hover:bg-[#DDE3F5] text-xs font-bold text-[#1E2761] cursor-pointer"
-          >
-            <SlidersHorizontal className="w-4 h-4" />
-            <span>تسطير ومواضع الحقول</span>
-          </button>
+          {isOwner && (
+            <button
+              type="button"
+              onClick={() => setShowSettings(true)}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-[#2E3A87]/35 bg-[#E8EBF7] hover:bg-[#DDE3F5] text-xs font-bold text-[#1E2761] cursor-pointer"
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+              <span>تسطير ومواضع الحقول</span>
+            </button>
+          )}
           <button
             type="button"
             disabled={expandedLabels.length === 0}
@@ -1115,49 +1395,52 @@ export function ItemLabelsView({
       </div>
 
       {/* Live Single-Label Preview Card */}
-      <section className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2.5">
-        <div className="flex items-center justify-between gap-2 text-xs">
-          <span className="font-bold text-slate-800">معاينة شكل الليبل الواحد</span>
-          <span className="text-slate-500">مقاس الكارت ≈ 99mm × 40mm</span>
-        </div>
-        <div className="max-w-sm mx-auto" style={{ height: '148px' }}>
+      <section className="bg-white border border-slate-200 rounded-2xl p-4">
+        <div className="max-w-sm mx-auto" style={{ height: '162px' }}>
           {renderLabelCard(sampleSlot, 'live-preview')}
         </div>
       </section>
 
-      {/* Add Items: Manual + Cycle Search + Whole Zone */}
+      {/* Add Items */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Manual Add */}
         <section className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
           <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
             <Plus className="w-4 h-4 text-[#2E3A87]" />
-            <span>إضافة كارت صنف يدوياً</span>
+            <span>إضافة يدوية</span>
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
             <input
               value={mName}
               onChange={(e) => setMName(e.target.value)}
-              placeholder="اسم الصنف (مثال: PANADOL EXTRA)"
+              placeholder="اسم الصنف"
               dir="ltr"
               className="sm:col-span-2 px-3 py-2.5 rounded-lg border border-slate-300 font-semibold"
             />
             <input
               value={mCode}
               onChange={(e) => setMCode(e.target.value)}
-              placeholder="كود الصنف (624401)"
+              placeholder="كود الصنف"
               dir="ltr"
               className="px-3 py-2.5 rounded-lg border border-slate-300 font-mono font-bold"
             />
             <input
               value={mLoc}
               onChange={(e) => setMLoc(e.target.value)}
-              placeholder="اللوكيشن (03-11D1-10)"
+              placeholder="لوكيشن الشلف"
               dir="ltr"
               className="px-3 py-2.5 rounded-lg border border-slate-300 font-mono font-bold"
             />
+            <input
+              value={mStockLoc}
+              onChange={(e) => setMStockLoc(e.target.value)}
+              placeholder="لوكيشن الاستوك"
+              dir="ltr"
+              className="sm:col-span-2 px-3 py-2.5 rounded-lg border border-amber-300 bg-amber-50/40 font-mono font-bold"
+            />
             <div className="flex items-center gap-2 sm:col-span-2">
               <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 shrink-0">
-                <span>عدد النسخ:</span>
+                <span>النسخ:</span>
                 <input
                   type="number"
                   min={1}
@@ -1169,11 +1452,11 @@ export function ItemLabelsView({
               </label>
               <button
                 type="button"
-                onClick={addManualLabel}
+                onClick={() => void addManualLabel()}
                 className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[#2E3A87] hover:bg-[#222C6B] text-white text-xs font-bold cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
-                <span>إضافة للقائمة</span>
+                <span>إضافة</span>
               </button>
             </div>
           </div>
@@ -1183,12 +1466,10 @@ export function ItemLabelsView({
         <section className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
           <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
             <Search className="w-4 h-4 text-[#0E7CC4]" />
-            <span>إضافة من أصناف الجرد الحالي</span>
+            <span>إضافة من الجرد</span>
           </h2>
           {!cycleInfo ? (
-            <div className="text-xs text-slate-500 py-6 text-center">
-              لا توجد دورة جرد محددة حالياً — يمكنك الإضافة يدوياً من القسم المجاور.
-            </div>
+            <div className="text-xs text-slate-500 py-6 text-center">لا توجد دورة محددة</div>
           ) : (
             <div className="space-y-2.5">
               <form
@@ -1201,7 +1482,7 @@ export function ItemLabelsView({
                 <input
                   value={searchQ}
                   onChange={(e) => setSearchQ(e.target.value)}
-                  placeholder="ابحث بالاسم أو الكود أو اللوكيشن..."
+                  placeholder="الاسم / الكود / اللوكيشن..."
                   className="flex-1 px-3 py-2.5 rounded-lg border border-slate-300 text-xs font-semibold"
                 />
                 <button
@@ -1222,7 +1503,7 @@ export function ItemLabelsView({
                   >
                     <option value="">إضافة منطقة كاملة...</option>
                     {uniquePrefixes.map((p) => (
-                      <option key={p} value={p}>منطقة {p}</option>
+                      <option key={p} value={p}>{p}</option>
                     ))}
                   </select>
                   <button
@@ -1232,7 +1513,7 @@ export function ItemLabelsView({
                     className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-[#2E3A87]/35 bg-[#E8EBF7] text-[#1E2761] font-bold cursor-pointer disabled:opacity-45 shrink-0"
                   >
                     <Layers className="w-3.5 h-3.5" />
-                    <span>{loadingZone ? 'جارٍ...' : 'إضافة المنطقة'}</span>
+                    <span>{loadingZone ? '...' : 'إضافة'}</span>
                   </button>
                 </div>
               )}
@@ -1240,37 +1521,52 @@ export function ItemLabelsView({
               {searchResults.length > 0 && (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-bold text-slate-600">{searchResults.length} نتيجة</span>
+                    <span className="font-bold text-slate-600">{searchResults.length}</span>
                     <button
                       type="button"
-                      onClick={addAllSearchResults}
+                      onClick={() => void addAllSearchResults()}
                       className="text-[#2E3A87] font-bold hover:underline cursor-pointer"
                     >
                       إضافة الكل
                     </button>
                   </div>
-                  <div className="max-h-40 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100">
-                    {searchResults.map((it) => (
-                      <div
-                        key={it.row}
-                        className="px-2.5 py-2 flex items-center justify-between gap-2 text-xs hover:bg-slate-50"
-                      >
-                        <div className="min-w-0 flex-1" dir="ltr">
-                          <div className="font-bold text-slate-900 truncate">{it.name}</div>
-                          <div className="text-[11px] font-mono text-slate-600 truncate">
-                            {it.code} · {it.location}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => addItemToLabels(it)}
-                          className="p-1.5 rounded-lg bg-[#E8EBF7] text-[#2E3A87] hover:bg-[#2E3A87] hover:text-white cursor-pointer shrink-0"
-                          title="إضافة ليبل"
+                  <div className="max-h-44 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100">
+                    {searchResults.map((it) => {
+                      const ck = String(it.code || '').trim().toLowerCase();
+                      const serverStock = cycleStockMap[ck]?.[0];
+                      const localStock = searchStockMap.get(ck);
+                      const cls = classifyLocationZone(String(it.location || ''), effectiveZones);
+                      const st = cls.kind === 'stock' ? String(it.location || '').toUpperCase() : serverStock || localStock || '';
+                      return (
+                        <div
+                          key={it.row}
+                          className="px-2.5 py-2 flex items-center justify-between gap-2 text-xs hover:bg-slate-50"
                         >
-                          <Plus className="w-4 h-4" />
-                        </button>
-                      </div>
-                    ))}
+                          <div className="min-w-0 flex-1" dir="ltr">
+                            <div className="font-bold text-slate-900 truncate">{it.name}</div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-slate-600">
+                              <span>{it.code} · {it.location}</span>
+                              {st ? (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-bold">
+                                  استوك: {st}
+                                </span>
+                              ) : cycleStockMap[ck] !== undefined || Object.keys(cycleStockMap).length > 0 ? (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px] font-bold">
+                                  بدون استوك
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => addItemToLabels(it)}
+                            className="p-1.5 rounded-lg bg-[#E8EBF7] text-[#2E3A87] hover:bg-[#2E3A87] hover:text-white cursor-pointer shrink-0"
+                          >
+                            <Plus className="w-4 h-4" />
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -1283,24 +1579,35 @@ export function ItemLabelsView({
       <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
           <div className="text-sm font-bold text-slate-900 tabular-nums">
-            قائمة الكروت الجاهزة للطباعة ({labels.length} صنف · {expandedLabels.length} ليبل)
+            القائمة ({labels.length} صنف · {expandedLabels.length} ليبل)
           </div>
           {labels.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setLabels([])}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>مسح الكل</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {cycleInfo && (
+                <button
+                  type="button"
+                  disabled={checkingStock}
+                  onClick={() => void syncAllQueuedStock()}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-xs font-bold text-amber-900 cursor-pointer disabled:opacity-50"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  <span>{checkingStock ? '...' : 'فحص الاستوك'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setLabels([])}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>مسح الكل</span>
+              </button>
+            </div>
           )}
         </div>
 
         {labels.length === 0 ? (
-          <div className="p-10 text-center text-sm text-slate-500">
-            أضف أصنافاً يدوياً أو من البحث لتجهيز ورقة الليبلات (14 كارت بالصفحة).
-          </div>
+          <div className="p-10 text-center text-sm text-slate-500">لا توجد كروت</div>
         ) : (
           <div className="divide-y divide-slate-100 max-h-[380px] overflow-y-auto">
             {labels.map((lb) => (
@@ -1308,15 +1615,39 @@ export function ItemLabelsView({
                 key={lb.id}
                 className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs hover:bg-slate-50"
               >
-                <div className="min-w-0 flex-1" dir="ltr">
+                <div className="min-w-0 flex-1 space-y-1" dir="ltr">
                   <div className="font-bold text-slate-900 truncate">{lb.name || '—'}</div>
-                  <div className="font-mono font-bold text-slate-600 text-[11px] truncate">
-                    {lb.code || '—'} · <span className="text-[#2E3A87]">{lb.location || '—'}</span>
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono font-bold text-[11px]">
+                    <span className="text-slate-600">{lb.code || '—'}</span>
+                    <span className="text-[#2E3A87]">{lb.location || '—'}</span>
+                    <input
+                      value={lb.stockLocation}
+                      onChange={(e) => {
+                        const val = e.target.value.toUpperCase();
+                        setLabels((prev) =>
+                          prev.map((x) =>
+                            x.id === lb.id
+                              ? { ...x, stockLocation: val, stockStatus: val.trim() ? 'has_stock' : 'no_stock' }
+                              : x
+                          )
+                        );
+                      }}
+                      placeholder="Stock..."
+                      className="w-28 h-6 px-1.5 rounded border border-amber-300 bg-amber-50/50 text-amber-900 text-[10px] font-mono font-bold focus:outline-none focus:border-amber-500"
+                    />
+                    {lb.stockLocation?.trim() ? (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                        له استوك
+                      </span>
+                    ) : lb.stockStatus === 'no_stock' ? (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px] font-bold">
+                        بدون استوك
+                      </span>
+                    ) : null}
                   </div>
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <span className="text-[11px] font-semibold text-slate-500">نسخ:</span>
                   <input
                     type="number"
                     min={1}
@@ -1337,7 +1668,6 @@ export function ItemLabelsView({
                       ])
                     }
                     className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-[#2E3A87] cursor-pointer"
-                    title="تكرار"
                   >
                     <Copy className="w-3.5 h-3.5" />
                   </button>
@@ -1345,7 +1675,6 @@ export function ItemLabelsView({
                     type="button"
                     onClick={() => setLabels((prev) => prev.filter((x) => x.id !== lb.id))}
                     className="p-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-600 cursor-pointer"
-                    title="حذف"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>

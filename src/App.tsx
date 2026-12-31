@@ -438,10 +438,12 @@ export default function App() {
 
   if (booting) {
     return (
-      <div className="min-h-screen bg-[#F4F6FA] flex flex-col items-center justify-center gap-2 text-sm text-slate-600">
-        <img src={activeLogo} alt={activeBrand} className="h-12 w-auto object-contain" />
-        <span className="text-base font-extrabold text-[#2E3A87] leading-none">المحضر</span>
-        <span className="text-xs text-slate-500 mt-1">جارٍ تحميل النظام...</span>
+      <div className="min-h-screen bg-[#F4F6FA] flex flex-col items-center justify-center text-sm text-slate-600">
+        <div className="h-[46px] flex items-center justify-center overflow-hidden">
+          <img src={activeLogo} alt={activeBrand} className="h-[68px] w-auto object-contain" />
+        </div>
+        <span className="text-base font-extrabold text-[#2E3A87] leading-none tracking-wide" dir="ltr">Al-Mohader</span>
+        <span className="text-xs text-slate-500 mt-2">جارٍ تحميل النظام...</span>
       </div>
     );
   }
@@ -682,19 +684,21 @@ export default function App() {
           sidebarOpen ? 'translate-x-0' : 'translate-x-full lg:translate-x-0'
         }`}
       >
-        <div className="min-h-[84px] py-2 px-4 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
+        <div className="min-h-[76px] py-1.5 px-4 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
           <button
             type="button"
             onClick={() => goTo(isPreparerOnly ? 'honeywell' : 'overview')}
-            className="flex flex-col items-center justify-center gap-0.5 cursor-pointer min-w-0 flex-1"
+            className="flex flex-col items-center justify-center cursor-pointer min-w-0 flex-1"
           >
-            <img
-              src={activeLogo}
-              alt={activeBrand}
-              className="h-12 w-auto max-w-[205px] object-contain shrink-0"
-            />
-            <span className="text-sm font-extrabold text-[#2E3A87] tracking-tight leading-none">
-              المحضر
+            <div className="h-[44px] flex items-center justify-center overflow-hidden">
+              <img
+                src={activeLogo}
+                alt={activeBrand}
+                className="h-[66px] w-auto max-w-[205px] object-contain shrink-0"
+              />
+            </div>
+            <span className="text-xs font-extrabold text-[#2E3A87] tracking-wide leading-none -mt-0.5" dir="ltr">
+              Al-Mohader
             </span>
           </button>
           <button
@@ -813,13 +817,15 @@ export default function App() {
               onClick={() => goTo(isPreparerOnly ? 'honeywell' : 'overview')}
               className="flex flex-col items-center justify-center lg:hidden shrink-0 cursor-pointer leading-none"
             >
-              <img
-                src={activeLogo}
-                alt={activeBrand}
-                className="h-9 w-auto max-w-[155px] object-contain shrink-0"
-              />
-              <span className="text-[11px] font-extrabold text-[#2E3A87] leading-none mt-0.5">
-                المحضر
+              <div className="h-[34px] flex items-center justify-center overflow-hidden">
+                <img
+                  src={activeLogo}
+                  alt={activeBrand}
+                  className="h-[50px] w-auto max-w-[155px] object-contain shrink-0"
+                />
+              </div>
+              <span className="text-[10px] font-extrabold text-[#2E3A87] leading-none tracking-wide" dir="ltr">
+                Al-Mohader
               </span>
             </button>
           </div>
@@ -872,7 +878,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 p-3 sm:p-4 lg:p-6 pb-32 lg:pb-6 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-3 sm:p-4 lg:p-6 pb-36 lg:pb-8 max-w-[1440px] w-full mx-auto">
           <Banner notice={notice} onClose={() => setNotice(null)} />
 
           {isPreparerOnly && !cycleInfo && (

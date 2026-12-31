@@ -333,6 +333,55 @@ export function computeDiagnosticsFromItems(
   const multiShelfAll = buildMultiList(itemShelfMap);
   const multiStockAll = buildMultiList(itemStockMap);
 
+  // Pre-compute name roots and zone metadata per line for same-zone move suggestions
+  const lineRoots = new Map<string, Set<string>>();
+  const lineMeta = new Map<string, { prefix2: string; zoneId: string; kind: 'shelf' | 'stock' | 'other'; count: number }>();
+  const linesByPrefix2 = new Map<string, string[]>();
+  const linesByZoneKind = new Map<string, string[]>();
+
+  for (const [line, entries] of lineItemsMap.entries()) {
+    const roots = new Set<string>();
+    for (const item of entries.values()) {
+      const r = normalizeNameRoot(item.name);
+      if (r) roots.add(r);
+    }
+    lineRoots.set(line, roots);
+    const cls = classifyLocationZone(line, effectiveZones);
+    const prefix2 = line.slice(0, 2).toUpperCase();
+    const zoneId = cls.zone?.id || '';
+    lineMeta.set(line, { prefix2, zoneId, kind: cls.kind, count: entries.size });
+
+    if (/^[A-Z0-9]{2}$/.test(prefix2)) {
+      const arr = linesByPrefix2.get(prefix2) || [];
+      arr.push(line);
+      linesByPrefix2.set(prefix2, arr);
+    }
+    if (zoneId) {
+      const zk = `${zoneId}:${cls.kind}`;
+      const arr = linesByZoneKind.get(zk) || [];
+      arr.push(line);
+      linesByZoneKind.set(zk, arr);
+    }
+  }
+
+  const isValidLine5 = (val: string) => /^[0-9A-Z]{2}-[0-9A-Z]{2}$/.test(val);
+
+  const pickSuggestedLines = (sourceLine: string, root: string): string[] => {
+    const meta = lineMeta.get(sourceLine);
+    if (!meta || !isValidLine5(sourceLine)) return [];
+    const byPfx = (linesByPrefix2.get(meta.prefix2) || []).filter(
+      (cand) => cand !== sourceLine && isValidLine5(cand) && !lineRoots.get(cand)?.has(root)
+    );
+    let pool = byPfx;
+    if (pool.length === 0 && meta.zoneId) {
+      pool = (linesByZoneKind.get(`${meta.zoneId}:${meta.kind}`) || []).filter(
+        (cand) => cand !== sourceLine && isValidLine5(cand) && !lineRoots.get(cand)?.has(root)
+      );
+    }
+    pool.sort((a, b) => (lineMeta.get(a)?.count || 0) - (lineMeta.get(b)?.count || 0) || a.localeCompare(b));
+    return pool.slice(0, 5);
+  };
+
   const similarAll: UploadSimilarInLineGroup[] = [];
   for (const [line, entries] of lineItemsMap.entries()) {
     const rootBuckets = new Map<string, Map<string, { code: string; name: string; location: string; qty: number }>>();
@@ -351,9 +400,12 @@ export function computeDiagnosticsFromItems(
     }
     for (const [root, bucket] of rootBuckets.entries()) {
       if (bucket.size >= 2) {
+        const suggestedLines = pickSuggestedLines(line, root);
         similarAll.push({
           line,
           root,
+          suggestedLine: suggestedLines[0],
+          suggestedLines,
           items: Array.from(bucket.values()).sort((a, b) => a.location.localeCompare(b.location) || a.name.localeCompare(b.name)),
         });
       }
@@ -611,4 +663,91 @@ export function buildExcelReportBuffer(
   ws['!dir'] = 'rtl';
   XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 30) || 'تقرير');
   return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+}
+
+export function buildDiagnosticsExcelBuffer(
+  diag: UploadDiagnostics,
+  kind: 'multiShelf' | 'multiStock' | 'noLocation' | 'similarInLine'
+): { buffer: Buffer; filename: string } {
+  if (kind === 'multiShelf') {
+    return {
+      filename: 'multi_shelf_locations.xlsx',
+      buffer: buildExcelReportBuffer(
+        'تعدد الشلف',
+        ['كود الصنف', 'اسم الصنف', 'عدد المواقع', 'الإجمالي', 'المواقع والكميات'],
+        diag.multiShelf.map((it) => [
+          it.code,
+          it.name,
+          it.locations.length,
+          it.totalQty,
+          it.locations.map((l) => `${l.location} (${l.qty})`).join(' | '),
+        ])
+      ),
+    };
+  }
+  if (kind === 'multiStock') {
+    return {
+      filename: 'multi_stock_locations.xlsx',
+      buffer: buildExcelReportBuffer(
+        'تعدد الاستوك',
+        ['كود الصنف', 'اسم الصنف', 'عدد المواقع', 'الإجمالي', 'المواقع والكميات'],
+        diag.multiStock.map((it) => [
+          it.code,
+          it.name,
+          it.locations.length,
+          it.totalQty,
+          it.locations.map((l) => `${l.location} (${l.qty})`).join(' | '),
+        ])
+      ),
+    };
+  }
+  if (kind === 'noLocation') {
+    return {
+      filename: 'items_without_location.xlsx',
+      buffer: buildExcelReportBuffer(
+        'بدون لوكيشن',
+        ['الصف', 'كود الصنف', 'اسم الصنف', 'الكمية'],
+        diag.noLocation.map((it) => [it.row, it.code, it.name, it.qty])
+      ),
+    };
+  }
+  const rows: (string | number)[][] = [];
+  for (const grp of diag.similarInLine) {
+    const suggList = (grp.suggestedLines?.length ? grp.suggestedLines : grp.suggestedLine ? [grp.suggestedLine] : [])
+      .filter((l) => l.length === 5);
+    grp.items.forEach((it, idx) => {
+      const keepAnchor = idx === 0;
+      const targetLine = keepAnchor || suggList.length === 0 ? '' : suggList[(idx - 1) % suggList.length];
+      const otherSugg = keepAnchor ? '' : suggList.filter((l) => l !== targetLine).join(' | ');
+      rows.push([
+        grp.line,
+        grp.root,
+        it.code,
+        it.name,
+        it.location,
+        it.qty,
+        keepAnchor ? 'يبقى في اللاين' : targetLine ? 'نقل' : '—',
+        targetLine,
+        otherSugg,
+      ]);
+    });
+  }
+  return {
+    filename: 'transfer_suggestions_5chars.xlsx',
+    buffer: buildExcelReportBuffer(
+      'اقتراحات النقل',
+      [
+        'اللاين الحالي',
+        'المقطع المتشابه',
+        'كود الصنف',
+        'اسم الصنف',
+        'اللوكيشن الحالي',
+        'الكمية',
+        'الإجراء',
+        'اللوكيشن المقترح (5 خانات)',
+        'بدائل أخرى',
+      ],
+      rows
+    ),
+  };
 }

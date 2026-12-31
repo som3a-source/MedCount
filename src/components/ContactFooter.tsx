@@ -42,62 +42,49 @@ export function ContactFooter({
   const label = (contactLabel || 'للاستفسار كلمني').trim();
   const waUrl = normalizeWhatsappUrl(whatsappContact);
   const tgUrl = normalizeTelegramUrl(telegramContact);
+  const hasAnyContact = Boolean(tgUrl || waUrl);
+
+  if (!hasAnyContact && !showCredit) return null;
 
   return (
     <footer
-      className={`no-print mt-8 pt-4 pb-2 border-t border-slate-200 flex flex-col items-center gap-2.5 text-center ${className}`}
+      className={`no-print mt-6 px-4 py-3.5 rounded-2xl bg-white border border-slate-200 shadow-2xs flex flex-col items-center gap-2.5 text-center ${className}`}
     >
-      <div className="flex flex-wrap items-center justify-center gap-2.5">
-        <span className="text-xs font-extrabold text-slate-700">{label}</span>
+      {hasAnyContact && (
+        <div className="flex flex-wrap items-center justify-center gap-2.5">
+          <span className="text-xs font-extrabold text-slate-800">{label}</span>
 
-        <div className="flex items-center gap-2">
-          {tgUrl ? (
-            <a
-              href={tgUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="تليجرام"
-              title="تليجرام"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-white border border-sky-200 hover:border-[#229ED9] hover:bg-sky-50 text-[#1976A3] text-xs font-bold shadow-2xs transition-colors"
-            >
-              <TelegramIcon className="w-5 h-5 shrink-0" />
-              <span>تليجرام</span>
-            </a>
-          ) : (
-            <span
-              aria-label="تليجرام"
-              title="تليجرام"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-slate-50 border border-slate-200 text-slate-400 text-xs font-bold opacity-70"
-            >
-              <TelegramIcon className="w-5 h-5 shrink-0" />
-              <span>تليجرام</span>
-            </span>
-          )}
+          <div className="flex items-center gap-2">
+            {tgUrl && (
+              <a
+                href={tgUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="تليجرام"
+                title="تليجرام"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-white border border-sky-200 hover:border-[#229ED9] hover:bg-sky-50 text-[#1976A3] text-xs font-bold shadow-2xs transition-colors"
+              >
+                <TelegramIcon className="w-5 h-5 shrink-0" />
+                <span>تليجرام</span>
+              </a>
+            )}
 
-          {waUrl ? (
-            <a
-              href={waUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="واتساب"
-              title="واتساب"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-white border border-emerald-200 hover:border-[#25D366] hover:bg-emerald-50 text-[#168C45] text-xs font-bold shadow-2xs transition-colors"
-            >
-              <WhatsAppIcon className="w-5 h-5 shrink-0" />
-              <span>واتساب</span>
-            </a>
-          ) : (
-            <span
-              aria-label="واتساب"
-              title="واتساب"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-slate-50 border border-slate-200 text-slate-400 text-xs font-bold opacity-70"
-            >
-              <WhatsAppIcon className="w-5 h-5 shrink-0" />
-              <span>واتساب</span>
-            </span>
-          )}
+            {waUrl && (
+              <a
+                href={waUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="واتساب"
+                title="واتساب"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-white border border-emerald-200 hover:border-[#25D366] hover:bg-emerald-50 text-[#168C45] text-xs font-bold shadow-2xs transition-colors"
+              >
+                <WhatsAppIcon className="w-5 h-5 shrink-0" />
+                <span>واتساب</span>
+              </a>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {showCredit && (
         <div className="text-xs font-bold text-[#2E3A87] tracking-wide" dir="ltr">
