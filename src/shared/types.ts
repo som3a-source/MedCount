@@ -658,6 +658,7 @@ export interface AppSettings {
   features: AppFeatures;
   printTemplate?: PrintTemplateConfig;
   labelTemplate?: LabelTemplateConfig;
+  appVersion?: string;
 }
 
 export const OFFICIAL_LOGO_PATH = '/assets/aistudio/file_0000000074309210850d204a9a493c51_1591802f.png';

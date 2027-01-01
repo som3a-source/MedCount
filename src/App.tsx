@@ -188,7 +188,7 @@ export default function App() {
     const fullTitle = en && en.toLowerCase() !== ar.toLowerCase() ? `${ar} — ${en}` : ar;
     document.title = fullTitle;
     const appleTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]');
-    if (appleTitle) appleTitle.setAttribute('content', ar);
+    if (appleTitle) appleTitle.setAttribute('content', 'Almohader');
     const ogTitle = document.querySelector('meta[property="og:title"]');
     if (ogTitle) ogTitle.setAttribute('content', fullTitle);
   }, [settings.brandName, settings.brandNameEn]);
@@ -211,6 +211,7 @@ export default function App() {
             whatsappContact: pub.whatsappContact ?? prev.whatsappContact,
             telegramContact: pub.telegramContact ?? prev.telegramContact,
             accentTheme: pub.accentTheme || prev.accentTheme,
+            appVersion: pub.appVersion || prev.appVersion,
           }));
         }
       } catch {
@@ -529,21 +530,21 @@ export default function App() {
     {
       id: 'barcodes',
       label: 'إدارة الباركود',
-      description: 'ربط الباركود و QR بالأصناف الدائمة',
+      description: '',
       icon: QrCode,
       accent: 'bg-indigo-50 text-[#2E3A87]',
     },
     {
       id: 'labels',
       label: 'ليبل وكروت الأصناف',
-      description: 'طباعة 14 ليبل بالصفحة (باركود الكود واللوكيشن)',
+      description: '',
       icon: Tag,
       accent: 'bg-violet-50 text-violet-700',
     },
     {
       id: 'variance',
       label: 'نتائج الجرد والتسويات',
-      description: 'مراجعة الفروقات واعتماد التسويات النهائية',
+      description: '',
       icon: Scale,
       disabled: !cycleInfo,
       accent: 'bg-amber-50 text-amber-700',
@@ -551,7 +552,7 @@ export default function App() {
     {
       id: 'reports',
       label: 'التقارير والتصدير',
-      description: 'تصدير التقارير الرسمية وملفات Excel',
+      description: '',
       icon: FileText,
       disabled: !cycleInfo,
       accent: 'bg-emerald-50 text-emerald-700',
@@ -566,21 +567,21 @@ export default function App() {
     {
       id: 'preparers',
       label: 'المحضرين والحوافز',
-      description: 'متابعة أداء المحضرين وحساب الحوافز',
+      description: '',
       icon: UserCog,
       accent: 'bg-cyan-50 text-cyan-700',
     },
     {
       id: 'users',
       label: 'المستخدمون والصلاحيات',
-      description: 'إدارة الحسابات والصلاحيات وسجل التدقيق',
+      description: '',
       icon: Users,
       accent: 'bg-slate-100 text-slate-700',
     },
     {
       id: 'owner',
       label: 'إعدادات المالك والنسخ',
-      description: 'الشعار، نموذج الطباعة، كارت الليبل، والنسخ الاحتياطي',
+      description: '',
       icon: Settings,
       accent: 'bg-[#E8EBF7] text-[#2E3A87]',
     },
@@ -1106,6 +1107,7 @@ export default function App() {
             contactLabel={settings.contactLabel}
             whatsappContact={settings.whatsappContact}
             telegramContact={settings.telegramContact}
+            appVersion={settings.appVersion}
           />
         </main>
 

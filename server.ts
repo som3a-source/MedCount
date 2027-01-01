@@ -32,11 +32,15 @@ import {
   ROLE_LABELS,
 } from './src/shared/types.ts';
 import {
+  createAppRelease,
   db,
+  deleteAppRelease,
   extractLine,
   FILES_DIR,
+  getAppReleases,
   getAppSettings,
   getIncentiveFormula,
+  getLatestRelease,
   hashPassword,
   initDatabase,
   nowStr,
@@ -50,6 +54,7 @@ import {
   verifyPassword,
   writeAudit,
 } from './server/db.ts';
+import { APP_VERSION, isValidVersion, normalizeVersion } from './src/shared/version.ts';
 import {
   computeDayAttendance,
   formatMinutesDecimal,
@@ -1334,9 +1339,126 @@ app.post('/api/items/query', requireAuth, (req: AuthedRequest, res) => {
   }
 });
 
+function computeServerBuildId(): string {
+  const hash = crypto.createHash('sha1');
+  try {
+    const distHtml = path.resolve(process.cwd(), 'dist', 'index.html');
+    if (fs.existsSync(distHtml)) {
+      const stat = fs.statSync(distHtml);
+      hash.update(fs.readFileSync(distHtml));
+      hash.update(String(Math.round(stat.mtimeMs)));
+      return hash.digest('hex').slice(0, 12);
+    }
+  } catch {
+    // fallback to source mtimes
+  }
+  const files = ['src/App.tsx', 'src/shared/version.ts', 'package.json'];
+  for (const f of files) {
+    try {
+      const p = path.resolve(process.cwd(), f);
+      if (fs.existsSync(p)) {
+        hash.update(f + ':' + Math.round(fs.statSync(p).mtimeMs));
+      }
+    } catch {
+      // ignore
+    }
+  }
+  hash.update(APP_VERSION);
+  return hash.digest('hex').slice(0, 12);
+}
+
+const SERVER_BUILD_ID = computeServerBuildId();
+
+app.get('/api/app/version', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  const latest = getLatestRelease();
+  res.json({
+    version: latest.version,
+    title: latest.title,
+    notes: latest.notes,
+    releasedAt: latest.releasedAt,
+    buildId: SERVER_BUILD_ID,
+  });
+});
+
+app.get('/api/app/releases', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  const releases = getAppReleases();
+  const current = releases[0] || getLatestRelease();
+  res.json({
+    current,
+    releases,
+    buildId: SERVER_BUILD_ID,
+  });
+});
+
+app.post('/api/app/releases', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    if (req.user!.role !== 'owner') {
+      res.status(403).json({ error: 'نشر إصدار جديد متاح لمدير النظام فقط' });
+      return;
+    }
+    const rawVersion = String(req.body?.version || '').trim();
+    if (!isValidVersion(rawVersion)) {
+      res.status(400).json({ error: 'صيغة رقم الإصدار غير صحيحة (مثال: 2.4.1)' });
+      return;
+    }
+    const created = createAppRelease({
+      version: normalizeVersion(rawVersion),
+      title: String(req.body?.title || ''),
+      notes: String(req.body?.notes || ''),
+      createdBy: req.user!.name || req.user!.username || 'مدير النظام',
+    });
+    writeAudit(
+      0,
+      req.user!,
+      'نشر إصدار جديد',
+      `v${created.version}`,
+      `${created.title}${created.notes ? ' — ' + created.notes.slice(0, 120) : ''}`
+    );
+    res.json({
+      release: created,
+      current: getLatestRelease(),
+      releases: getAppReleases(),
+      buildId: SERVER_BUILD_ID,
+    });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.delete('/api/app/releases/:id', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    if (req.user!.role !== 'owner') {
+      res.status(403).json({ error: 'حذف الإصدار متاح لمدير النظام فقط' });
+      return;
+    }
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: 'معرف الإصدار غير صالح' });
+      return;
+    }
+    const ok = deleteAppRelease(id);
+    if (!ok) {
+      res.status(404).json({ error: 'الإصدار غير موجود' });
+      return;
+    }
+    writeAudit(0, req.user!, 'حذف إصدار', `release#${id}`, '');
+    res.json({
+      ok: true,
+      current: getLatestRelease(),
+      releases: getAppReleases(),
+      buildId: SERVER_BUILD_ID,
+    });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
 app.get('/api/settings/public', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const s = getAppSettings();
+  const latest = getLatestRelease();
   res.json({
     brandName: s.brandName || 'Al-Mohader',
     brandNameEn: s.brandNameEn || 'Al-Mohader',
@@ -1347,6 +1469,7 @@ app.get('/api/settings/public', (_req, res) => {
     whatsappContact: s.whatsappContact || '',
     telegramContact: s.telegramContact || '',
     accentTheme: s.accentTheme || 'indigo',
+    appVersion: latest.version,
   });
 });
 
@@ -1360,7 +1483,7 @@ function sendDynamicManifest(_req: Request, res: Response) {
   res.json({
     id: '/',
     name: displayName,
-    short_name: arName.slice(0, 20),
+    short_name: 'Almohader',
     description: displayName,
     theme_color: '#2E3A87',
     background_color: '#F4F6FA',
@@ -1589,7 +1712,12 @@ app.get('/api/ai/drug-image', async (req: Request, res: Response) => {
 app.post('/api/ai/chat/stream', requireAuth, async (req: AuthedRequest, res: Response) => {
   const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
   const attachments = Array.isArray(req.body?.attachments) ? req.body.attachments : [];
-  const accent = req.body?.accent === 'egyptian' ? 'egyptian' : 'arabic';
+  const accent =
+    req.body?.accent === 'egyptian'
+      ? 'egyptian'
+      : req.body?.accent === 'arabic'
+        ? 'arabic'
+        : 'auto';
   const systemContext =
     typeof req.body?.systemContext === 'string' ? req.body.systemContext.slice(0, 400) : '';
 
@@ -1626,7 +1754,12 @@ app.post('/api/ai/chat', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
     const attachments = Array.isArray(req.body?.attachments) ? req.body.attachments : [];
-    const accent = req.body?.accent === 'egyptian' ? 'egyptian' : 'arabic';
+    const accent =
+      req.body?.accent === 'egyptian'
+        ? 'egyptian'
+        : req.body?.accent === 'arabic'
+          ? 'arabic'
+          : 'auto';
     const systemContext =
       typeof req.body?.systemContext === 'string' ? req.body.systemContext.slice(0, 500) : '';
     const result = await runGeneralAIChat({ messages, attachments, accent, systemContext });
@@ -1644,8 +1777,14 @@ app.post('/api/ai/tts', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const text = String(req.body?.text || '');
     const gender = req.body?.gender === 'female' ? 'female' : 'male';
-    const accent = req.body?.accent === 'egyptian' ? 'egyptian' : 'arabic';
-    const result = await synthesizeAISpeech({ text, gender, accent });
+    const lang = typeof req.body?.lang === 'string' ? req.body.lang : undefined;
+    const accent =
+      req.body?.accent === 'egyptian'
+        ? 'egyptian'
+        : req.body?.accent === 'arabic'
+          ? 'arabic'
+          : 'auto';
+    const result = await synthesizeAISpeech({ text, gender, accent, lang });
     res.json(result);
   } catch (err) {
     if (err instanceof AIServiceError) {
@@ -1660,7 +1799,12 @@ app.post('/api/ai/transcribe', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const dataBase64 = String(req.body?.dataBase64 || '');
     const mimeType = String(req.body?.mimeType || 'audio/webm');
-    const accent = req.body?.accent === 'egyptian' ? 'egyptian' : 'arabic';
+    const accent =
+      req.body?.accent === 'egyptian'
+        ? 'egyptian'
+        : req.body?.accent === 'arabic'
+          ? 'arabic'
+          : 'auto';
     const result = await transcribeAIAudio({ dataBase64, mimeType, accent });
     res.json(result);
   } catch (err) {
@@ -4921,8 +5065,17 @@ export class ErrorOverlay extends HTMLElement {}
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders(res, filePath) {
+          if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

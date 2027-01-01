@@ -710,7 +710,7 @@ export async function lookupEgyptDrugWithAI(
 
 // --- General Multimodal AI Assistant (Chat, Image/File Understanding, TTS, Transcribe) ---
 
-export type AIAccent = 'egyptian' | 'arabic';
+export type AIAccent = 'auto' | 'egyptian' | 'arabic';
 export type AIVoiceGender = 'male' | 'female';
 
 export interface AIChatAttachmentInput {
@@ -801,16 +801,23 @@ function buildGeneralChatPayload(params: {
     throw new AIServiceError('يرجى كتابة سؤال أو إرفاق ملف أو صورة أولاً.', 400, 'BAD_INPUT');
   }
 
-  const accent: AIAccent = params.accent === 'egyptian' ? 'egyptian' : 'arabic';
+  const accent: AIAccent =
+    params.accent === 'egyptian'
+      ? 'egyptian'
+      : params.accent === 'arabic'
+        ? 'arabic'
+        : 'auto';
   const dialectRule =
     accent === 'egyptian'
       ? 'رد بالعامية المصرية المهذبة والسريعة والمباشرة مع إبقاء المعادلات والأكواد وأسماء الأدوية بالإنجليزية الدقيقة.'
-      : 'رد بالعربية الفصحى السريعة والواضحة والمباشرة مع إبقاء المعادلات والأكواد وأسماء الأدوية بالإنجليزية الدقيقة.';
+      : accent === 'arabic'
+        ? 'رد بالعربية الفصحى السريعة والواضحة والمباشرة مع إبقاء المعادلات والأكواد وأسماء الأدوية بالإنجليزية الدقيقة.'
+        : 'اكتشف تلقائياً لغة ولهجة آخر رسالة للمستخدم (سواء مكتوبة أو صوتية محولة لنص) ورد فوراً بنفس اللغة واللهجة بالضبط: لو كتب أو تكلم بالعامية المصرية رد بالعامية المصرية المهذبة، لو بالعربية الفصحى رد بالفصحى، لو بالإنجليزية رد بالإنجليزية، ولو بأي لغة أخرى رد بنفس اللغة. حافظ دائماً على المعادلات والأكواد وأسماء الأدوية بالإنجليزية الدقيقة.';
 
   const extraCtx = String(params.systemContext || '').trim().slice(0, 400);
   const systemInstruction = [
     'اسمك: مساعد المحضر.',
-    'إذا سألك المستخدم "انت مين" أو "من أنت" أو "عرفني بنفسك" أو ما يشبه ذلك، قل له بوضوح: "أنا مساعد المحضر وأقدر أجاوب على أي استفسار وأساعدك في أي حاجة."',
+    'إذا سألك المستخدم "انت مين" أو "من أنت" أو "who are you" أو ما يشبه ذلك، عرّف بنفسك كمساعد المحضر بنفس لغة المستخدم وباختصار.',
     'أنت مساعد فائق السرعة والدقة تجيب عن أي سؤال في العالم: المعادلات، Excel، البرمجة، الرياضيات، العلوم، الأدوية والصيدلة، الجرد والمخازن، تحليل الصور وPDF وExcel، الترجمة، وحل أي مشكلة.',
     dialectRule,
     'ادخل في الإجابة فوراً باختصار ووضوح بدون مقدمات طويلة. استخدم مربعات كود ``` للمعادلات أو الأكواد.',
@@ -934,6 +941,7 @@ export async function synthesizeAISpeech(params: {
   text: string;
   gender?: AIVoiceGender;
   accent?: AIAccent;
+  lang?: string;
 }): Promise<{ audioBase64: string; mimeType: string }> {
   if (!getGeminiApiKey()) {
     throw new AIServiceError(
@@ -960,17 +968,28 @@ export async function synthesizeAISpeech(params: {
   }
 
   const gender: AIVoiceGender = params.gender === 'female' ? 'female' : 'male';
-  const accent: AIAccent = params.accent === 'egyptian' ? 'egyptian' : 'arabic';
-  const voice = gender === 'male' ? 'Charon' : 'Kore';
-  const language = accent === 'egyptian' ? 'ar-EG' : 'ar-XA';
-  const style =
-    accent === 'egyptian'
-      ? gender === 'male'
-        ? 'Natural, friendly, clear Egyptian Arabic male assistant voice'
-        : 'Natural, warm, clear Egyptian Arabic female assistant voice'
-      : gender === 'male'
-        ? 'Clear, articulate Modern Standard Arabic male assistant voice'
-        : 'Clear, articulate Modern Standard Arabic female assistant voice';
+  const voice = gender === 'female' ? 'Kore' : 'Charon';
+
+  const arabicCount = (cleanText.match(/[\u0600-\u06FF]/g) || []).length;
+  const latinCount = (cleanText.match(/[A-Za-z]/g) || []).length;
+  const egyptianHint = /(عايز|ازاي|إزاي|عامل|ايه|إيه|فين|بتاع|دلوقتي|كده|عشان|اللي|مش|ليه|ازيك|إزيك|تمام|خلاص|محتاج|قولي|هاتلي|شوفلي|اعمل|ظبط|حاضر|تقدر|ممكن|أقدر)/.test(
+    cleanText
+  );
+
+  let language = 'ar-XA';
+  let style = 'Clear, natural, articulate assistant voice matching the text language';
+  const requestedLang = String(params.lang || '').toLowerCase();
+
+  if (requestedLang.startsWith('en') || (latinCount > arabicCount && latinCount >= 4)) {
+    language = 'en-US';
+    style = 'Natural, clear, friendly English assistant voice';
+  } else if (params.accent === 'egyptian' || requestedLang === 'ar-eg' || egyptianHint) {
+    language = 'ar-EG';
+    style = 'Natural, friendly, clear Egyptian Arabic assistant voice';
+  } else {
+    language = 'ar-XA';
+    style = 'Clear, articulate Modern Standard Arabic assistant voice';
+  }
 
   try {
     const interaction = await audioAi.interactions.create({
@@ -1035,7 +1054,9 @@ export async function transcribeAIAudio(params: {
   const hint =
     params.accent === 'egyptian'
       ? 'Transcribe this Egyptian Arabic (with any English technical/medical words) audio accurately into plain text only.'
-      : 'Transcribe this Arabic (with any English technical/medical words) audio accurately into plain text only.';
+      : params.accent === 'arabic'
+        ? 'Transcribe this Arabic (with any English technical/medical words) audio accurately into plain text only.'
+        : 'Transcribe this audio accurately in the exact language and dialect spoken (Egyptian Arabic, Standard Arabic, English, or mixed technical/medical terms). Return plain text only.';
 
   try {
     const interaction = await audioAi.interactions.create({

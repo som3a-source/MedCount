@@ -23,9 +23,6 @@ import {
 import * as XLSX from 'xlsx';
 import { apiPost, getAuthToken } from '../lib/api.ts';
 
-type VoiceGender = 'male' | 'female';
-type VoiceAccent = 'egyptian' | 'arabic';
-
 interface ChatAttachment {
   id: string;
   name: string;
@@ -66,18 +63,25 @@ function loadSavedMessages(): ChatMessage[] {
   return [];
 }
 
-function loadSavedPrefs(): { gender: VoiceGender; accent: VoiceAccent; autoSpeak: boolean } {
+function detectMessageLang(text: string): 'en-US' | 'ar-EG' | 'ar-SA' {
+  const s = String(text || '');
+  const ar = (s.match(/[\u0600-\u06FF]/g) || []).length;
+  const lat = (s.match(/[A-Za-z]/g) || []).length;
+  if (lat > ar && lat >= 3) return 'en-US';
+  if (/(عايز|ازاي|إزاي|عامل|ايه|إيه|فين|بتاع|دلوقتي|كده|عشان|اللي|مش|ليه|ازيك|إزيك|تمام|خلاص|محتاج|قولي|هاتلي|شوفلي|اعمل|ظبط|حاضر|أقدر|تقدر)/.test(s)) {
+    return 'ar-EG';
+  }
+  return 'ar-SA';
+}
+
+function loadSavedPrefs(): { autoSpeak: boolean } {
   try {
     const raw = localStorage.getItem(STORAGE_PREFS_KEY);
-    if (!raw) return { gender: 'male', accent: 'egyptian', autoSpeak: false };
+    if (!raw) return { autoSpeak: false };
     const p = JSON.parse(raw);
-    return {
-      gender: p?.gender === 'female' ? 'female' : 'male',
-      accent: p?.accent === 'arabic' ? 'arabic' : 'egyptian',
-      autoSpeak: Boolean(p?.autoSpeak),
-    };
+    return { autoSpeak: Boolean(p?.autoSpeak) };
   } catch {
-    return { gender: 'male', accent: 'egyptian', autoSpeak: false };
+    return { autoSpeak: false };
   }
 }
 
@@ -296,32 +300,21 @@ export function AIChatPanel({
       setSpeakingId(null);
       return;
     }
-    const activePrefs = prefsRef.current;
+    const targetLang = detectMessageLang(text);
     const clean = text
-      .replace(/```[\s\S]*?```/g, ' تم عرض الكود على الشاشة. ')
+      .replace(/```[\s\S]*?```/g, targetLang.startsWith('en') ? ' Code is shown on screen. ' : ' تم عرض الكود على الشاشة. ')
       .replace(/[*`#]/g, '')
       .slice(0, 1200);
 
     const runSpeak = () => {
       const utter = new SpeechSynthesisUtterance(clean);
-      const targetLang = activePrefs.accent === 'egyptian' ? 'ar-EG' : 'ar-SA';
       utter.lang = targetLang;
       const voices = window.speechSynthesis.getVoices();
-      const arVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('ar'));
-      if (arVoices.length > 0) {
-        const isFemale = activePrefs.gender === 'female';
-        const genderRegex = isFemale
-          ? /female|hoda|salma|laila|zeina|fatima|sara|woman|amira|mariam|noura|rana/i
-          : /male|naayf|shakir|hamed|tarik|omar|maged|man|ali|ahmed|karim|youssef/i;
-        const langExact = arVoices.filter((v) => v.lang.toLowerCase().startsWith(targetLang.toLowerCase()));
-        utter.voice =
-          langExact.find((v) => genderRegex.test(v.name)) ||
-          arVoices.find((v) => genderRegex.test(v.name)) ||
-          langExact[0] ||
-          arVoices[0];
-      }
-      utter.pitch = activePrefs.gender === 'female' ? 1.14 : 0.9;
-      utter.rate = 1.08;
+      const langPrefix = targetLang.slice(0, 2).toLowerCase();
+      const matched = voices.filter((v) => v.lang.toLowerCase().startsWith(langPrefix));
+      const exact = matched.filter((v) => v.lang.toLowerCase().startsWith(targetLang.toLowerCase()));
+      utter.voice = exact[0] || matched[0] || null;
+      utter.rate = 1.06;
       utter.onend = () => setSpeakingId(null);
       utter.onerror = () => setSpeakingId(null);
       setSpeakingId(msgId);
@@ -353,7 +346,7 @@ export function AIChatPanel({
     stopSpeaking();
     setSpeakingId(msg.id);
 
-    const activePrefs = prefsRef.current;
+    const detectedLang = detectMessageLang(msg.text);
     // Fast server TTS with 4.5s timeout -> seamless instant browser fallback if slow/unavailable
     const ctrl = new AbortController();
     ttsAbortRef.current = ctrl;
@@ -373,8 +366,8 @@ export function AIChatPanel({
         signal: ctrl.signal,
         body: JSON.stringify({
           text: msg.text,
-          gender: activePrefs.gender,
-          accent: activePrefs.accent,
+          accent: 'auto',
+          lang: detectedLang,
         }),
       });
       clearTimeout(timer);
@@ -497,7 +490,8 @@ export function AIChatPanel({
     if (SpeechRec) {
       try {
         const rec = new SpeechRec();
-        rec.lang = prefs.accent === 'egyptian' ? 'ar-EG' : 'ar-SA';
+        const hintFromInput = input.trim();
+        rec.lang = hintFromInput ? detectMessageLang(hintFromInput) : navigator.language?.startsWith('en') ? 'en-US' : 'ar-EG';
         rec.continuous = false;
         rec.interimResults = true;
         const baseText = input;
@@ -551,7 +545,7 @@ export function AIChatPanel({
           const res = await apiPost<{ text: string }>('/api/ai/transcribe', {
             dataBase64: dataUrl,
             mimeType: blob.type || 'audio/webm',
-            accent: prefs.accent,
+            accent: 'auto',
           });
           if (res.text) {
             setInput((prev) => `${prev ? prev.trim() + ' ' : ''}${res.text.trim()}`);
@@ -626,7 +620,7 @@ export function AIChatPanel({
             dataBase64: a.dataBase64,
             textContent: a.textContent,
           })),
-          accent: prefs.accent,
+          accent: 'auto',
           systemContext,
         }),
       });
@@ -738,6 +732,22 @@ export function AIChatPanel({
         </div>
 
         <div className="flex items-center gap-1 shrink-0" onPointerDown={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            onClick={() => {
+              if (prefs.autoSpeak) stopSpeaking();
+              setPrefs((p) => ({ ...p, autoSpeak: !p.autoSpeak }));
+            }}
+            title={prefs.autoSpeak ? 'إيقاف الصوت التلقائي' : 'تشغيل الصوت التلقائي'}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+              prefs.autoSpeak
+                ? 'bg-emerald-500 text-white'
+                : 'hover:bg-white/15 text-white/90'
+            }`}
+          >
+            {prefs.autoSpeak ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+            <span className="hidden sm:inline">{prefs.autoSpeak ? 'صوت تلقائي' : 'صامت'}</span>
+          </button>
           {messages.length > 0 && (
             <button
               type="button"
@@ -769,80 +779,6 @@ export function AIChatPanel({
             </button>
           )}
         </div>
-      </div>
-
-      {/* Compact Voice Bar */}
-      <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-xs shrink-0">
-        <div className="flex items-center gap-1.5">
-          <div className="inline-flex rounded-lg bg-white border border-slate-200 p-0.5 shadow-2xs">
-            <button
-              type="button"
-              onClick={() => {
-                stopSpeaking();
-                setPrefs((p) => ({ ...p, gender: 'male' }));
-              }}
-              className={`px-2.5 py-1 rounded-md font-bold cursor-pointer transition-colors ${
-                prefs.gender === 'male' ? 'bg-[#2E3A87] text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              رجل
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                stopSpeaking();
-                setPrefs((p) => ({ ...p, gender: 'female' }));
-              }}
-              className={`px-2.5 py-1 rounded-md font-bold cursor-pointer transition-colors ${
-                prefs.gender === 'female' ? 'bg-[#2E3A87] text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              أنثى
-            </button>
-          </div>
-          <div className="inline-flex rounded-lg bg-white border border-slate-200 p-0.5 shadow-2xs">
-            <button
-              type="button"
-              onClick={() => {
-                stopSpeaking();
-                setPrefs((p) => ({ ...p, accent: 'egyptian' }));
-              }}
-              className={`px-2.5 py-1 rounded-md font-bold cursor-pointer transition-colors ${
-                prefs.accent === 'egyptian' ? 'bg-[#0E7CC4] text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              مصري
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                stopSpeaking();
-                setPrefs((p) => ({ ...p, accent: 'arabic' }));
-              }}
-              className={`px-2.5 py-1 rounded-md font-bold cursor-pointer transition-colors ${
-                prefs.accent === 'arabic' ? 'bg-[#0E7CC4] text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              عربي
-            </button>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => {
-            if (prefs.autoSpeak) stopSpeaking();
-            setPrefs((p) => ({ ...p, autoSpeak: !p.autoSpeak }));
-          }}
-          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-bold cursor-pointer transition-colors ${
-            prefs.autoSpeak
-              ? 'bg-emerald-600 border-emerald-600 text-white'
-              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-          }`}
-        >
-          {prefs.autoSpeak ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-          <span>{prefs.autoSpeak ? 'تلقائي' : 'صامت'}</span>
-        </button>
       </div>
 
       {/* Messages */}
