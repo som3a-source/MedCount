@@ -339,7 +339,39 @@ export function initDatabase(): void {
     );
 
     CREATE INDEX IF NOT EXISTS idx_webauthn_user ON webauthn_credentials(user_id);
+
+    CREATE TABLE IF NOT EXISTS overtime_attendance (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      preparer_id INTEGER NOT NULL,
+      work_date TEXT NOT NULL,
+      check_in TEXT DEFAULT '',
+      check_out TEXT DEFAULT '',
+      status TEXT DEFAULT 'present',
+      permission_minutes INTEGER DEFAULT 0,
+      worked_minutes INTEGER DEFAULT 0,
+      overtime_minutes INTEGER DEFAULT 0,
+      deficit_minutes INTEGER DEFAULT 0,
+      day_units REAL DEFAULT 0,
+      is_day_off_work INTEGER DEFAULT 0,
+      note TEXT DEFAULT '',
+      updated_by TEXT DEFAULT '',
+      updated_at TEXT NOT NULL,
+      UNIQUE(preparer_id, work_date)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_overtime_date ON overtime_attendance(work_date);
+    CREATE INDEX IF NOT EXISTS idx_overtime_prep_date ON overtime_attendance(preparer_id, work_date);
   `);
+
+  // Ensure preparers.shift column exists for existing databases
+  try {
+    const cols = db.prepare('PRAGMA table_info(preparers)').all() as { name: string }[];
+    if (!cols.some((c) => c.name === 'shift')) {
+      db.exec("ALTER TABLE preparers ADD COLUMN shift TEXT DEFAULT 'morning'");
+    }
+  } catch {
+    // ignore if table missing or already migrated
+  }
 
   const envOwnerPass = (process.env.OWNER_PASS || '').trim();
   const existingOwner = db.prepare('SELECT id FROM users WHERE username = ?').get('owner');

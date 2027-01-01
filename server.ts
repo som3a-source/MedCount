@@ -51,8 +51,27 @@ import {
   writeAudit,
 } from './server/db.ts';
 import {
+  computeDayAttendance,
+  formatMinutesDecimal,
+  formatMinutesHM,
+  formatPeriodLabel,
+  getArabicDayInfo,
+  getCompanyPeriodForDate,
+  getCurrentCompanyPeriod,
+  getPeriodDateRange,
+  getTodayISO,
+  isShiftDayOff,
+  MONTHLY_PERMISSION_MINUTES,
+  normalizeShift,
+  normalizeStatus,
+  SHIFT_POLICIES,
+  STATUS_LABELS,
+  type ShiftType,
+} from './src/shared/overtime.ts';
+import {
   buildDiagnosticsExcelBuffer,
   buildExcelReportBuffer,
+  buildOvertimeExcelBuffer,
   buildTemplateWorkbook,
   computeDiagnosticsFromItems,
   FIELD_KEYS,
@@ -3924,11 +3943,13 @@ app.get('/api/preparers', requireAuth, (req: AuthedRequest, res) => {
 });
 
 app.post('/api/preparers', requireAuth, (req: AuthedRequest, res) => {
-  if (!requirePreparersAccess(req, res, 'add')) return;
+  if (!requirePreparersAccess(req, res, 'add') && req.user!.role !== 'admin') return;
   try {
-    const code = String(req.body?.code || '').trim();
+    const rawCode = String(req.body?.code || '').trim();
     const name = String(req.body?.name || '').trim();
-    if (!code || !name) throw new Error('كود المحضر والاسم مطلوبان');
+    if (!name) throw new Error('اسم المحضر مطلوب');
+    const code = rawCode || `P${Date.now().toString().slice(-6)}`;
+    const shift = normalizeShift(req.body?.shift);
     const hireDate = String(req.body?.hire_date || '').trim();
     const status = req.body?.status === 'inactive' ? 'inactive' : 'active';
     const phone = String(req.body?.phone || '').trim();
@@ -3937,18 +3958,18 @@ app.post('/api/preparers', requireAuth, (req: AuthedRequest, res) => {
     const ts = nowStr();
     const result = db
       .prepare(
-        'INSERT INTO preparers(code, name, hire_date, status, phone, base_incentive, notes, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)'
+        'INSERT INTO preparers(code, name, hire_date, status, phone, base_incentive, notes, shift, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)'
       )
-      .run(code, name, hireDate, status, phone, baseIncentive, notes, ts, ts);
-    writeAudit(0, req.user!, 'إضافة محضر', code, name);
-    res.json({ ok: true, id: Number(result.lastInsertRowid) });
+      .run(code, name, hireDate, status, phone, baseIncentive, notes, shift, ts, ts);
+    writeAudit(0, req.user!, 'إضافة محضر', code, `${name} (${SHIFT_POLICIES[shift].label})`);
+    res.json({ ok: true, id: Number(result.lastInsertRowid), code, shift });
   } catch (err) {
     handleErr(res, err, 400);
   }
 });
 
 app.put('/api/preparers/:id', requireAuth, (req: AuthedRequest, res) => {
-  if (!requirePreparersAccess(req, res, 'edit')) return;
+  if (!requirePreparersAccess(req, res, 'edit') && req.user!.role !== 'admin') return;
   try {
     const id = Number(req.params.id);
     const existing = db.prepare('SELECT * FROM preparers WHERE id = ?').get(id);
@@ -3956,16 +3977,17 @@ app.put('/api/preparers/:id', requireAuth, (req: AuthedRequest, res) => {
     const code = String(req.body?.code ?? existing.code).trim();
     const name = String(req.body?.name ?? existing.name).trim();
     if (!code || !name) throw new Error('كود المحضر والاسم مطلوبان');
+    const shift = normalizeShift(req.body?.shift ?? existing.shift ?? 'morning');
     const hireDate = String(req.body?.hire_date ?? existing.hire_date).trim();
     const status = (req.body?.status ?? existing.status) === 'inactive' ? 'inactive' : 'active';
     const phone = String(req.body?.phone ?? existing.phone).trim();
     const baseIncentive = Math.max(0, Number(req.body?.base_incentive ?? existing.base_incentive ?? 0));
     const notes = String(req.body?.notes ?? existing.notes).trim();
     db.prepare(
-      'UPDATE preparers SET code = ?, name = ?, hire_date = ?, status = ?, phone = ?, base_incentive = ?, notes = ?, updated_at = ? WHERE id = ?'
-    ).run(code, name, hireDate, status, phone, baseIncentive, notes, nowStr(), id);
-    writeAudit(0, req.user!, 'تعديل بيانات محضر', code, name);
-    res.json({ ok: true });
+      'UPDATE preparers SET code = ?, name = ?, hire_date = ?, status = ?, phone = ?, base_incentive = ?, notes = ?, shift = ?, updated_at = ? WHERE id = ?'
+    ).run(code, name, hireDate, status, phone, baseIncentive, notes, shift, nowStr(), id);
+    writeAudit(0, req.user!, 'تعديل بيانات محضر', code, `${name} (${SHIFT_POLICIES[shift].label})`);
+    res.json({ ok: true, shift });
   } catch (err) {
     handleErr(res, err, 400);
   }
@@ -3983,6 +4005,7 @@ app.delete('/api/preparers/:id', requireAuth, (req: AuthedRequest, res) => {
     if (hard) {
       runTransaction(() => {
         db.prepare('DELETE FROM preparer_monthly_records WHERE preparer_id = ?').run(id);
+        db.prepare('DELETE FROM overtime_attendance WHERE preparer_id = ?').run(id);
         db.prepare('DELETE FROM preparers WHERE id = ?').run(id);
       });
       writeAudit(0, req.user!, 'حذف محضر نهائياً', existing.code, existing.name);
@@ -4317,6 +4340,504 @@ app.get('/api/preparers/export', requireAuth, (req: AuthedRequest, res) => {
     const buf = buildExcelReportBuffer(`Incentives_${month}`, headers, data);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="Preparers_Incentives_${month}.xlsx"`);
+    res.send(buf);
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+// --- Preparers Overtime & Attendance (Company Month: 19 -> 18) ---
+function requireOvertimeAccess(req: AuthedRequest, res: Response, action: PermissionAction = 'view'): boolean {
+  if (req.user!.role === 'owner' || req.user!.role === 'admin' || hasPerm(req.user!, 'preparers', action)) {
+    return true;
+  }
+  res.status(403).json({ error: 'قسم الأوفر تايم متاح لمدير النظام وأمين المخزن فقط' });
+  return false;
+}
+
+function getActivePreparersForOvertime(shiftFilter = 'all') {
+  const rows = db
+    .prepare("SELECT id, code, name, phone, status, COALESCE(shift, 'morning') AS shift FROM preparers WHERE status = 'active' ORDER BY shift ASC, name ASC, id ASC")
+    .all() as { id: number; code: string; name: string; phone: string; status: string; shift: string }[];
+  const mapped = rows.map((r) => ({
+    id: Number(r.id),
+    code: String(r.code || ''),
+    name: String(r.name || ''),
+    phone: String(r.phone || ''),
+    status: String(r.status || 'active'),
+    shift: normalizeShift(r.shift),
+  }));
+  if (shiftFilter === 'morning' || shiftFilter === 'evening') {
+    return mapped.filter((r) => r.shift === shiftFilter);
+  }
+  return mapped;
+}
+
+function buildOvertimeSummaryData(period: string, shiftFilter = 'all') {
+  const range = getPeriodDateRange(period);
+  const preparers = getActivePreparersForOvertime(shiftFilter);
+  const attRows = db
+    .prepare('SELECT * FROM overtime_attendance WHERE work_date >= ? AND work_date <= ?')
+    .all(range.start, range.end) as Record<string, unknown>[];
+
+  const byPrep = new Map<number, Record<string, unknown>[]>();
+  for (const row of attRows) {
+    const pid = Number(row.preparer_id);
+    if (!byPrep.has(pid)) byPrep.set(pid, []);
+    byPrep.get(pid)!.push(row);
+  }
+
+  const rows = preparers.map((p) => {
+    const records = byPrep.get(p.id) || [];
+    let presentDays = 0;
+    let dayOffWorkedDays = 0;
+    let totalDayUnits = 0;
+    let absentDays = 0;
+    let leaveDays = 0;
+    let totalWorkedMinutes = 0;
+    let totalOvertimeMinutes = 0;
+    let totalDeficitMinutes = 0;
+    let permUsed = 0;
+
+    for (const r of records) {
+      const checkIn = String(r.check_in || '');
+      const checkOut = String(r.check_out || '');
+      const status = normalizeStatus(r.status);
+      const permMin = Math.max(0, Math.round(Number(r.permission_minutes || 0)));
+      const computed = computeDayAttendance({
+        shift: p.shift,
+        workDate: String(r.work_date),
+        checkIn,
+        checkOut,
+        status,
+        permissionMinutes: permMin,
+      });
+      permUsed += permMin;
+      totalWorkedMinutes += computed.workedMinutes;
+      totalOvertimeMinutes += computed.overtimeMinutes;
+      totalDeficitMinutes += computed.deficitMinutes;
+      totalDayUnits += computed.dayUnits;
+
+      if (computed.effectiveStatus === 'present' && (checkIn && checkOut)) {
+        if (computed.isDayOffWork) {
+          dayOffWorkedDays += 1;
+        } else {
+          presentDays += 1;
+        }
+      } else if (computed.effectiveStatus === 'absent') {
+        absentDays += 1;
+      } else if (computed.effectiveStatus === 'holiday' || computed.effectiveStatus === 'leave') {
+        leaveDays += 1;
+      }
+    }
+
+    return {
+      preparer_id: p.id,
+      code: p.code,
+      name: p.name,
+      shift: p.shift,
+      present_days: presentDays,
+      day_off_worked_days: dayOffWorkedDays,
+      total_day_units: totalDayUnits,
+      absent_days: absentDays,
+      leave_days: leaveDays,
+      total_worked_minutes: totalWorkedMinutes,
+      total_overtime_minutes: totalOvertimeMinutes,
+      total_deficit_minutes: totalDeficitMinutes,
+      permission_used_minutes: permUsed,
+      permission_remaining_minutes: Math.max(0, MONTHLY_PERMISSION_MINUTES - permUsed),
+      permission_excess_minutes: Math.max(0, permUsed - MONTHLY_PERMISSION_MINUTES),
+    };
+  });
+
+  return { period, start: range.start, end: range.end, dates: range.dates, label: formatPeriodLabel(period), rows, attRows };
+}
+
+app.get('/api/overtime/preparers', requireAuth, (req: AuthedRequest, res) => {
+  if (!requireOvertimeAccess(req, res, 'view')) return;
+  try {
+    const shift = String(req.query.shift || 'all');
+    res.json({ preparers: getActivePreparersForOvertime(shift) });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.get('/api/overtime/daily', requireAuth, (req: AuthedRequest, res) => {
+  if (!requireOvertimeAccess(req, res, 'view')) return;
+  try {
+    const rawDate = String(req.query.date || getTodayISO()).trim();
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : getTodayISO();
+    const shift = String(req.query.shift || 'all');
+    const period = getCompanyPeriodForDate(date);
+    const range = getPeriodDateRange(period);
+    const preparers = getActivePreparersForOvertime(shift);
+
+    const dayRecords = db
+      .prepare('SELECT * FROM overtime_attendance WHERE work_date = ?')
+      .all(date) as Record<string, unknown>[];
+    const dayMap = new Map<number, Record<string, unknown>>();
+    for (const r of dayRecords) dayMap.set(Number(r.preparer_id), r);
+
+    const permRows = db
+      .prepare('SELECT preparer_id, SUM(permission_minutes) AS used FROM overtime_attendance WHERE work_date >= ? AND work_date <= ? GROUP BY preparer_id')
+      .all(range.start, range.end) as { preparer_id: number; used: number }[];
+    const permMap = new Map<number, number>();
+    for (const pr of permRows) permMap.set(Number(pr.preparer_id), Math.max(0, Number(pr.used || 0)));
+
+    const rows = preparers.map((p) => {
+      const rec = dayMap.get(p.id);
+      const checkIn = rec ? String(rec.check_in || '') : '';
+      const checkOut = rec ? String(rec.check_out || '') : '';
+      const permMin = rec ? Math.max(0, Math.round(Number(rec.permission_minutes || 0))) : 0;
+      const isOff = isShiftDayOff(date, p.shift);
+      const status = rec ? normalizeStatus(rec.status) : isOff ? 'day_off' : 'present';
+      const computed = computeDayAttendance({
+        shift: p.shift,
+        workDate: date,
+        checkIn,
+        checkOut,
+        status,
+        permissionMinutes: permMin,
+      });
+      const used = permMap.get(p.id) || 0;
+      return {
+        preparer_id: p.id,
+        code: p.code,
+        name: p.name,
+        shift: p.shift,
+        work_date: date,
+        check_in: checkIn,
+        check_out: checkOut,
+        status: computed.effectiveStatus,
+        permission_minutes: permMin,
+        worked_minutes: computed.workedMinutes,
+        overtime_minutes: computed.overtimeMinutes,
+        deficit_minutes: computed.deficitMinutes,
+        day_units: computed.dayUnits,
+        is_day_off: isOff,
+        is_day_off_work: computed.isDayOffWork,
+        note: rec ? String(rec.note || '') : '',
+        has_record: Boolean(rec),
+        month_permission_used: used,
+        month_permission_remaining: Math.max(0, MONTHLY_PERMISSION_MINUTES - used),
+      };
+    });
+
+    res.json({
+      date,
+      dayName: getArabicDayInfo(date).name,
+      period,
+      periodStart: range.start,
+      periodEnd: range.end,
+      periodLabel: formatPeriodLabel(period),
+      rows,
+    });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.post('/api/overtime/save', requireAuth, (req: AuthedRequest, res) => {
+  if (!requireOvertimeAccess(req, res, 'edit')) return;
+  try {
+    const entries = Array.isArray(req.body?.entries)
+      ? req.body.entries
+      : req.body?.preparer_id
+        ? [req.body]
+        : [];
+    if (entries.length === 0) {
+      res.status(400).json({ error: 'لا توجد سجلات للحفظ' });
+      return;
+    }
+
+    const prepLookup = db.prepare("SELECT id, COALESCE(shift, 'morning') AS shift FROM preparers WHERE id = ?");
+    const upsert = db.prepare(`
+      INSERT INTO overtime_attendance(
+        preparer_id, work_date, check_in, check_out, status,
+        permission_minutes, worked_minutes, overtime_minutes, deficit_minutes,
+        day_units, is_day_off_work, note, updated_by, updated_at
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(preparer_id, work_date) DO UPDATE SET
+        check_in = excluded.check_in,
+        check_out = excluded.check_out,
+        status = excluded.status,
+        permission_minutes = excluded.permission_minutes,
+        worked_minutes = excluded.worked_minutes,
+        overtime_minutes = excluded.overtime_minutes,
+        deficit_minutes = excluded.deficit_minutes,
+        day_units = excluded.day_units,
+        is_day_off_work = excluded.is_day_off_work,
+        note = excluded.note,
+        updated_by = excluded.updated_by,
+        updated_at = excluded.updated_at
+    `);
+    const delStmt = db.prepare('DELETE FROM overtime_attendance WHERE preparer_id = ? AND work_date = ?');
+
+    const ts = nowStr();
+    const actor = req.user!.username;
+    let savedCount = 0;
+
+    runTransaction(() => {
+      for (const raw of entries) {
+        const pid = Number(raw?.preparer_id);
+        const workDate = String(raw?.work_date || '').trim();
+        if (!Number.isFinite(pid) || pid <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(workDate)) continue;
+        const prep = prepLookup.get(pid) as { id: number; shift: string } | undefined;
+        if (!prep) continue;
+        const shift: ShiftType = normalizeShift(prep.shift);
+        const checkIn = String(raw?.check_in || '').trim();
+        const checkOut = String(raw?.check_out || '').trim();
+        const status = normalizeStatus(raw?.status);
+        const permMin = Math.max(0, Math.min(720, Math.round(Number(raw?.permission_minutes || 0))));
+        const note = String(raw?.note || '').trim().slice(0, 200);
+
+        const isBlankDefault =
+          !checkIn && !checkOut && permMin === 0 && !note && (status === 'present' || status === 'day_off');
+        if (isBlankDefault && raw?.clearIfEmpty) {
+          delStmt.run(pid, workDate);
+          continue;
+        }
+
+        const computed = computeDayAttendance({
+          shift,
+          workDate,
+          checkIn,
+          checkOut,
+          status,
+          permissionMinutes: permMin,
+        });
+
+        upsert.run(
+          pid,
+          workDate,
+          checkIn,
+          checkOut,
+          computed.effectiveStatus,
+          permMin,
+          computed.workedMinutes,
+          computed.overtimeMinutes,
+          computed.deficitMinutes,
+          computed.dayUnits,
+          computed.isDayOffWork ? 1 : 0,
+          note,
+          actor,
+          ts
+        );
+        savedCount += 1;
+      }
+    });
+
+    writeAudit(0, req.user!, 'حفظ حضور وأوفر تايم', `${savedCount} سجل`);
+    res.json({ ok: true, saved: savedCount });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.delete('/api/overtime/entry', requireAuth, (req: AuthedRequest, res) => {
+  if (!requireOvertimeAccess(req, res, 'delete')) return;
+  try {
+    const pid = Number(req.query.preparer_id);
+    const workDate = String(req.query.work_date || '').trim();
+    if (!Number.isFinite(pid) || pid <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(workDate)) {
+      res.status(400).json({ error: 'بيانات السجل غير صحيحة' });
+      return;
+    }
+    db.prepare('DELETE FROM overtime_attendance WHERE preparer_id = ? AND work_date = ?').run(pid, workDate);
+    res.json({ ok: true });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.get('/api/overtime/summary', requireAuth, (req: AuthedRequest, res) => {
+  if (!requireOvertimeAccess(req, res, 'view')) return;
+  try {
+    const rawPeriod = String(req.query.period || getCurrentCompanyPeriod()).trim();
+    const period = /^\d{4}-\d{2}$/.test(rawPeriod) ? rawPeriod : getCurrentCompanyPeriod();
+    const shift = String(req.query.shift || 'all');
+    const summary = buildOvertimeSummaryData(period, shift);
+    res.json({
+      period: summary.period,
+      start: summary.start,
+      end: summary.end,
+      label: summary.label,
+      rows: summary.rows,
+    });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.get('/api/overtime/preparer', requireAuth, (req: AuthedRequest, res) => {
+  if (!requireOvertimeAccess(req, res, 'view')) return;
+  try {
+    const pid = Number(req.query.preparer_id);
+    if (!Number.isFinite(pid) || pid <= 0) throw new Error('اختر المحضر أولاً');
+    const prep = db
+      .prepare("SELECT id, code, name, phone, status, COALESCE(shift, 'morning') AS shift FROM preparers WHERE id = ?")
+      .get(pid) as Record<string, unknown> | undefined;
+    if (!prep) throw new Error('المحضر غير موجود');
+    const shift = normalizeShift(prep.shift);
+    const rawPeriod = String(req.query.period || getCurrentCompanyPeriod()).trim();
+    const period = /^\d{4}-\d{2}$/.test(rawPeriod) ? rawPeriod : getCurrentCompanyPeriod();
+    const range = getPeriodDateRange(period);
+
+    const records = db
+      .prepare('SELECT * FROM overtime_attendance WHERE preparer_id = ? AND work_date >= ? AND work_date <= ?')
+      .all(pid, range.start, range.end) as Record<string, unknown>[];
+    const byDate = new Map<string, Record<string, unknown>>();
+    for (const r of records) byDate.set(String(r.work_date), r);
+
+    let totalWorked = 0;
+    let totalOvertime = 0;
+    let totalDeficit = 0;
+    let totalPerm = 0;
+    let totalDayUnits = 0;
+    let presentDays = 0;
+    let dayOffWorked = 0;
+    let absentDays = 0;
+
+    const days = range.dates.map((d) => {
+      const rec = byDate.get(d);
+      const isOff = isShiftDayOff(d, shift);
+      const checkIn = rec ? String(rec.check_in || '') : '';
+      const checkOut = rec ? String(rec.check_out || '') : '';
+      const permMin = rec ? Math.max(0, Math.round(Number(rec.permission_minutes || 0))) : 0;
+      const status = rec ? normalizeStatus(rec.status) : isOff ? 'day_off' : 'present';
+      const computed = computeDayAttendance({
+        shift,
+        workDate: d,
+        checkIn,
+        checkOut,
+        status,
+        permissionMinutes: permMin,
+      });
+
+      totalWorked += computed.workedMinutes;
+      totalOvertime += computed.overtimeMinutes;
+      totalDeficit += computed.deficitMinutes;
+      totalPerm += permMin;
+      totalDayUnits += computed.dayUnits;
+      if (checkIn && checkOut) {
+        if (computed.isDayOffWork) dayOffWorked += 1;
+        else presentDays += 1;
+      } else if (computed.effectiveStatus === 'absent') {
+        absentDays += 1;
+      }
+
+      return {
+        work_date: d,
+        day_name: getArabicDayInfo(d).name,
+        check_in: checkIn,
+        check_out: checkOut,
+        status: computed.effectiveStatus,
+        permission_minutes: permMin,
+        worked_minutes: computed.workedMinutes,
+        overtime_minutes: computed.overtimeMinutes,
+        deficit_minutes: computed.deficitMinutes,
+        day_units: computed.dayUnits,
+        is_day_off: isOff,
+        is_day_off_work: computed.isDayOffWork,
+        note: rec ? String(rec.note || '') : '',
+        has_record: Boolean(rec),
+      };
+    });
+
+    res.json({
+      preparer: {
+        id: Number(prep.id),
+        code: String(prep.code || ''),
+        name: String(prep.name || ''),
+        phone: String(prep.phone || ''),
+        shift,
+      },
+      period,
+      start: range.start,
+      end: range.end,
+      label: formatPeriodLabel(period),
+      totals: {
+        present_days: presentDays,
+        day_off_worked_days: dayOffWorked,
+        total_day_units: totalDayUnits,
+        absent_days: absentDays,
+        total_worked_minutes: totalWorked,
+        total_overtime_minutes: totalOvertime,
+        total_deficit_minutes: totalDeficit,
+        permission_used_minutes: totalPerm,
+        permission_remaining_minutes: Math.max(0, MONTHLY_PERMISSION_MINUTES - totalPerm),
+        permission_excess_minutes: Math.max(0, totalPerm - MONTHLY_PERMISSION_MINUTES),
+      },
+      days,
+    });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.get('/api/overtime/export', requireAuth, (req: AuthedRequest, res) => {
+  if (!requireOvertimeAccess(req, res, 'view')) return;
+  try {
+    const rawPeriod = String(req.query.period || getCurrentCompanyPeriod()).trim();
+    const period = /^\d{4}-\d{2}$/.test(rawPeriod) ? rawPeriod : getCurrentCompanyPeriod();
+    const shift = String(req.query.shift || 'all');
+    const summary = buildOvertimeSummaryData(period, shift);
+    const prepMap = new Map(getActivePreparersForOvertime(shift).map((p) => [p.id, p]));
+
+    const sumExport = summary.rows.map((r) => ({
+      code: r.code,
+      name: r.name,
+      shiftLabel: SHIFT_POLICIES[r.shift].label,
+      presentDays: r.present_days,
+      dayOffWorkedDays: r.day_off_worked_days,
+      totalDayUnits: r.total_day_units,
+      absentDays: r.absent_days,
+      leaveDays: r.leave_days,
+      totalWorkedHM: formatMinutesHM(r.total_worked_minutes),
+      totalOvertimeHM: formatMinutesHM(r.total_overtime_minutes),
+      totalOvertimeDecimal: formatMinutesDecimal(r.total_overtime_minutes),
+      totalDeficitHM: formatMinutesHM(r.total_deficit_minutes),
+      permissionUsedHM: formatMinutesHM(r.permission_used_minutes),
+      permissionRemainingHM: formatMinutesHM(r.permission_remaining_minutes),
+      permissionExcessHM: formatMinutesHM(r.permission_excess_minutes),
+    }));
+
+    const detExport = summary.attRows
+      .filter((r) => prepMap.has(Number(r.preparer_id)))
+      .sort((a, b) => String(a.work_date).localeCompare(String(b.work_date)))
+      .map((r) => {
+        const p = prepMap.get(Number(r.preparer_id))!;
+        const computed = computeDayAttendance({
+          shift: p.shift,
+          workDate: String(r.work_date),
+          checkIn: String(r.check_in || ''),
+          checkOut: String(r.check_out || ''),
+          status: normalizeStatus(r.status),
+          permissionMinutes: Number(r.permission_minutes || 0),
+        });
+        return {
+          workDate: String(r.work_date),
+          dayName: getArabicDayInfo(String(r.work_date)).name,
+          code: p.code,
+          name: p.name,
+          shiftLabel: SHIFT_POLICIES[p.shift].label,
+          statusLabel: STATUS_LABELS[computed.effectiveStatus],
+          checkIn: String(r.check_in || ''),
+          checkOut: String(r.check_out || ''),
+          workedHM: computed.workedMinutes > 0 ? formatMinutesHM(computed.workedMinutes) : '—',
+          overtimeHM: computed.overtimeMinutes > 0 ? formatMinutesHM(computed.overtimeMinutes) : '—',
+          permissionMin: Math.max(0, Math.round(Number(r.permission_minutes || 0))),
+          deficitHM: computed.deficitMinutes > 0 ? formatMinutesHM(computed.deficitMinutes) : '—',
+          dayUnits: computed.dayUnits,
+          isDayOffWork: computed.isDayOffWork ? 'نعم (×2)' : 'لا',
+          note: String(r.note || ''),
+        };
+      });
+
+    const buf = buildOvertimeExcelBuffer(period, summary.label, sumExport, detExport);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="AlMohader_Overtime_${period}.xlsx"`);
     res.send(buf);
   } catch (err) {
     handleErr(res, err, 400);

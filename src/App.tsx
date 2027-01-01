@@ -28,6 +28,7 @@ import {
   Bot,
   FileSearch,
   Loader2,
+  Clock,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -68,6 +69,7 @@ const VarianceReviewView = lazy(() => import('./components/VarianceReviewView.ts
 const ReportsView = lazy(() => import('./components/ReportsView.tsx').then((m) => ({ default: m.ReportsView })));
 const UsersAuditView = lazy(() => import('./components/UsersAuditView.tsx').then((m) => ({ default: m.UsersAuditView })));
 const OwnerStudioView = lazy(() => import('./components/OwnerStudioView.tsx').then((m) => ({ default: m.OwnerStudioView })));
+const OvertimeView = lazy(() => import('./components/OvertimeView.tsx').then((m) => ({ default: m.OvertimeView })));
 const PreparersView = lazy(() => import('./components/PreparersView.tsx').then((m) => ({ default: m.PreparersView })));
 const FileDiagnosticsView = lazy(() => import('./components/FileDiagnosticsView.tsx').then((m) => ({ default: m.FileDiagnosticsView })));
 
@@ -95,6 +97,7 @@ type ViewId =
   | 'manual'
   | 'reports'
   | 'preparers'
+  | 'overtime'
   | 'users'
   | 'owner';
 
@@ -485,6 +488,7 @@ export default function App() {
         { id: 'lookup', label: 'بحث الصنف والموقع', shortLabel: 'بحث', icon: Search, screen: 'lookup', show: features.lookup && can('lookup', 'view'), needsCycle: true },
         { id: 'drug-ai', label: 'السعر والبدائل (AI)', shortLabel: 'أسعار', icon: Sparkles, screen: 'lookup', show: features.lookup || can('lookup', 'view') || can('overview', 'view') },
         { id: 'ai-chat', label: 'مساعد المحضر', shortLabel: 'المساعد', icon: Bot, screen: 'overview', show: true },
+        { id: 'overtime', label: 'الأوفر تايم والحضور', shortLabel: 'أوفر تايم', icon: Clock, screen: 'preparers', show: user.role === 'owner' || user.role === 'admin' || can('preparers', 'view') },
         { id: 'more', label: 'المزيد', shortLabel: 'المزيد', icon: LayoutGrid, screen: 'overview', show: true },
       ],
     },
@@ -553,6 +557,13 @@ export default function App() {
       accent: 'bg-emerald-50 text-emerald-700',
     },
     {
+      id: 'overtime',
+      label: 'الأوفر تايم والحضور',
+      description: '',
+      icon: Clock,
+      accent: 'bg-emerald-50 text-emerald-700',
+    },
+    {
       id: 'preparers',
       label: 'المحضرين والحوافز',
       description: 'متابعة أداء المحضرين وحساب الحوافز',
@@ -582,6 +593,7 @@ export default function App() {
     if (it.id === 'labels') return can('barcodes', 'view') || can('paper', 'view') || can('lookup', 'view');
     if (it.id === 'variance') return can('results', 'view');
     if (it.id === 'reports') return can('reports', 'view');
+    if (it.id === 'overtime') return user.role === 'owner' || user.role === 'admin' || can('preparers', 'view');
     if (it.id === 'preparers') return can('preparers', 'view');
     if (it.id === 'users') return can('users', 'view') || can('permissions', 'view');
     if (it.id === 'owner') return isOwner || can('owner', 'view');
@@ -1043,6 +1055,15 @@ export default function App() {
           {view === 'reports' && cycleInfo && can('reports', 'view') && (
             <ReportsView
               cycleInfo={cycleInfo}
+              logoUrl={activeLogo}
+              companyName={settings.companyName || activeBrand}
+              onNotice={showNotice}
+            />
+          )}
+
+          {view === 'overtime' && (isOwner || user.role === 'admin' || can('preparers', 'view')) && (
+            <OvertimeView
+              canEdit={isOwner || user.role === 'admin' || can('preparers', 'edit')}
               logoUrl={activeLogo}
               companyName={settings.companyName || activeBrand}
               onNotice={showNotice}
