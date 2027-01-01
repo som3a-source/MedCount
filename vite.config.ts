@@ -24,7 +24,7 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Al-Mohader',
+          name: 'Almohader',
           short_name: 'Almohader',
           description: 'Al-Mohader',
           theme_color: '#2E3A87',

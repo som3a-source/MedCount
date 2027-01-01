@@ -544,9 +544,8 @@ app.post('/api/auth/passkey/register/options', requireAuth, async (req: AuthedRe
         return { id: String(c.id), transports };
       }),
       authenticatorSelection: {
-        authenticatorAttachment: 'platform',
         residentKey: 'preferred',
-        userVerification: 'required',
+        userVerification: 'preferred',
       },
     });
 
@@ -587,7 +586,7 @@ app.post('/api/auth/passkey/register/verify', requireAuth, async (req: AuthedReq
       expectedChallenge: entry.challenge,
       expectedOrigin: entry.origin,
       expectedRPID: entry.rpID,
-      requireUserVerification: true,
+      requireUserVerification: false,
     });
 
     if (!verification.verified || !verification.registrationInfo) {
@@ -626,10 +625,10 @@ app.post('/api/auth/passkey/login/options', async (req, res) => {
       return;
     }
     const creds = db
-      .prepare('SELECT id, transports FROM webauthn_credentials WHERE user_id = ?')
+      .prepare("SELECT id, transports FROM webauthn_credentials WHERE user_id = ? AND id NOT LIKE 'android-%'")
       .all(Number(owner.id)) as { id: string; transports?: string }[];
     if (creds.length === 0) {
-      res.status(400).json({ error: 'لم يتم ربط بصمة هاتف بعد — ادخل بكلمة المرور ثم اربط البصمة من إعدادات المدير' });
+      res.status(400).json({ error: 'لم يتم ربط بصمة جهاز بعد — ادخل بكلمة المرور ثم اربط البصمة من إعدادات مدير النظام' });
       return;
     }
 
@@ -637,7 +636,7 @@ app.post('/api/auth/passkey/login/options', async (req, res) => {
     const options = await generateAuthenticationOptions({
       rpID,
       timeout: 60000,
-      userVerification: 'required',
+      userVerification: 'preferred',
       allowCredentials: creds.map((c) => {
         let transports: string[] = [];
         try {
@@ -708,7 +707,7 @@ app.post('/api/auth/passkey/login/verify', async (req, res) => {
       expectedChallenge: entry.challenge,
       expectedOrigin: entry.origin,
       expectedRPID: entry.rpID,
-      requireUserVerification: true,
+      requireUserVerification: false,
       credential: {
         id: String(credRow.id),
         publicKey: new Uint8Array(pubKeyBuf.buffer, pubKeyBuf.byteOffset, pubKeyBuf.byteLength),
@@ -742,6 +741,88 @@ app.post('/api/auth/passkey/login/verify', async (req, res) => {
     const token = createSession(user.id);
     setSessionCookie(req, res, token);
     writeAudit(0, user, 'تسجيل دخول بالبصمة', String(credRow.device_name || user.username));
+    res.json({ user, token });
+  } catch (err) {
+    handleErr(res, err, 401);
+  }
+});
+
+// Native Android APK BiometricPrompt endpoints (owner-only, SHA-256 hashed random secret stored server-side)
+app.post('/api/auth/biometric/register', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    if (req.user!.role !== 'owner') {
+      res.status(403).json({ error: 'ربط بصمة الهاتف متاح لمدير النظام فقط' });
+      return;
+    }
+    const deviceName = String(req.body?.deviceName || 'هاتف Android').trim().slice(0, 60) || 'هاتف Android';
+    const rawToken = crypto.randomBytes(32).toString('base64url');
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const credId = `android-${tokenHash.slice(0, 24)}`;
+
+    db.prepare(`
+      INSERT INTO webauthn_credentials(id, user_id, public_key, counter, transports, device_name, created_at, last_used_at)
+      VALUES(?,?,?,?,?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET
+        public_key = excluded.public_key,
+        transports = excluded.transports,
+        device_name = excluded.device_name
+    `).run(credId, req.user!.id, tokenHash, 0, JSON.stringify(['native-android']), deviceName, nowStr(), '');
+
+    writeAudit(0, req.user!, 'ربط بصمة هاتف (Android)', deviceName);
+    res.json({ ok: true, id: credId, token: rawToken, device_name: deviceName });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.post('/api/auth/biometric/login', (req, res) => {
+  try {
+    const rawToken = String(req.body?.token || '').trim();
+    if (!rawToken || rawToken.length < 20) {
+      res.status(401).json({ error: 'لم يتم العثور على بصمة مرتبطة بهذا الجهاز' });
+      return;
+    }
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const credId = `android-${tokenHash.slice(0, 24)}`;
+    const credRow = db
+      .prepare('SELECT * FROM webauthn_credentials WHERE id = ?')
+      .get(credId) as Record<string, unknown> | undefined;
+    if (!credRow) {
+      res.status(401).json({ error: 'البصمة غير مرتبطة أو تم حذفها من إعدادات مدير النظام' });
+      return;
+    }
+
+    const storedBuf = Buffer.from(String(credRow.public_key || ''), 'hex');
+    const incomingBuf = Buffer.from(tokenHash, 'hex');
+    if (storedBuf.length !== incomingBuf.length || !crypto.timingSafeEqual(storedBuf, incomingBuf)) {
+      res.status(401).json({ error: 'فشل التحقق من بصمة الجهاز' });
+      return;
+    }
+
+    const owner = db
+      .prepare("SELECT * FROM users WHERE id = ? AND role = 'owner' AND active = 1")
+      .get(Number(credRow.user_id)) as Record<string, unknown> | undefined;
+    if (!owner) {
+      res.status(401).json({ error: 'حساب مدير النظام غير نشط' });
+      return;
+    }
+
+    db.prepare('UPDATE webauthn_credentials SET last_used_at = ? WHERE id = ?').run(nowStr(), credId);
+
+    const role = String(owner.role) as UserRole;
+    const permissionsJson = String(owner.permissions_json || '');
+    const user: AuthUser = {
+      id: Number(owner.id),
+      username: String(owner.username),
+      name: String(owner.name),
+      role,
+      can_see_sys_qty: Number(owner.can_see_sys_qty ?? 1),
+      permissions_json: permissionsJson,
+      permissions: mergePermissions(role, permissionsJson),
+    };
+    const token = createSession(user.id);
+    setSessionCookie(req, res, token);
+    writeAudit(0, user, 'تسجيل دخول بالبصمة (Android)', String(credRow.device_name || user.username));
     res.json({ user, token });
   } catch (err) {
     handleErr(res, err, 401);
@@ -1381,8 +1462,12 @@ app.get('/api/app/version', (_req, res) => {
   });
 });
 
-app.get('/api/app/releases', (_req, res) => {
+app.get('/api/app/releases', requireAuth, (req: AuthedRequest, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  if (req.user!.role !== 'owner') {
+    res.status(403).json({ error: 'سجل الإصدارات متاح لمدير النظام فقط' });
+    return;
+  }
   const releases = getAppReleases();
   const current = releases[0] || getLatestRelease();
   res.json({
@@ -1482,7 +1567,7 @@ function sendDynamicManifest(_req: Request, res: Response) {
   res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
   res.json({
     id: '/',
-    name: displayName,
+    name: 'Almohader',
     short_name: 'Almohader',
     description: displayName,
     theme_color: '#2E3A87',

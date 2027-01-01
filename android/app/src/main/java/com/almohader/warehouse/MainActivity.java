@@ -5,7 +5,9 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.net.Uri;
@@ -14,6 +16,7 @@ import android.os.Environment;
 import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
@@ -31,16 +34,23 @@ import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.biometric.BiometricManager;
+import androidx.biometric.BiometricPrompt;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Executor;
 
 public class MainActivity extends AppCompatActivity {
 
     private static final String APP_URL = "https://ais-pre-msboo6h6gsmdfuwrjyp3qo-1061182592871.europe-west2.run.app";
+    private static final String BIO_PREFS = "almohader_owner_biometric";
+    private static final String BIO_TOKEN_KEY = "owner_bio_token";
     private static final int FILE_CHOOSER_REQUEST = 1001;
     private static final int MEDIA_PERMISSION_REQUEST = 1002;
 
@@ -51,6 +61,115 @@ public class MainActivity extends AppCompatActivity {
 
     private ValueCallback<Uri[]> fileUploadCallback;
     private PermissionRequest pendingPermissionRequest;
+
+    private class BiometricBridge {
+        private final SharedPreferences prefs;
+
+        BiometricBridge(Context ctx) {
+            this.prefs = ctx.getSharedPreferences(BIO_PREFS, Context.MODE_PRIVATE);
+        }
+
+        @JavascriptInterface
+        public boolean isAvailable() {
+            try {
+                BiometricManager bm = BiometricManager.from(MainActivity.this);
+                int weakOrDevice = bm.canAuthenticate(
+                        BiometricManager.Authenticators.BIOMETRIC_WEAK
+                                | BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                );
+                if (weakOrDevice == BiometricManager.BIOMETRIC_SUCCESS) return true;
+                int weakOnly = bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK);
+                return weakOnly == BiometricManager.BIOMETRIC_SUCCESS;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean hasToken() {
+            String t = prefs.getString(BIO_TOKEN_KEY, "");
+            return t != null && !t.trim().isEmpty();
+        }
+
+        @JavascriptInterface
+        public String getToken() {
+            String t = prefs.getString(BIO_TOKEN_KEY, "");
+            return t == null ? "" : t;
+        }
+
+        @JavascriptInterface
+        public void saveToken(String token) {
+            prefs.edit().putString(BIO_TOKEN_KEY, token == null ? "" : token.trim()).apply();
+        }
+
+        @JavascriptInterface
+        public void clearToken() {
+            prefs.edit().remove(BIO_TOKEN_KEY).apply();
+        }
+
+        @JavascriptInterface
+        public void authenticate(String callbackId, String title, String subtitle) {
+            runOnUiThread(() -> {
+                try {
+                    Executor executor = ContextCompat.getMainExecutor(MainActivity.this);
+                    BiometricPrompt prompt = new BiometricPrompt(
+                            MainActivity.this,
+                            executor,
+                            new BiometricPrompt.AuthenticationCallback() {
+                                @Override
+                                public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult result) {
+                                    sendBiometricResult(callbackId, true, "");
+                                }
+
+                                @Override
+                                public void onAuthenticationError(int errorCode, @NonNull CharSequence errString) {
+                                    sendBiometricResult(callbackId, false, errString.toString());
+                                }
+
+                                @Override
+                                public void onAuthenticationFailed() {
+                                    // Let user retry inside system dialog
+                                }
+                            }
+                    );
+
+                    String safeTitle = (title == null || title.trim().isEmpty()) ? "الدخول بالبصمة" : title;
+                    String safeSubtitle = (subtitle == null || subtitle.trim().isEmpty()) ? "Al-Mohader" : subtitle;
+                    BiometricManager bm = BiometricManager.from(MainActivity.this);
+                    int weakOrDevice = bm.canAuthenticate(
+                            BiometricManager.Authenticators.BIOMETRIC_WEAK
+                                    | BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                    );
+
+                    BiometricPrompt.PromptInfo.Builder builder = new BiometricPrompt.PromptInfo.Builder()
+                            .setTitle(safeTitle)
+                            .setSubtitle(safeSubtitle);
+                    if (weakOrDevice == BiometricManager.BIOMETRIC_SUCCESS) {
+                        builder.setAllowedAuthenticators(
+                                BiometricManager.Authenticators.BIOMETRIC_WEAK
+                                        | BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                        );
+                    } else {
+                        builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                                .setNegativeButtonText("إلغاء");
+                    }
+
+                    prompt.authenticate(builder.build());
+                } catch (Exception e) {
+                    sendBiometricResult(callbackId, false, "تعذر تشغيل مستشعر البصمة على هذا الهاتف.");
+                }
+            });
+        }
+    }
+
+    private void sendBiometricResult(String callbackId, boolean success, String errorMessage) {
+        if (webView == null) return;
+        String safeId = JSONObject.quote(callbackId == null ? "" : callbackId);
+        String safeErr = JSONObject.quote(errorMessage == null ? "" : errorMessage);
+        String js = "if (window.__almohaderBiometricCallback) { window.__almohaderBiometricCallback("
+                + safeId + ", " + (success ? "true" : "false") + ", " + safeErr + "); }";
+        webView.post(() -> webView.evaluateJavascript(js, null));
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -91,7 +210,9 @@ public class MainActivity extends AppCompatActivity {
         settings.setDisplayZoomControls(false);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
-        settings.setUserAgentString(settings.getUserAgentString() + " AlMohaderApp/1.0");
+        settings.setUserAgentString(settings.getUserAgentString() + " AlMohaderApp/2.4.2");
+
+        webView.addJavascriptInterface(new BiometricBridge(this), "AlMohaderBiometric");
 
         webView.setWebViewClient(new WebViewClient() {
             @Override

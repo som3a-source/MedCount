@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw, Sparkles, X, CheckCircle2, History, Clock } from 'lucide-react';
 import type { AppRelease, AppVersionPayload } from '../shared/version.ts';
 import { APP_VERSION, formatVersionBadge } from '../shared/version.ts';
+import { getAuthToken } from '../lib/api.ts';
 
 const SEEN_VERSION_KEY = 'almohader_seen_version';
 const CHECK_INTERVAL_MS = 25_000;
@@ -9,12 +10,21 @@ const CHECK_INTERVAL_MS = 25_000;
 export const CHECK_UPDATE_EVENT = 'almohader-check-update';
 export const OPEN_CHANGELOG_EVENT = 'almohader-open-changelog';
 export const VERSION_UPDATED_EVENT = 'almohader-version-updated';
+export const OWNER_STATE_EVENT = 'almohader-owner-state';
+
+let ownerAllowedFlag = false;
+
+export function notifyOwnerState(isOwner: boolean): void {
+  ownerAllowedFlag = Boolean(isOwner);
+  window.dispatchEvent(new CustomEvent(OWNER_STATE_EVENT, { detail: { isOwner: ownerAllowedFlag } }));
+}
 
 export function requestManualUpdateCheck(): void {
   window.dispatchEvent(new CustomEvent(CHECK_UPDATE_EVENT));
 }
 
 export function openReleaseChangelog(): void {
+  if (!ownerAllowedFlag) return;
   window.dispatchEvent(new CustomEvent(OPEN_CHANGELOG_EVENT));
 }
 
@@ -158,9 +168,17 @@ export function AppUpdateNotifier({ onVersionDetected }: AppUpdateNotifierProps)
   );
 
   const loadChangelog = useCallback(async () => {
+    if (!ownerAllowedFlag) return;
     setLoadingReleases(true);
     try {
-      const res = await fetch(`/api/app/releases?t=${Date.now()}`, { cache: 'no-store' });
+      const token = getAuthToken();
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`/api/app/releases?t=${Date.now()}`, {
+        cache: 'no-store',
+        credentials: 'include',
+        headers,
+      });
       if (res.ok) {
         const data = (await res.json()) as { current?: AppRelease; releases?: AppRelease[] };
         if (Array.isArray(data.releases)) setReleases(data.releases);
@@ -213,8 +231,16 @@ export function AppUpdateNotifier({ onVersionDetected }: AppUpdateNotifierProps)
       void checkServerVersion(true);
     };
     const onOpenChangelog = () => {
+      if (!ownerAllowedFlag) return;
       setChangelogOpen(true);
       void loadChangelog();
+    };
+    const onOwnerState = (ev: Event) => {
+      const allowed = Boolean((ev as CustomEvent<{ isOwner?: boolean }>).detail?.isOwner);
+      if (!allowed) {
+        setChangelogOpen(false);
+        setReleases([]);
+      }
     };
     const onPublished = (ev: Event) => {
       const detail = (ev as CustomEvent<{ version?: string; buildId?: string }>).detail;
@@ -238,6 +264,7 @@ export function AppUpdateNotifier({ onVersionDetected }: AppUpdateNotifierProps)
     window.addEventListener('online', onOnline);
     window.addEventListener(CHECK_UPDATE_EVENT, onManualCheck);
     window.addEventListener(OPEN_CHANGELOG_EVENT, onOpenChangelog);
+    window.addEventListener(OWNER_STATE_EVENT, onOwnerState);
     window.addEventListener(VERSION_UPDATED_EVENT, onPublished);
 
     return () => {
@@ -246,6 +273,7 @@ export function AppUpdateNotifier({ onVersionDetected }: AppUpdateNotifierProps)
       window.removeEventListener('online', onOnline);
       window.removeEventListener(CHECK_UPDATE_EVENT, onManualCheck);
       window.removeEventListener(OPEN_CHANGELOG_EVENT, onOpenChangelog);
+      window.removeEventListener(OWNER_STATE_EVENT, onOwnerState);
       window.removeEventListener(VERSION_UPDATED_EVENT, onPublished);
     };
   }, [checkServerVersion, loadChangelog, onVersionDetected]);

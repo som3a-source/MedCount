@@ -8,6 +8,7 @@ interface ContactFooterProps {
   whatsappContact?: string;
   telegramContact?: string;
   appVersion?: string;
+  isOwner?: boolean;
   className?: string;
   showCredit?: boolean;
 }
@@ -41,6 +42,7 @@ export function ContactFooter({
   whatsappContact,
   telegramContact,
   appVersion,
+  isOwner = false,
   className = '',
   showCredit = true,
 }: ContactFooterProps) {
@@ -112,15 +114,24 @@ export function ContactFooter({
           <div className="text-xs font-bold text-[#2E3A87] tracking-wide" dir="ltr">
             Developed by Esmail Galhoum
           </div>
-          <button
-            type="button"
-            onClick={() => openReleaseChangelog()}
-            title="عرض سجل الإصدارات والتحديثات"
-            dir="ltr"
-            className="px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-[#2E3A87]/10 hover:border-[#2E3A87]/30 text-[11px] font-extrabold text-[#2E3A87] transition-colors cursor-pointer"
-          >
-            {versionBadge}
-          </button>
+          {isOwner ? (
+            <button
+              type="button"
+              onClick={() => openReleaseChangelog()}
+              title="عرض سجل الإصدارات والتحديثات"
+              dir="ltr"
+              className="px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-[#2E3A87]/10 hover:border-[#2E3A87]/30 text-[11px] font-extrabold text-[#2E3A87] transition-colors cursor-pointer"
+            >
+              {versionBadge}
+            </button>
+          ) : (
+            <span
+              dir="ltr"
+              className="px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-500 select-none"
+            >
+              {versionBadge}
+            </span>
+          )}
         </div>
       )}
     </footer>

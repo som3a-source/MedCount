@@ -50,10 +50,16 @@ import {
 } from '../shared/types.ts';
 import { apiDelete, apiFetch, apiPost, apiPut, apiUploadField, downloadWithAuth } from '../lib/api.ts';
 import {
+  clearNativeBiometricToken,
   detectDefaultDeviceName,
   explainPasskeyError,
-  isPasskeySupported,
+  hasNativeAndroidBiometric,
+  isInPreviewIframe,
+  isNativeAndroidBiometricAvailable,
+  isWebAuthnSupported,
+  promptNativeAndroidBiometric,
   runPasskeyRegistration,
+  saveNativeBiometricToken,
   type ServerRegistrationOptionsJSON,
 } from '../lib/passkey.ts';
 import { FreeNumberInput } from './FreeNumberInput.tsx';
@@ -173,8 +179,41 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
   }, [currentUserRole]);
 
   async function handleRegisterPasskey() {
-    if (!isPasskeySupported()) {
-      onNotice({ type: 'err', text: 'هذا الجهاز أو المتصفح لا يدعم بصمة الهاتف.' });
+    const cleanName = passkeyDeviceName.trim() || detectDefaultDeviceName();
+
+    // 1) Real Native Android BiometricPrompt inside the Al-Mohader APK
+    if (hasNativeAndroidBiometric()) {
+      if (!isNativeAndroidBiometricAvailable()) {
+        onNotice({ type: 'err', text: 'قم بتفعيل بصمة أو قفل الشاشة في إعدادات الهاتف أولاً.' });
+        return;
+      }
+      setRegisteringPasskey(true);
+      try {
+        await promptNativeAndroidBiometric('ربط بصمة مدير النظام', 'Al-Mohader');
+        const res = await apiPost<{ ok: boolean; id: string; token: string; device_name: string }>(
+          '/api/auth/biometric/register',
+          { deviceName: cleanName }
+        );
+        if (res?.token) {
+          saveNativeBiometricToken(res.token);
+        }
+        const list = await apiFetch<{ credentials: PasskeyDeviceItem[] }>('/api/auth/passkey/list');
+        setPasskeys(Array.isArray(list?.credentials) ? list.credentials : []);
+        onNotice({ type: 'ok', text: `تم ربط بصمة «${cleanName}» بحساب مدير النظام.` });
+      } catch (err) {
+        onNotice({ type: 'err', text: explainPasskeyError(err) });
+      } finally {
+        setRegisteringPasskey(false);
+      }
+      return;
+    }
+
+    // 2) Universal Browser WebAuthn (Chrome, Safari, iOS, Edge, Windows Hello, Mac Touch ID)
+    if (!isWebAuthnSupported()) {
+      onNotice({
+        type: 'err',
+        text: 'افتح البرنامج من متصفح الهاتف أو ثبّت تحديث تطبيق الأندرويد لربط البصمة.',
+      });
       return;
     }
     setRegisteringPasskey(true);
@@ -184,7 +223,6 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
         {}
       );
       const attestation = await runPasskeyRegistration(start.options);
-      const cleanName = passkeyDeviceName.trim() || detectDefaultDeviceName();
       await apiPost('/api/auth/passkey/register/verify', {
         challengeId: start.challengeId,
         response: attestation,
@@ -194,7 +232,12 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
       setPasskeys(Array.isArray(list?.credentials) ? list.credentials : []);
       onNotice({ type: 'ok', text: `تم ربط بصمة «${cleanName}» بحساب مدير النظام.` });
     } catch (err) {
-      onNotice({ type: 'err', text: explainPasskeyError(err) });
+      onNotice({
+        type: 'err',
+        text: isInPreviewIframe()
+          ? 'افتح البرنامج مباشرة في المتصفح أو التطبيق المثبّت لربط البصمة.'
+          : explainPasskeyError(err),
+      });
     } finally {
       setRegisteringPasskey(false);
     }
@@ -204,6 +247,9 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
     setDeletingPasskeyId(id);
     try {
       await apiDelete(`/api/auth/passkey/${encodeURIComponent(id)}`);
+      if (id.startsWith('android-')) {
+        clearNativeBiometricToken();
+      }
       setPasskeys((prev) => prev.filter((p) => p.id !== id));
       onNotice({ type: 'ok', text: 'تم إلغاء ربط البصمة.' });
     } catch (err) {

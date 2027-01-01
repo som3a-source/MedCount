@@ -1,4 +1,115 @@
-// Browser-native WebAuthn (Passkey / Phone Fingerprint) helpers
+// Unified Biometric Helpers: Native Android BiometricPrompt bridge + Browser WebAuthn (Passkey)
+
+interface NativeAndroidBiometricBridge {
+  isAvailable: () => boolean;
+  hasToken: () => boolean;
+  getToken: () => string;
+  saveToken: (token: string) => void;
+  clearToken: () => void;
+  authenticate: (callbackId: string, title: string, subtitle: string) => void;
+}
+
+declare global {
+  interface Window {
+    AlMohaderBiometric?: NativeAndroidBiometricBridge;
+    __almohaderBiometricCallback?: (callbackId: string, success: boolean, errorMessage?: string) => void;
+  }
+}
+
+const nativeCallbacks = new Map<string, (success: boolean, errorMessage?: string) => void>();
+
+function ensureNativeCallbackHook() {
+  if (typeof window === 'undefined') return;
+  window.__almohaderBiometricCallback = (callbackId, success, errorMessage) => {
+    const cb = nativeCallbacks.get(callbackId);
+    if (!cb) return;
+    nativeCallbacks.delete(callbackId);
+    cb(Boolean(success), errorMessage);
+  };
+}
+
+export function hasNativeAndroidBiometric(): boolean {
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      Boolean(window.AlMohaderBiometric && typeof window.AlMohaderBiometric.isAvailable === 'function')
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function isNativeAndroidBiometricAvailable(): boolean {
+  try {
+    return hasNativeAndroidBiometric() && Boolean(window.AlMohaderBiometric!.isAvailable());
+  } catch {
+    return false;
+  }
+}
+
+export function hasSavedNativeBiometricToken(): boolean {
+  try {
+    return hasNativeAndroidBiometric() && Boolean(window.AlMohaderBiometric!.hasToken());
+  } catch {
+    return false;
+  }
+}
+
+export function saveNativeBiometricToken(token: string): void {
+  try {
+    window.AlMohaderBiometric?.saveToken(token);
+  } catch {
+    // ignore
+  }
+}
+
+export function clearNativeBiometricToken(): void {
+  try {
+    window.AlMohaderBiometric?.clearToken();
+  } catch {
+    // ignore
+  }
+}
+
+export function getSavedNativeBiometricToken(): string {
+  try {
+    return String(window.AlMohaderBiometric?.getToken() || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function promptNativeAndroidBiometric(title: string, subtitle: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (!isNativeAndroidBiometricAvailable()) {
+      reject(new Error('قم بتفعيل بصمة أو قفل الشاشة في إعدادات الهاتف أولاً.'));
+      return;
+    }
+    ensureNativeCallbackHook();
+    const callbackId = `bio-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const timer = window.setTimeout(() => {
+      nativeCallbacks.delete(callbackId);
+      reject(new Error('انتهى وقت التحقق بالبصمة، حاول مرة أخرى.'));
+    }, 65000);
+
+    nativeCallbacks.set(callbackId, (success, errorMessage) => {
+      window.clearTimeout(timer);
+      if (success) {
+        resolve();
+      } else {
+        reject(new Error(errorMessage || 'تم إلغاء التحقق بالبصمة'));
+      }
+    });
+
+    try {
+      window.AlMohaderBiometric!.authenticate(callbackId, title, subtitle);
+    } catch {
+      window.clearTimeout(timer);
+      nativeCallbacks.delete(callbackId);
+      reject(new Error('تعذر تشغيل مستشعر البصمة على هذا الهاتف.'));
+    }
+  });
+}
 
 function base64UrlToUint8Array(base64Url: string): Uint8Array<ArrayBuffer> {
   const padding = '='.repeat((4 - (base64Url.length % 4)) % 4);
@@ -22,7 +133,7 @@ function bufferToBase64Url(buf: ArrayBuffer | null): string {
   return window.btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
-export function isPasskeySupported(): boolean {
+export function isWebAuthnSupported(): boolean {
   return (
     typeof window !== 'undefined' &&
     typeof window.PublicKeyCredential !== 'undefined' &&
@@ -33,6 +144,18 @@ export function isPasskeySupported(): boolean {
         typeof navigator.credentials.get === 'function'
     )
   );
+}
+
+export function isPasskeySupported(): boolean {
+  return isNativeAndroidBiometricAvailable() || isWebAuthnSupported();
+}
+
+export function isInPreviewIframe(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.self !== window.top;
+  } catch {
+    return true;
+  }
 }
 
 export function detectDefaultDeviceName(): string {
@@ -57,19 +180,19 @@ export function explainPasskeyError(err: unknown): string {
   const e = err as { name?: string; message?: string };
   const msg = String(e.message || '');
   if (e.name === 'SecurityError' || /feature policy|permissions policy|iframe/i.test(msg)) {
-    return 'البصمة متاحة عند فتح البرنامج في متصفح الهاتف أو كتطبيق مثبّت مباشرة (ليست داخل إطار المعاينة).';
+    return 'افتح البرنامج مباشرة من متصفح الهاتف أو التطبيق المثبّت لتفعيل البصمة.';
   }
   if (e.name === 'NotAllowedError') {
     if (/not allowed|cancelled|canceled|abort|timeout/i.test(msg)) {
       return 'تم إلغاء طلب البصمة أو انتهى الوقت.';
     }
-    return 'تعذّر استخدام البصمة هنا — جرّب فتح البرنامج في تبويب مستقل أو كتطبيق مثبّت على الهاتف.';
+    return 'تعذّر استخدام البصمة هنا — افتح البرنامج في المتصفح أو التطبيق المثبّت.';
   }
   if (e.name === 'InvalidStateError') {
     return 'هذا الجهاز مسجّل بالفعل بالبصمة.';
   }
   if (e.name === 'NotSupportedError') {
-    return 'هذا الجهاز أو المتصفح لا يدعم تسجيل الدخول بالبصمة.';
+    return 'فعّل بصمة أو قفل الشاشة في إعدادات الجهاز أو استخدم تطبيق الأندرويد المحدّث.';
   }
   if (msg) return msg;
   return 'تعذّر التحقق بالبصمة';
@@ -109,9 +232,8 @@ export async function runPasskeyRegistration(options: ServerRegistrationOptionsJ
     timeout: options.timeout ?? 60000,
     attestation: options.attestation ?? 'none',
     authenticatorSelection: options.authenticatorSelection ?? {
-      authenticatorAttachment: 'platform',
       residentKey: 'preferred',
-      userVerification: 'required',
+      userVerification: 'preferred',
     },
     excludeCredentials: (options.excludeCredentials || []).map((c) => ({
       id: base64UrlToUint8Array(c.id),
@@ -147,7 +269,7 @@ export async function runPasskeyAuthentication(options: ServerAuthenticationOpti
     challenge: base64UrlToUint8Array(options.challenge),
     timeout: options.timeout ?? 60000,
     rpId: options.rpId,
-    userVerification: options.userVerification ?? 'required',
+    userVerification: options.userVerification ?? 'preferred',
     allowCredentials: (options.allowCredentials || []).map((c) => ({
       id: base64UrlToUint8Array(c.id),
       type: 'public-key',

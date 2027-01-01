@@ -19,7 +19,7 @@ export interface AppVersionPayload {
  * Current bundled release version.
  * Bump this when shipping a new code release.
  */
-export const APP_VERSION = '2.4.1';
+export const APP_VERSION = '2.4.2';
 export const APP_BUILD_DATE = '2027-01-01';
 
 /**
@@ -66,6 +66,13 @@ export const SEED_RELEASES: AppRelease[] = [
     title: 'تعديل اسم أيقونة التثبيت وتنظيم الأيقونات وتطوير الشات الذكي',
     notes: 'تعديل اسم أيقونة التثبيت إلى Almohader ليكون في سطر واحد، ترتيب الأيقونات وإزالة الشرح، وتفعيل التعرّف التلقائي على اللغة والصوت داخل الشات بدون أزرار يدوية.',
     releasedAt: '2027-01-01 11:32:00',
+    createdBy: 'النظام',
+  },
+  {
+    version: '2.4.2',
+    title: 'تشغيل بصمة الدخول على الأندرويد وجميع الأنظمة وضبط الصلاحيات',
+    notes: 'تفعيل البصمة الحقيقية على تطبيق الأندرويد والمتصفحات، إظهار زر البصمة في دخول مدير النظام، قصر سجل الإصدارات على صفحة مدير النظام فقط، وضبط اسم أيقونة التثبيت إلى Almohader.',
+    releasedAt: '2027-01-01 11:42:00',
     createdBy: 'النظام',
   },
 ];

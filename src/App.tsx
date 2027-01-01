@@ -55,6 +55,7 @@ import { AIChatPanel, AIChatWidget } from './components/AIChatAssistant.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { ContactFooter } from './components/ContactFooter.tsx';
+import { notifyOwnerState } from './components/AppUpdateNotifier.tsx';
 
 // Lazy-loaded heavy views for much faster initial boot & mobile performance
 const HoneywellView = lazy(() => import('./components/HoneywellView.tsx').then((m) => ({ default: m.HoneywellView })));
@@ -180,6 +181,10 @@ export default function App() {
   useEffect(() => {
     document.documentElement.setAttribute('data-accent', settings.accentTheme || 'indigo');
   }, [settings.accentTheme]);
+
+  useEffect(() => {
+    notifyOwnerState(user?.role === 'owner');
+  }, [user?.role]);
 
   // Sync document title & Apple PWA title whenever brandName / brandNameEn change
   useEffect(() => {
@@ -1108,6 +1113,7 @@ export default function App() {
             whatsappContact={settings.whatsappContact}
             telegramContact={settings.telegramContact}
             appVersion={settings.appVersion}
+            isOwner={isOwner}
           />
         </main>
 

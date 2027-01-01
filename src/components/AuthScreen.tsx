@@ -4,7 +4,13 @@ import { OFFICIAL_LOGO_PATH, type AuthUser } from '../shared/types.ts';
 import { apiFetch, apiPost, setAuthToken } from '../lib/api.ts';
 import {
   explainPasskeyError,
-  isPasskeySupported,
+  getSavedNativeBiometricToken,
+  hasNativeAndroidBiometric,
+  hasSavedNativeBiometricToken,
+  isInPreviewIframe,
+  isNativeAndroidBiometricAvailable,
+  isWebAuthnSupported,
+  promptNativeAndroidBiometric,
   runPasskeyAuthentication,
   type ServerAuthenticationOptionsJSON,
 } from '../lib/passkey.ts';
@@ -42,7 +48,11 @@ export function AuthScreen({
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (roleTab !== 'owner' || !isPasskeySupported()) {
+    if (roleTab !== 'owner') {
+      return;
+    }
+    if (hasSavedNativeBiometricToken()) {
+      setPasskeyEnabled(true);
       return;
     }
     let cancelled = false;
@@ -60,11 +70,45 @@ export function AuthScreen({
 
   async function handleFingerprintLogin() {
     if (passkeyLoading || loading) return;
-    if (!isPasskeySupported()) {
-      setError('هذا الجهاز أو المتصفح لا يدعم الدخول بالبصمة');
+    setError('');
+
+    // 1) Real Native Android BiometricPrompt (inside Al-Mohader APK)
+    if (hasNativeAndroidBiometric()) {
+      if (!isNativeAndroidBiometricAvailable()) {
+        setError('قم بتفعيل بصمة أو قفل الشاشة في إعدادات الهاتف أولاً.');
+        return;
+      }
+      const savedToken = getSavedNativeBiometricToken();
+      if (!savedToken) {
+        setError('ادخل بكلمة المرور أولاً ثم اربط بصمة هذا الهاتف من إعدادات مدير النظام ← كلمات المرور.');
+        return;
+      }
+      setPasskeyLoading(true);
+      try {
+        await promptNativeAndroidBiometric('الدخول ببصمة مدير النظام', 'Al-Mohader');
+        const verified = await apiPost<{ token: string; user: AuthUser }>(
+          '/api/auth/biometric/login',
+          { token: savedToken }
+        );
+        setAuthToken(verified.token);
+        onAuthenticated(verified.user);
+      } catch (err) {
+        setError(explainPasskeyError(err));
+      } finally {
+        setPasskeyLoading(false);
+      }
       return;
     }
-    setError('');
+
+    // 2) Universal Browser WebAuthn (Chrome, Safari, iOS, Edge, Windows Hello, Mac Touch ID)
+    if (!isWebAuthnSupported()) {
+      setError('افتح البرنامج في متصفح الهاتف أو ثبّت تحديث تطبيق الأندرويد لاستخدام البصمة.');
+      return;
+    }
+    if (!passkeyEnabled) {
+      setError('ادخل بكلمة المرور أولاً ثم اربط بصمة هذا الجهاز من إعدادات مدير النظام ← كلمات المرور.');
+      return;
+    }
     setPasskeyLoading(true);
     try {
       const start = await apiPost<{ challengeId: string; options: ServerAuthenticationOptionsJSON }>(
@@ -79,7 +123,11 @@ export function AuthScreen({
       setAuthToken(verified.token);
       onAuthenticated(verified.user);
     } catch (err) {
-      setError(explainPasskeyError(err));
+      setError(
+        isInPreviewIframe()
+          ? 'افتح البرنامج مباشرة في المتصفح أو التطبيق المثبّت لاستخدام البصمة.'
+          : explainPasskeyError(err)
+      );
     } finally {
       setPasskeyLoading(false);
     }
@@ -332,7 +380,7 @@ export function AuthScreen({
             </button>
           </div>
 
-          {isOwnerMode && passkeyEnabled && isPasskeySupported() && (
+          {isOwnerMode && (
             <button
               type="button"
               disabled={passkeyLoading || loading}
