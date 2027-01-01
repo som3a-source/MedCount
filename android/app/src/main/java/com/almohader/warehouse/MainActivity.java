@@ -13,6 +13,8 @@ import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
@@ -58,6 +60,11 @@ public class MainActivity extends AppCompatActivity {
     private SwipeRefreshLayout swipeRefresh;
     private ProgressBar progressBar;
     private LinearLayout errorLayout;
+    private LinearLayout splashOverlay;
+    private final Handler splashHandler = new Handler(Looper.getMainLooper());
+    private boolean splashDismissed = false;
+    private boolean splashPolling = false;
+    private long splashStartedAt = 0L;
 
     private ValueCallback<Uri[]> fileUploadCallback;
     private PermissionRequest pendingPermissionRequest;
@@ -181,7 +188,9 @@ public class MainActivity extends AppCompatActivity {
         swipeRefresh = findViewById(R.id.swipeRefresh);
         progressBar = findViewById(R.id.progressBar);
         errorLayout = findViewById(R.id.errorLayout);
+        splashOverlay = findViewById(R.id.splashOverlay);
         Button retryButton = findViewById(R.id.retryButton);
+        splashStartedAt = System.currentTimeMillis();
 
         swipeRefresh.setColorSchemeColors(0xFF2E3A87, 0xFF0E7CC4);
         swipeRefresh.setOnRefreshListener(() -> webView.reload());
@@ -190,6 +199,7 @@ public class MainActivity extends AppCompatActivity {
         retryButton.setOnClickListener(v -> {
             errorLayout.setVisibility(View.GONE);
             webView.setVisibility(View.VISIBLE);
+            showSplashForRetry();
             webView.loadUrl(APP_URL);
         });
 
@@ -210,7 +220,7 @@ public class MainActivity extends AppCompatActivity {
         settings.setDisplayZoomControls(false);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
-        settings.setUserAgentString(settings.getUserAgentString() + " AlMohaderApp/2.4.2");
+        settings.setUserAgentString(settings.getUserAgentString() + " AlMohaderApp/2.4.4");
 
         webView.addJavascriptInterface(new BiometricBridge(this), "AlMohaderBiometric");
 
@@ -239,7 +249,11 @@ public class MainActivity extends AppCompatActivity {
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 errorLayout.setVisibility(View.GONE);
                 webView.setVisibility(View.VISIBLE);
-                progressBar.setVisibility(View.VISIBLE);
+                if (splashDismissed) {
+                    progressBar.setVisibility(View.VISIBLE);
+                } else {
+                    startSplashReadyPoll();
+                }
             }
 
             @Override
@@ -247,6 +261,9 @@ public class MainActivity extends AppCompatActivity {
                 progressBar.setVisibility(View.GONE);
                 swipeRefresh.setRefreshing(false);
                 CookieManager.getInstance().flush();
+                if (!splashDismissed) {
+                    startSplashReadyPoll();
+                }
             }
 
             @Override
@@ -254,6 +271,7 @@ public class MainActivity extends AppCompatActivity {
                 if (request.isForMainFrame()) {
                     swipeRefresh.setRefreshing(false);
                     progressBar.setVisibility(View.GONE);
+                    dismissSplashImmediate();
                     webView.setVisibility(View.GONE);
                     errorLayout.setVisibility(View.VISIBLE);
                 }
@@ -415,8 +433,72 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void showSplashForRetry() {
+        splashDismissed = false;
+        splashStartedAt = System.currentTimeMillis();
+        if (splashOverlay != null) {
+            splashOverlay.animate().cancel();
+            splashOverlay.setAlpha(1f);
+            splashOverlay.setVisibility(View.VISIBLE);
+        }
+        startSplashReadyPoll();
+    }
+
+    private void dismissSplashImmediate() {
+        splashDismissed = true;
+        splashPolling = false;
+        splashHandler.removeCallbacksAndMessages(null);
+        if (splashOverlay != null) {
+            splashOverlay.animate().cancel();
+            splashOverlay.setVisibility(View.GONE);
+        }
+    }
+
+    private void dismissSplashSmoothly() {
+        if (splashDismissed) return;
+        splashDismissed = true;
+        splashPolling = false;
+        splashHandler.removeCallbacksAndMessages(null);
+        if (splashOverlay == null) return;
+        splashOverlay.animate()
+                .alpha(0f)
+                .setDuration(260)
+                .withEndAction(() -> splashOverlay.setVisibility(View.GONE))
+                .start();
+    }
+
+    private void startSplashReadyPoll() {
+        if (splashDismissed || splashPolling || webView == null) return;
+        splashPolling = true;
+        splashHandler.postDelayed(this::pollAppMounted, 200);
+    }
+
+    private void pollAppMounted() {
+        if (splashDismissed || webView == null) {
+            splashPolling = false;
+            return;
+        }
+        long elapsed = System.currentTimeMillis() - splashStartedAt;
+        if (elapsed >= 20000L) {
+            dismissSplashSmoothly();
+            return;
+        }
+        webView.evaluateJavascript(
+                "(function(){try{var r=document.getElementById('root');if(r&&r.children&&r.children.length>0)return 'READY';return 'WAIT';}catch(e){return 'WAIT';}})()",
+                value -> {
+                    if (splashDismissed) return;
+                    if (value != null && value.contains("READY")) {
+                        splashHandler.postDelayed(this::dismissSplashSmoothly, 150);
+                    } else {
+                        splashHandler.postDelayed(this::pollAppMounted, 260);
+                    }
+                }
+        );
+    }
+
     @Override
     protected void onDestroy() {
+        splashHandler.removeCallbacksAndMessages(null);
         if (webView != null) {
             webView.destroy();
         }

@@ -1161,16 +1161,6 @@ export default function App() {
               </button>
             );
           })}
-          {isPreparerOnly && (
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="flex-1 min-h-[70px] flex flex-col items-center justify-center py-2 px-1 rounded-xl text-xs font-bold text-rose-600 cursor-pointer whitespace-nowrap"
-            >
-              <LogOut className="w-6 h-6 mb-1 shrink-0" />
-              <span>خروج</span>
-            </button>
-          )}
         </nav>
       </div>
     </div>

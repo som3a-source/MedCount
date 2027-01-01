@@ -19,7 +19,7 @@ export interface AppVersionPayload {
  * Current bundled release version.
  * Bump this when shipping a new code release.
  */
-export const APP_VERSION = '2.4.3';
+export const APP_VERSION = '2.4.4';
 export const APP_BUILD_DATE = '2027-01-01';
 
 /**
@@ -80,6 +80,13 @@ export const SEED_RELEASES: AppRelease[] = [
     title: 'تبسيط ردود الشات وإضافة الاتصال الصوتي وحذف سجل التدقيق',
     notes: 'تحديث ردود الشات لتكون بسيطة ومباشرة، إضافة وضع الاتصال الصوتي المباشر، حذف سجل التدقيق لتوفير مساحة قاعدة البيانات، وإضافة خيار إظهار أو إخفاء الدائرة المنبثقة للشات من إعدادات مدير النظام.',
     releasedAt: '2027-01-01 11:46:00',
+    createdBy: 'النظام',
+  },
+  {
+    version: '2.4.4',
+    title: 'شاشة بدء بشعار Al-Mohader والدخول التلقائي للمدير وتنظيف شريط التنقل',
+    notes: 'استبدال شعار التحميل الافتراضي بشعار Al-Mohader داخل تطبيق الأندرويد، حذف زر الخروج من الشريط السفلي للمحضر، وتفعيل الدخول التلقائي لمدير النظام فور كتابة كلمة المرور الصحيحة.',
+    releasedAt: '2027-01-01 12:00:00',
     createdBy: 'النظام',
   },
 ];
