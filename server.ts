@@ -1805,6 +1805,7 @@ app.post('/api/ai/chat/stream', requireAuth, async (req: AuthedRequest, res: Res
         : 'auto';
   const systemContext =
     typeof req.body?.systemContext === 'string' ? req.body.systemContext.slice(0, 400) : '';
+  const voiceMode = Boolean(req.body?.voiceMode);
 
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -1820,7 +1821,7 @@ app.post('/api/ai/chat/stream', requireAuth, async (req: AuthedRequest, res: Res
 
   try {
     const result = await streamGeneralAIChat(
-      { messages, attachments, accent, systemContext },
+      { messages, attachments, accent, systemContext, voiceMode },
       (delta) => sendEvent('delta', { text: delta })
     );
     sendEvent('done', { reply: result.reply, model: result.model });
@@ -1847,7 +1848,8 @@ app.post('/api/ai/chat', requireAuth, async (req: AuthedRequest, res) => {
           : 'auto';
     const systemContext =
       typeof req.body?.systemContext === 'string' ? req.body.systemContext.slice(0, 500) : '';
-    const result = await runGeneralAIChat({ messages, attachments, accent, systemContext });
+    const voiceMode = Boolean(req.body?.voiceMode);
+    const result = await runGeneralAIChat({ messages, attachments, accent, systemContext, voiceMode });
     res.json(result);
   } catch (err) {
     if (err instanceof AIServiceError) {

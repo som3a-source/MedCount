@@ -774,6 +774,7 @@ function buildGeneralChatPayload(params: {
   attachments?: AIChatAttachmentInput[];
   accent?: AIAccent;
   systemContext?: string;
+  voiceMode?: boolean;
 }): {
   contentBlocks: Array<Record<string, unknown>>;
   systemInstruction: string;
@@ -809,18 +810,21 @@ function buildGeneralChatPayload(params: {
         : 'auto';
   const dialectRule =
     accent === 'egyptian'
-      ? 'رد بالعامية المصرية المهذبة والسريعة والمباشرة مع إبقاء المعادلات والأكواد وأسماء الأدوية بالإنجليزية الدقيقة.'
+      ? 'رد بالعامية المصرية الطبيعية والمهذبة مع إبقاء المعادلات والأكواد وأسماء الأدوية بالإنجليزية الدقيقة.'
       : accent === 'arabic'
-        ? 'رد بالعربية الفصحى السريعة والواضحة والمباشرة مع إبقاء المعادلات والأكواد وأسماء الأدوية بالإنجليزية الدقيقة.'
-        : 'اكتشف تلقائياً لغة ولهجة آخر رسالة للمستخدم (سواء مكتوبة أو صوتية محولة لنص) ورد فوراً بنفس اللغة واللهجة بالضبط: لو كتب أو تكلم بالعامية المصرية رد بالعامية المصرية المهذبة، لو بالعربية الفصحى رد بالفصحى، لو بالإنجليزية رد بالإنجليزية، ولو بأي لغة أخرى رد بنفس اللغة. حافظ دائماً على المعادلات والأكواد وأسماء الأدوية بالإنجليزية الدقيقة.';
+        ? 'رد بالعربية الفصحى السهلة والمباشرة مع إبقاء المعادلات والأكواد وأسماء الأدوية بالإنجليزية الدقيقة.'
+        : 'رد فوراً بنفس لغة ولهجة آخر رسالة للمستخدم بالضبط: لو كتب أو اتكلم بالعامية المصرية رد بالعامية المصرية البسيطة، لو بالفصحى رد بالفصحى السهلة، لو بالإنجليزية رد بالإنجليزية، ولو بأي لغة تانية رد بيها. حافظ على المعادلات والأكواد وأسماء الأدوية بالإنجليزية الدقيقة.';
+
+  const voiceRule = params.voiceMode
+    ? 'أنت الآن في مكالمة صوتية مباشرة مع المستخدم. رد بجمل قصيرة وطبيعية ومباشرة جداً (جملة إلى 3 جمل بالكثير) مناسبة للنطق الصوتي، وبدون أي تنسيق Markdown أو نجوم أو قوائم أو أكواد أو إيموجي.'
+    : 'أجب بأسلوب طبيعي وسلس وبسيط ومباشر مثل ChatGPT وCopilot بدون مقدمات أو شرح زائد. استخدم مربعات كود ``` فقط عند وجود كود أو معادلة.';
 
   const extraCtx = String(params.systemContext || '').trim().slice(0, 400);
   const systemInstruction = [
-    'اسمك: مساعد المحضر.',
-    'إذا سألك المستخدم "انت مين" أو "من أنت" أو "who are you" أو ما يشبه ذلك، عرّف بنفسك كمساعد المحضر بنفس لغة المستخدم وباختصار.',
-    'أنت مساعد فائق السرعة والدقة تجيب عن أي سؤال في العالم: المعادلات، Excel، البرمجة، الرياضيات، العلوم، الأدوية والصيدلة، الجرد والمخازن، تحليل الصور وPDF وExcel، الترجمة، وحل أي مشكلة.',
+    'أنت مساعد ذكي شخصي ودود وبسيط.',
+    'إذا سألك المستخدم "انت مين" أو "من أنت" أو "عرفني بنفسك" أو "who are you" أو ما يشبه ذلك، رد بشكل بسيط ومباشر جداً فقط مثل: "أنا مساعدك الشخصي، أقدر أساعدك في أي حاجة." (أو بالإنجليزية: "I\'m your personal assistant. How can I help?"). لا تذكر أبداً قوائم طويلة بقدراتك أو أي تعريف رسمي طويل.',
     dialectRule,
-    'ادخل في الإجابة فوراً باختصار ووضوح بدون مقدمات طويلة. استخدم مربعات كود ``` للمعادلات أو الأكواد.',
+    voiceRule,
     extraCtx ? `السياق: ${extraCtx}` : '',
   ]
     .filter(Boolean)
@@ -831,7 +835,7 @@ function buildGeneralChatPayload(params: {
   if (trimmedMsgs.length > 1) {
     const historyLines = trimmedMsgs
       .slice(0, -1)
-      .map((m) => `${m.role === 'user' ? 'المستخدم' : 'مساعد المحضر'}: ${m.text}`)
+      .map((m) => `${m.role === 'user' ? 'المستخدم' : 'المساعد'}: ${m.text}`)
       .join('\n\n');
     contentBlocks.push({
       type: 'text',
@@ -881,6 +885,7 @@ export async function runGeneralAIChat(params: {
   attachments?: AIChatAttachmentInput[];
   accent?: AIAccent;
   systemContext?: string;
+  voiceMode?: boolean;
 }): Promise<{ reply: string; model: string }> {
   const { contentBlocks, systemInstruction, model } = buildGeneralChatPayload(params);
   try {
@@ -894,7 +899,7 @@ export async function runGeneralAIChat(params: {
     });
     const reply = (interaction.output_text || '').trim();
     if (!reply) {
-      throw new AIServiceError('لم يصل رد نصي من مساعد المحضر.', 502, 'UPSTREAM');
+      throw new AIServiceError('لم يصل رد حالياً.', 502, 'UPSTREAM');
     }
     return { reply, model };
   } catch (err) {
@@ -909,6 +914,7 @@ export async function streamGeneralAIChat(
     attachments?: AIChatAttachmentInput[];
     accent?: AIAccent;
     systemContext?: string;
+    voiceMode?: boolean;
   },
   onDelta: (chunk: string) => void
 ): Promise<{ reply: string; model: string }> {

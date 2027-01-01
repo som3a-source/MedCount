@@ -1119,7 +1119,7 @@ export default function App() {
 
         <OfflineIndicator />
 
-        {view !== 'ai-chat' && (
+        {view !== 'ai-chat' && Boolean(features.floatingChatBubble) && (
           <AIChatWidget
             key={`ai-widget-${user.id}-${chatEpoch}`}
             sessionKey={`${user.id}-${chatEpoch}`}

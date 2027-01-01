@@ -229,7 +229,8 @@ export function initDatabase(): void {
     CREATE INDEX IF NOT EXISTS idx_fd_cycle ON final_decisions(cycle, row_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_cnt_op ON count_entries(cycle, client_op_id)
       WHERE client_op_id IS NOT NULL AND client_op_id <> '';
-    CREATE INDEX IF NOT EXISTS idx_audit_cycle ON audit_log(cycle, id DESC);
+    DROP INDEX IF EXISTS idx_audit_cycle;
+    DELETE FROM audit_log;
     CREATE INDEX IF NOT EXISTS idx_barcodes_item ON item_barcodes(item_code);
     CREATE INDEX IF NOT EXISTS idx_master_name ON items_master(name);
     CREATE INDEX IF NOT EXISTS idx_master_loc ON items_master(default_location);
@@ -507,23 +508,13 @@ export function syncItemsMasterFromCycle(cycleId: number, actor = 'system'): num
 }
 
 export function writeAudit(
-  cycleId: number,
-  user: { id: number; username: string } | null,
-  action: string,
-  target = '',
-  details = ''
+  _cycleId: number,
+  _user: { id: number; username: string } | null,
+  _action: string,
+  _target = '',
+  _details = ''
 ): void {
-  db.prepare(
-    'INSERT INTO audit_log(cycle, user_id, username, action, target, details, created) VALUES(?,?,?,?,?,?,?)'
-  ).run(
-    cycleId,
-    user ? user.id : 0,
-    user ? user.username : 'system',
-    action,
-    String(target),
-    String(details),
-    nowStr()
-  );
+  // Audit logging removed to keep database compact and fast
 }
 
 export function resolveSafeFile(fileId: string): string {

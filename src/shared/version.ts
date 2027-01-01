@@ -19,7 +19,7 @@ export interface AppVersionPayload {
  * Current bundled release version.
  * Bump this when shipping a new code release.
  */
-export const APP_VERSION = '2.4.2';
+export const APP_VERSION = '2.4.3';
 export const APP_BUILD_DATE = '2027-01-01';
 
 /**
@@ -73,6 +73,13 @@ export const SEED_RELEASES: AppRelease[] = [
     title: 'تشغيل بصمة الدخول على الأندرويد وجميع الأنظمة وضبط الصلاحيات',
     notes: 'تفعيل البصمة الحقيقية على تطبيق الأندرويد والمتصفحات، إظهار زر البصمة في دخول مدير النظام، قصر سجل الإصدارات على صفحة مدير النظام فقط، وضبط اسم أيقونة التثبيت إلى Almohader.',
     releasedAt: '2027-01-01 11:42:00',
+    createdBy: 'النظام',
+  },
+  {
+    version: '2.4.3',
+    title: 'تبسيط ردود الشات وإضافة الاتصال الصوتي وحذف سجل التدقيق',
+    notes: 'تحديث ردود الشات لتكون بسيطة ومباشرة، إضافة وضع الاتصال الصوتي المباشر، حذف سجل التدقيق لتوفير مساحة قاعدة البيانات، وإضافة خيار إظهار أو إخفاء الدائرة المنبثقة للشات من إعدادات مدير النظام.',
+    releasedAt: '2027-01-01 11:46:00',
     createdBy: 'النظام',
   },
 ];

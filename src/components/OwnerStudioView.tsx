@@ -951,6 +951,7 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
               ['showBookQtyDefault', 'إظهار الرصيد في الورق'],
               ['consolidateShelfStockDefault', 'جمع الشلف + الاستوك افتراضياً'],
               ['beepOnScan', 'صوت تنبيه عند الإدخال'],
+              ['floatingChatBubble', 'إظهار الدائرة المنبثقة للشات'],
             ] as const
           ).map(([key, label]) => (
             <label
