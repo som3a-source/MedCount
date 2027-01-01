@@ -933,7 +933,7 @@ export default function App() {
               showSignatures={features.showSignaturesOnPrint}
               companyNameOverride={settings.companyName}
               branchName={settings.branchName}
-              companyLogo={activeLogo}
+              companyLogo={settings.printLogo || activeLogo}
               printTemplate={settings.printTemplate}
               onNotice={showNotice}
               onRefreshCycle={() => loadCycles(cycleInfo.cycle.id, true)}
@@ -997,7 +997,7 @@ export default function App() {
             <ItemLabelsView
               cycleInfo={cycleInfo}
               zones={settings.zones}
-              companyLogo={activeLogo}
+              companyLogo={settings.printLogo || activeLogo}
               labelTemplate={settings.labelTemplate}
               isOwner={isOwner}
               onSettingsUpdated={(next) => setSettings(next)}

@@ -326,6 +326,19 @@ export function initDatabase(): void {
     );
 
     CREATE INDEX IF NOT EXISTS idx_prep_month ON preparer_monthly_records(month, preparer_id);
+
+    CREATE TABLE IF NOT EXISTS webauthn_credentials (
+      id TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL,
+      public_key TEXT NOT NULL,
+      counter INTEGER DEFAULT 0,
+      transports TEXT DEFAULT '[]',
+      device_name TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      last_used_at TEXT DEFAULT ''
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_webauthn_user ON webauthn_credentials(user_id);
   `);
 
   const envOwnerPass = (process.env.OWNER_PASS || '').trim();
@@ -550,6 +563,11 @@ function sanitizePrintTemplate(raw: unknown, fallback: PrintTemplateConfig): Pri
   const defaultPageUnit: PrintTemplateConfig['defaultPageUnit'] =
     src.defaultPageUnit === 'items' ? 'items' : src.defaultPageUnit === 'lines' ? 'lines' : fallback.defaultPageUnit;
 
+  const logoSource: PrintTemplateConfig['logoSource'] =
+    src.logoSource === 'almohader' || src.logoSource === 'custom' || src.logoSource === 'ibnsina'
+      ? src.logoSource
+      : fallback.logoSource || 'ibnsina';
+
   return {
     titlePrefix: str(src.titlePrefix, fallback.titlePrefix, 60) || DEFAULT_PRINT_TEMPLATE.titlePrefix,
     headerNote: str(src.headerNote, fallback.headerNote, 160),
@@ -559,6 +577,8 @@ function sanitizePrintTemplate(raw: unknown, fallback: PrintTemplateConfig): Pri
     defaultPageUnit,
     defaultOrientation,
     shadeStockRows: bool(src.shadeStockRows, fallback.shadeStockRows),
+    showLogo: bool(src.showLogo, fallback.showLogo ?? true),
+    logoSource,
     logoSize,
     fontSizePx,
     headerFontSizePx,
@@ -659,6 +679,10 @@ function sanitizeLabelTemplate(raw: unknown, fallback: LabelTemplateConfig): Lab
     showLocationText: bool(src.showLocationText, fallback.showLocationText),
     showStockLocationText: bool(src.showStockLocationText, fallback.showStockLocationText ?? true),
     showLogo: bool(src.showLogo, fallback.showLogo),
+    logoSource:
+      src.logoSource === 'almohader' || src.logoSource === 'custom' || src.logoSource === 'ibnsina'
+        ? src.logoSource
+        : fallback.logoSource || 'ibnsina',
     logoHeightPx: Math.round(clampNum(src.logoHeightPx, fallback.logoHeightPx, 8, 60)),
     nameFontSizePx: Math.round(clampNum(src.nameFontSizePx, fallback.nameFontSizePx, 6, 36)),
     codeTextSizePx: Math.round(clampNum(src.codeTextSizePx, fallback.codeTextSizePx, 6, 28)),
@@ -692,6 +716,7 @@ export function getAppSettings(): AppSettings {
       brandName: String(parsed.brandName || '').trim() || DEFAULT_APP_SETTINGS.brandName,
       brandNameEn: String(parsed.brandNameEn || '').trim() || DEFAULT_APP_SETTINGS.brandNameEn,
       companyLogo: sanitizeLogoDataUrl(parsed.companyLogo),
+      printLogo: sanitizeLogoDataUrl(parsed.printLogo),
       contactLabel: String(parsed.contactLabel ?? DEFAULT_APP_SETTINGS.contactLabel).trim().slice(0, 80) || DEFAULT_APP_SETTINGS.contactLabel,
       whatsappContact: String(parsed.whatsappContact || '').trim().slice(0, 200),
       telegramContact: String(parsed.telegramContact || '').trim().slice(0, 200),
@@ -736,6 +761,8 @@ export function saveAppSettings(next: Partial<AppSettings>): AppSettings {
     branchName: String(next.branchName ?? cur.branchName).trim().slice(0, 120),
     companyLogo:
       next.companyLogo !== undefined ? sanitizeLogoDataUrl(next.companyLogo) : cur.companyLogo,
+    printLogo:
+      next.printLogo !== undefined ? sanitizeLogoDataUrl(next.printLogo) : cur.printLogo || '',
     contactLabel:
       String(next.contactLabel ?? cur.contactLabel ?? DEFAULT_APP_SETTINGS.contactLabel)
         .trim()

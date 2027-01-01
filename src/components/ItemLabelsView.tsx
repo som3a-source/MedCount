@@ -23,7 +23,9 @@ import {
   classifyLocationZone,
   DEFAULT_LABEL_TEMPLATE,
   DEFAULT_ZONE_DEFINITIONS,
+  IBN_SINA_LOGO_PATH,
   OFFICIAL_LOGO_PATH,
+  resolveDocumentLogo,
   type AppSettings,
   type CycleInfo,
   type InventoryItem,
@@ -32,6 +34,7 @@ import {
   type LabelFieldAlign,
   type LabelTemplateConfig,
   type LabelZone,
+  type PrintLogoSource,
   type ZoneDefinition,
 } from '../shared/types.ts';
 import { apiPost, apiPut } from '../lib/api.ts';
@@ -546,7 +549,11 @@ export function ItemLabelsView({
 
   const totalPages = Math.max(1, pages.length);
   const safeIdx = Math.min(Math.max(0, pageIdx), Math.max(0, pages.length - 1));
-  const resolvedLogo = (companyLogo || '').trim() || OFFICIAL_LOGO_PATH;
+  const resolvedLogo = resolveDocumentLogo(
+    tpl.logoSource || 'ibnsina',
+    tpl.showLogo,
+    companyLogo
+  ) || OFFICIAL_LOGO_PATH;
 
   function triggerPrint(mode: 'all' | 'current') {
     setPrintAllMode(mode);
@@ -1087,6 +1094,31 @@ export function ItemLabelsView({
                         <option value="right">يمين</option>
                       </select>
                     </div>
+                    {item.showKey === 'showLogo' && (
+                      <div className="pt-1 border-t border-slate-200 flex items-center gap-1.5">
+                        {(
+                          [
+                            { id: 'ibnsina', label: 'ابن سينا', src: IBN_SINA_LOGO_PATH },
+                            { id: 'almohader', label: 'Al-Mohader', src: OFFICIAL_LOGO_PATH },
+                            { id: 'custom', label: 'مخصص', src: companyLogo || OFFICIAL_LOGO_PATH },
+                          ] as { id: PrintLogoSource; label: string; src: string }[]
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => updateTpl({ logoSource: opt.id, showLogo: true })}
+                            className={`flex-1 py-1 px-1.5 rounded-lg border text-[10px] font-bold cursor-pointer flex items-center justify-center gap-1 ${
+                              (tpl.logoSource || 'ibnsina') === opt.id
+                                ? 'border-[#2E3A87] bg-[#E8EBF7] text-[#1E2761]'
+                                : 'border-slate-200 bg-white text-slate-600'
+                            }`}
+                          >
+                            <img src={opt.src} alt="" className="h-3.5 w-auto max-w-[26px] object-contain" />
+                            <span>{opt.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

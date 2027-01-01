@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { Delete, LockKeyhole, ShieldCheck, UserCheck } from 'lucide-react';
+import { Delete, Fingerprint, LockKeyhole, ShieldCheck, UserCheck } from 'lucide-react';
 import { OFFICIAL_LOGO_PATH, type AuthUser } from '../shared/types.ts';
-import { apiPost, setAuthToken } from '../lib/api.ts';
+import { apiFetch, apiPost, setAuthToken } from '../lib/api.ts';
+import {
+  explainPasskeyError,
+  isPasskeySupported,
+  runPasskeyAuthentication,
+  type ServerAuthenticationOptionsJSON,
+} from '../lib/passkey.ts';
 import { ContactFooter } from './ContactFooter.tsx';
 
 interface AuthScreenProps {
@@ -29,9 +35,55 @@ export function AuthScreen({
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [passkeyEnabled, setPasskeyEnabled] = useState(false);
+  const [passkeyLoading, setPasskeyLoading] = useState(false);
 
   const logoTapRef = useRef<{ count: number; timer: number | null }>({ count: 0, timer: null });
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (roleTab !== 'owner' || !isPasskeySupported()) {
+      return;
+    }
+    let cancelled = false;
+    apiFetch<{ enabled: boolean; count: number }>('/api/auth/passkey/status')
+      .then((res) => {
+        if (!cancelled) setPasskeyEnabled(Boolean(res?.enabled));
+      })
+      .catch(() => {
+        if (!cancelled) setPasskeyEnabled(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [roleTab]);
+
+  async function handleFingerprintLogin() {
+    if (passkeyLoading || loading) return;
+    if (!isPasskeySupported()) {
+      setError('هذا الجهاز أو المتصفح لا يدعم الدخول بالبصمة');
+      return;
+    }
+    setError('');
+    setPasskeyLoading(true);
+    try {
+      const start = await apiPost<{ challengeId: string; options: ServerAuthenticationOptionsJSON }>(
+        '/api/auth/passkey/login/options',
+        {}
+      );
+      const assertion = await runPasskeyAuthentication(start.options);
+      const verified = await apiPost<{ token: string; user: AuthUser }>(
+        '/api/auth/passkey/login/verify',
+        { challengeId: start.challengeId, response: assertion }
+      );
+      setAuthToken(verified.token);
+      onAuthenticated(verified.user);
+    } catch (err) {
+      setError(explainPasskeyError(err));
+    } finally {
+      setPasskeyLoading(false);
+    }
+  }
 
   useEffect(() => {
     return () => {
@@ -40,6 +92,51 @@ export function AuthScreen({
       }
     };
   }, []);
+
+  // Support physical keyboards on desktop while keeping the phone soft keyboard suppressed
+  useEffect(() => {
+    function onWindowKeyDown(e: globalThis.KeyboardEvent) {
+      if (loading || passkeyLoading) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === 'Enter') {
+        if (pin.length > 0) {
+          e.preventDefault();
+          void submitLogin(roleTab, pin);
+        }
+        return;
+      }
+      if (e.key === 'Backspace') {
+        e.preventDefault();
+        setPin((p) => p.slice(0, -1));
+        setError('');
+        return;
+      }
+      if (e.key === 'Escape') {
+        setPin('');
+        setError('');
+        return;
+      }
+      const isDigit = /^[0-9]$/.test(e.key);
+      const isPrintableOwner = roleTab === 'owner' && e.key.length === 1;
+      if (isDigit || isPrintableOwner) {
+        e.preventDefault();
+        const maxLen = roleTab === 'owner' ? 32 : 6;
+        setPin((prev) => {
+          if (prev.length >= maxLen) return prev;
+          const next = prev + e.key;
+          if (roleTab !== 'owner' && next.length === 4) {
+            window.setTimeout(() => void submitLogin(roleTab, next), 0);
+          }
+          return next;
+        });
+        setError('');
+      }
+    }
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => window.removeEventListener('keydown', onWindowKeyDown);
+  }, [loading, passkeyLoading, pin, roleTab]);
 
   function handleSecretLogoTap() {
     const state = logoTapRef.current;
@@ -50,13 +147,13 @@ export function AuthScreen({
     if (state.count >= 5) {
       state.count = 0;
       state.timer = null;
-      // Switch to owner password mode after 5 taps on the logo
+      // Switch to owner password mode after 5 taps on the logo (without opening phone keyboard)
       setRoleTab('owner');
       setError('');
       setPin('');
-      window.setTimeout(() => {
-        inputRef.current?.focus();
-      }, 0);
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
       return;
     }
     state.timer = window.setTimeout(() => {
@@ -175,7 +272,8 @@ export function AuthScreen({
               ref={inputRef}
               type="text"
               name={isOwnerMode ? 'mc_access_owner_code' : 'mc_access_code_pin'}
-              inputMode={isOwnerMode ? 'text' : 'numeric'}
+              inputMode="none"
+              readOnly
               autoComplete="off"
               autoCorrect="off"
               autoCapitalize="none"
@@ -185,24 +283,12 @@ export function AuthScreen({
               data-form-type="other"
               aria-label={isOwnerMode ? 'كلمة مرور مدير النظام' : 'رمز الدخول'}
               value={pin}
+              onFocus={(e) => e.currentTarget.blur()}
               onKeyDown={handleKeyDown}
-              onChange={(e) => {
-                if (isOwnerMode) {
-                  setPin(e.target.value.slice(0, 32));
-                  setError('');
-                } else {
-                  const clean = e.target.value.replace(/\D/g, '').slice(0, 6);
-                  setPin(clean);
-                  setError('');
-                  if (clean.length === 4) {
-                    void submitLogin(roleTab, clean);
-                  }
-                }
-              }}
               placeholder={isOwnerMode ? 'أدخل كلمة المرور' : 'أدخل رمز الدخول'}
               className={`masked-pin-input w-full h-14 px-4 rounded-xl border-2 ${
                 isOwnerMode ? 'border-[#2E3A87]' : 'border-slate-200 focus:border-[#2E3A87]'
-              } bg-slate-50 focus:bg-white text-center text-2xl font-mono tracking-[0.4em] font-bold text-slate-900 focus:outline-none tabular-nums`}
+              } bg-slate-50 text-center text-2xl font-mono tracking-[0.4em] font-bold text-slate-900 focus:outline-none tabular-nums select-none cursor-default`}
             />
           </div>
 
@@ -246,9 +332,21 @@ export function AuthScreen({
             </button>
           </div>
 
+          {isOwnerMode && passkeyEnabled && isPasskeySupported() && (
+            <button
+              type="button"
+              disabled={passkeyLoading || loading}
+              onClick={() => void handleFingerprintLogin()}
+              className="w-full h-12 rounded-xl border-2 border-[#2E3A87] bg-[#E8EBF7] hover:bg-[#dce1f3] text-[#1E2761] text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
+            >
+              <Fingerprint className="w-5 h-5 shrink-0" />
+              <span>{passkeyLoading ? 'جارٍ التحقق بالبصمة...' : 'الدخول بالبصمة'}</span>
+            </button>
+          )}
+
           <button
             type="button"
-            disabled={loading || pin.length === 0}
+            disabled={loading || passkeyLoading || pin.length === 0}
             onClick={() => void submitLogin(roleTab, pin)}
             className="w-full h-12 rounded-xl bg-[#2E3A87] hover:bg-[#222C6B] text-white text-base font-bold disabled:opacity-50 cursor-pointer transition-colors"
           >

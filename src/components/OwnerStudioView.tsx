@@ -19,6 +19,8 @@ import {
   Eye,
   EyeOff,
   Check,
+  Fingerprint,
+  Smartphone,
 } from 'lucide-react';
 import { useEffect } from 'react';
 import type {
@@ -30,6 +32,8 @@ import type {
   LabelFieldAlign,
   LabelTemplateConfig,
   LabelZone,
+  PasskeyDeviceItem,
+  PrintLogoSource,
   PrintTemplateConfig,
   UserRole,
   ZoneDefinition,
@@ -39,10 +43,18 @@ import {
   DEFAULT_PRINT_TEMPLATE,
   DEFAULT_ZONE_DEFINITIONS,
   FIELD_LABELS,
+  IBN_SINA_LOGO_PATH,
   OFFICIAL_LOGO_PATH,
   ROLE_LABELS,
 } from '../shared/types.ts';
 import { apiDelete, apiFetch, apiPost, apiPut, apiUploadField, downloadWithAuth } from '../lib/api.ts';
+import {
+  detectDefaultDeviceName,
+  explainPasskeyError,
+  isPasskeySupported,
+  runPasskeyRegistration,
+  type ServerRegistrationOptionsJSON,
+} from '../lib/passkey.ts';
 import { FreeNumberInput } from './FreeNumberInput.tsx';
 import { TelegramIcon, WhatsAppIcon } from './ContactFooter.tsx';
 import type { Notice } from './Banner.tsx';
@@ -132,6 +144,13 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
   const [pwSavingId, setPwSavingId] = useState<number | null>(null);
   const [pwSavedId, setPwSavedId] = useState<number | null>(null);
 
+  // Phone fingerprint (WebAuthn Passkey) management for Owner
+  const [passkeys, setPasskeys] = useState<PasskeyDeviceItem[]>([]);
+  const [loadingPasskeys, setLoadingPasskeys] = useState(false);
+  const [registeringPasskey, setRegisteringPasskey] = useState(false);
+  const [deletingPasskeyId, setDeletingPasskeyId] = useState<string | null>(null);
+  const [passkeyDeviceName, setPasskeyDeviceName] = useState(() => detectDefaultDeviceName());
+
   useEffect(() => {
     if (currentUserRole && currentUserRole !== 'owner' && currentUserRole !== 'admin') return;
     setLoadingPasswords(true);
@@ -140,6 +159,56 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
       .catch(() => setManagedAccounts([]))
       .finally(() => setLoadingPasswords(false));
   }, [currentUserRole]);
+
+  useEffect(() => {
+    if (currentUserRole !== 'owner') return;
+    setLoadingPasskeys(true);
+    apiFetch<{ credentials: PasskeyDeviceItem[] }>('/api/auth/passkey/list')
+      .then((res) => setPasskeys(Array.isArray(res?.credentials) ? res.credentials : []))
+      .catch(() => setPasskeys([]))
+      .finally(() => setLoadingPasskeys(false));
+  }, [currentUserRole]);
+
+  async function handleRegisterPasskey() {
+    if (!isPasskeySupported()) {
+      onNotice({ type: 'err', text: 'هذا الجهاز أو المتصفح لا يدعم بصمة الهاتف.' });
+      return;
+    }
+    setRegisteringPasskey(true);
+    try {
+      const start = await apiPost<{ challengeId: string; options: ServerRegistrationOptionsJSON }>(
+        '/api/auth/passkey/register/options',
+        {}
+      );
+      const attestation = await runPasskeyRegistration(start.options);
+      const cleanName = passkeyDeviceName.trim() || detectDefaultDeviceName();
+      await apiPost('/api/auth/passkey/register/verify', {
+        challengeId: start.challengeId,
+        response: attestation,
+        deviceName: cleanName,
+      });
+      const list = await apiFetch<{ credentials: PasskeyDeviceItem[] }>('/api/auth/passkey/list');
+      setPasskeys(Array.isArray(list?.credentials) ? list.credentials : []);
+      onNotice({ type: 'ok', text: `تم ربط بصمة «${cleanName}» بحساب مدير النظام.` });
+    } catch (err) {
+      onNotice({ type: 'err', text: explainPasskeyError(err) });
+    } finally {
+      setRegisteringPasskey(false);
+    }
+  }
+
+  async function handleDeletePasskey(id: string) {
+    setDeletingPasskeyId(id);
+    try {
+      await apiDelete(`/api/auth/passkey/${encodeURIComponent(id)}`);
+      setPasskeys((prev) => prev.filter((p) => p.id !== id));
+      onNotice({ type: 'ok', text: 'تم إلغاء ربط البصمة.' });
+    } catch (err) {
+      onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر حذف البصمة' });
+    } finally {
+      setDeletingPasskeyId(null);
+    }
+  }
 
   async function handleUpdateAccountPassword(acc: ManagedPasswordAccount) {
     const val = (pwDrafts[acc.id] || '').trim();
@@ -194,11 +263,13 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
   }
   const [saving, setSaving] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [uploadingPrintLogo, setUploadingPrintLogo] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [pendingRestore, setPendingRestore] = useState<Record<string, unknown> | null>(null);
   const [pendingRestoreName, setPendingRestoreName] = useState('');
   const logoInputRef = useRef<HTMLInputElement>(null);
+  const printLogoInputRef = useRef<HTMLInputElement>(null);
   const restoreInputRef = useRef<HTMLInputElement>(null);
 
   // New zone inputs
@@ -253,6 +324,64 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
       onNotice({ type: 'ok', text: 'تمت إعادة تعيين الشعار إلى الشعار الرسمي.' });
     } catch (err) {
       onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر حذف الشعار' });
+    }
+  }
+
+  async function handlePrintLogoUpload(file: File | undefined) {
+    if (!file) return;
+    setUploadingPrintLogo(true);
+    try {
+      const res = await apiUploadField<{ printLogo: string; settings: AppSettings }>(
+        '/api/settings/print-logo',
+        'logo',
+        file
+      );
+      setDraft((prev) => ({
+        ...prev,
+        printLogo: res.printLogo,
+        printTemplate: {
+          ...DEFAULT_PRINT_TEMPLATE,
+          ...(prev.printTemplate || {}),
+          showLogo: true,
+          logoSource: 'custom',
+        },
+        labelTemplate: {
+          ...DEFAULT_LABEL_TEMPLATE,
+          ...(prev.labelTemplate || {}),
+          showLogo: true,
+          logoSource: 'custom',
+        },
+      }));
+      onSaved(res.settings);
+      onNotice({ type: 'ok', text: 'تم رفع شعار الطباعة وكروت الصنف وحفظه.' });
+    } catch (err) {
+      onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر رفع شعار الطباعة' });
+    } finally {
+      setUploadingPrintLogo(false);
+    }
+  }
+
+  async function handleRemovePrintLogo() {
+    try {
+      const res = await apiDelete<{ printLogo: string; settings: AppSettings }>('/api/settings/print-logo');
+      setDraft((prev) => ({
+        ...prev,
+        printLogo: '',
+        printTemplate: {
+          ...DEFAULT_PRINT_TEMPLATE,
+          ...(prev.printTemplate || {}),
+          logoSource: 'ibnsina',
+        },
+        labelTemplate: {
+          ...DEFAULT_LABEL_TEMPLATE,
+          ...(prev.labelTemplate || {}),
+          logoSource: 'ibnsina',
+        },
+      }));
+      onSaved(res.settings);
+      onNotice({ type: 'ok', text: 'تمت إعادة تعيين شعار الطباعة إلى لوجو ابن سينا.' });
+    } catch (err) {
+      onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر إعادة تعيين شعار الطباعة' });
     }
   }
 
@@ -424,6 +553,16 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
 
   return (
     <div className="max-w-5xl mx-auto space-y-5">
+      <input
+        ref={printLogoInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        className="hidden"
+        onChange={(e) => {
+          void handlePrintLogoUpload(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-bold text-slate-900">إعدادات المدير</h1>
         <button
@@ -821,6 +960,78 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
             <RotateCcw className="w-3.5 h-3.5" />
             <span>استعادة الافتراضي</span>
           </button>
+        </div>
+
+        {/* Print Sheet Logo Control (Ibn Sina / Al-Mohader / Custom / Off) */}
+        <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/80 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 text-xs font-bold text-slate-900 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={pt.showLogo !== false}
+                onChange={(e) => updatePrintTemplate({ showLogo: e.target.checked })}
+                className="w-4 h-4 accent-[#2E3A87]"
+              />
+              <span>إظهار اللوجو في معاينة وطباعة ورق الجرد</span>
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  { id: 'ibnsina', label: 'لوجو ابن سينا', src: IBN_SINA_LOGO_PATH },
+                  { id: 'almohader', label: 'لوجو Al-Mohader', src: OFFICIAL_LOGO_PATH },
+                  { id: 'custom', label: 'الشعار المخصص', src: draft.printLogo || draft.companyLogo || IBN_SINA_LOGO_PATH },
+                ] as { id: PrintLogoSource; label: string; src: string }[]
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => updatePrintTemplate({ logoSource: opt.id, showLogo: true })}
+                  className={`inline-flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer ${
+                    (pt.logoSource || 'ibnsina') === opt.id && pt.showLogo !== false
+                      ? 'border-[#2E3A87] bg-[#E8EBF7] text-[#1E2761]'
+                      : 'border-slate-200 bg-white text-slate-700'
+                  }`}
+                >
+                  <img src={opt.src} alt="" className="h-5 w-auto max-w-[44px] object-contain" />
+                  <span>{opt.label}</span>
+                </button>
+              ))}
+              <button
+                type="button"
+                disabled={uploadingPrintLogo}
+                onClick={() => printLogoInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#2E3A87] hover:bg-[#222C6B] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                <ImagePlus className="w-3.5 h-3.5" />
+                <span>{uploadingPrintLogo ? 'جارٍ الرفع...' : 'تغيير / رفع لوجو'}</span>
+              </button>
+              {draft.printLogo && (
+                <button
+                  type="button"
+                  onClick={() => void handleRemovePrintLogo()}
+                  className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>الافتراضي</span>
+                </button>
+              )}
+            </div>
+          </div>
+          {pt.showLogo !== false && (
+            <div className="w-40 h-14 rounded-xl border border-slate-200 bg-white flex items-center justify-center p-1.5 shrink-0">
+              <img
+                src={
+                  (pt.logoSource || 'ibnsina') === 'almohader'
+                    ? OFFICIAL_LOGO_PATH
+                    : pt.logoSource === 'custom'
+                      ? draft.printLogo || draft.companyLogo || IBN_SINA_LOGO_PATH
+                      : IBN_SINA_LOGO_PATH
+                }
+                alt=""
+                className="max-h-full max-w-full object-contain"
+              />
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
@@ -1424,6 +1635,53 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
                     <option value="right">يمين</option>
                   </select>
                 </div>
+                {item.showKey === 'showLogo' && (
+                  <div className="pt-2 border-t border-slate-200 space-y-1.5">
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          { id: 'ibnsina', label: 'ابن سينا', src: IBN_SINA_LOGO_PATH },
+                          { id: 'almohader', label: 'Al-Mohader', src: OFFICIAL_LOGO_PATH },
+                          { id: 'custom', label: 'مخصص', src: draft.printLogo || draft.companyLogo || IBN_SINA_LOGO_PATH },
+                        ] as { id: PrintLogoSource; label: string; src: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => updateLabelTemplate({ logoSource: opt.id, showLogo: true })}
+                          className={`flex-1 min-w-[78px] py-1.5 px-1.5 rounded-lg border text-[10px] font-bold cursor-pointer flex items-center justify-center gap-1 ${
+                            (lt.logoSource || 'ibnsina') === opt.id
+                              ? 'border-[#2E3A87] bg-[#E8EBF7] text-[#1E2761]'
+                              : 'border-slate-200 bg-white text-slate-600'
+                          }`}
+                        >
+                          <img src={opt.src} alt="" className="h-3.5 w-auto max-w-[26px] object-contain" />
+                          <span>{opt.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={uploadingPrintLogo}
+                        onClick={() => printLogoInputRef.current?.click()}
+                        className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-[#2E3A87] hover:bg-[#222C6B] text-white text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <ImagePlus className="w-3 h-3" />
+                        <span>{uploadingPrintLogo ? 'جارٍ الرفع...' : 'تغيير / رفع لوجو'}</span>
+                      </button>
+                      {draft.printLogo && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRemovePrintLogo()}
+                          className="inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[10px] font-bold cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -1757,6 +2015,73 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {currentUserRole === 'owner' && (
+            <div className="pt-5 mt-2 border-t border-slate-200 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                  <Fingerprint className="w-4 h-4 text-[#2E3A87]" />
+                  <span>بصمة الهاتف لمدير النظام</span>
+                </div>
+                <span className="text-[11px] font-bold text-[#2E3A87]">
+                  {passkeys.length > 0 ? `${passkeys.length} جهاز مرتبط` : 'غير مرتبط'}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <input
+                  value={passkeyDeviceName}
+                  onChange={(e) => setPasskeyDeviceName(e.target.value)}
+                  placeholder="اسم الهاتف أو الجهاز"
+                  maxLength={60}
+                  className="flex-1 min-w-[180px] px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold focus:outline-none focus:border-[#2E3A87]"
+                />
+                <button
+                  type="button"
+                  disabled={registeringPasskey}
+                  onClick={() => void handleRegisterPasskey()}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#2E3A87] hover:bg-[#222C6B] text-white text-xs font-bold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                >
+                  <Fingerprint className="w-4 h-4" />
+                  <span>{registeringPasskey ? 'جارٍ الربط...' : 'ربط بصمة هذا الهاتف'}</span>
+                </button>
+              </div>
+
+              {loadingPasskeys ? (
+                <div className="text-xs text-slate-400">جارٍ التحميل...</div>
+              ) : passkeys.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {passkeys.map((pk) => (
+                    <div
+                      key={pk.id}
+                      className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 bg-slate-50"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-9 h-9 rounded-lg bg-[#E8EBF7] text-[#2E3A87] flex items-center justify-center shrink-0">
+                          <Smartphone className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-slate-900 truncate">{pk.device_name || 'هاتف المدير'}</div>
+                          <div className="text-[10px] font-mono text-slate-500 ltr-code">
+                            {pk.last_used_at ? pk.last_used_at.slice(0, 16) : pk.created_at.slice(0, 16)}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={deletingPasskeyId === pk.id}
+                        onClick={() => void handleDeletePasskey(pk.id)}
+                        className="p-2 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-600 cursor-pointer disabled:opacity-50"
+                        aria-label="حذف البصمة"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
             </div>
           )}
         </section>

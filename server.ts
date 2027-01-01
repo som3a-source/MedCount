@@ -5,6 +5,12 @@ import zlib from 'node:zlib';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
+import {
+  generateAuthenticationOptions,
+  generateRegistrationOptions,
+  verifyAuthenticationResponse,
+  verifyRegistrationResponse,
+} from '@simplewebauthn/server';
 import { createServer as createViteServer } from 'vite';
 import type {
   AuthUser,
@@ -378,6 +384,343 @@ app.post('/api/login', (req, res) => {
     res.json({ user, token });
   } catch (err) {
     handleErr(res, err, 400);
+  }
+});
+
+// --- WebAuthn / Phone Fingerprint (Passkey) Authentication for Owner ---
+interface PasskeyChallengeEntry {
+  challenge: string;
+  rpID: string;
+  origin: string;
+  userId?: number;
+  expiresAt: number;
+}
+const passkeyChallenges = new Map<string, PasskeyChallengeEntry>();
+const PASSKEY_CHALLENGE_TTL_MS = 5 * 60 * 1000;
+
+function prunePasskeyChallenges(): void {
+  const now = Date.now();
+  for (const [k, v] of passkeyChallenges.entries()) {
+    if (v.expiresAt <= now) passkeyChallenges.delete(k);
+  }
+  if (passkeyChallenges.size > 200) {
+    const firstKey = passkeyChallenges.keys().next().value;
+    if (firstKey) passkeyChallenges.delete(firstKey);
+  }
+}
+
+function getRequestRpAndOrigin(req: Request): { rpID: string; origin: string } {
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost')
+    .split(',')[0]
+    .trim();
+  const hostNoPort = rawHost.replace(/:\d+$/, '');
+  const originHeader = String(req.headers.origin || '').trim();
+  if (originHeader) {
+    try {
+      const parsed = new URL(originHeader);
+      if (parsed.hostname === hostNoPort) {
+        return { rpID: parsed.hostname, origin: parsed.origin };
+      }
+    } catch {
+      // fall through to forwarded proto/host
+    }
+  }
+  const proto = isHttpsReq(req) ? 'https' : 'http';
+  return { rpID: hostNoPort || 'localhost', origin: `${proto}://${rawHost}` };
+}
+
+function getActiveOwnerRow() {
+  return db
+    .prepare("SELECT * FROM users WHERE role = 'owner' AND active = 1 ORDER BY id ASC LIMIT 1")
+    .get() as Record<string, unknown> | undefined;
+}
+
+app.get('/api/auth/passkey/status', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const owner = getActiveOwnerRow();
+  if (!owner) {
+    res.json({ enabled: false, count: 0 });
+    return;
+  }
+  const row = db
+    .prepare('SELECT COUNT(*) AS cnt FROM webauthn_credentials WHERE user_id = ?')
+    .get(Number(owner.id)) as { cnt: number };
+  const count = Number(row?.cnt || 0);
+  res.json({ enabled: count > 0, count });
+});
+
+app.get('/api/auth/passkey/list', requireAuth, (req: AuthedRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.user!.role !== 'owner') {
+    res.status(403).json({ error: 'إدارة بصمة الهاتف متاحة لمدير النظام فقط' });
+    return;
+  }
+  const rows = db
+    .prepare(
+      'SELECT id, device_name, created_at, last_used_at FROM webauthn_credentials WHERE user_id = ? ORDER BY created_at DESC'
+    )
+    .all(req.user!.id);
+  res.json({ credentials: rows });
+});
+
+app.delete('/api/auth/passkey/:id', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    if (req.user!.role !== 'owner') {
+      res.status(403).json({ error: 'حذف بصمة الهاتف متاح لمدير النظام فقط' });
+      return;
+    }
+    const id = String(req.params.id || '').trim();
+    if (!id) {
+      res.status(400).json({ error: 'معرّف البصمة غير صحيح' });
+      return;
+    }
+    const info = db
+      .prepare('DELETE FROM webauthn_credentials WHERE id = ? AND user_id = ?')
+      .run(id, req.user!.id);
+    if (Number(info.changes || 0) === 0) {
+      res.status(404).json({ error: 'البصمة غير موجودة' });
+      return;
+    }
+    writeAudit(0, req.user!, 'حذف بصمة هاتف', req.user!.username);
+    res.json({ ok: true });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.post('/api/auth/passkey/register/options', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    if (req.user!.role !== 'owner') {
+      res.status(403).json({ error: 'ربط بصمة الهاتف متاح لمدير النظام فقط' });
+      return;
+    }
+    prunePasskeyChallenges();
+    const { rpID, origin } = getRequestRpAndOrigin(req);
+    const existing = db
+      .prepare('SELECT id, transports FROM webauthn_credentials WHERE user_id = ?')
+      .all(req.user!.id) as { id: string; transports?: string }[];
+
+    const userIdBuf = Buffer.from(`almohader-owner-${req.user!.id}`, 'utf8');
+    const options = await generateRegistrationOptions({
+      rpName: 'Al-Mohader',
+      rpID,
+      userID: new Uint8Array(userIdBuf.buffer, userIdBuf.byteOffset, userIdBuf.byteLength),
+      userName: req.user!.username,
+      userDisplayName: req.user!.name || 'مدير النظام',
+      attestationType: 'none',
+      timeout: 60000,
+      excludeCredentials: existing.map((c) => {
+        let transports: string[] = [];
+        try {
+          const parsed = JSON.parse(String(c.transports || '[]'));
+          if (Array.isArray(parsed)) transports = parsed.map(String);
+        } catch {
+          transports = [];
+        }
+        return { id: String(c.id), transports };
+      }),
+      authenticatorSelection: {
+        authenticatorAttachment: 'platform',
+        residentKey: 'preferred',
+        userVerification: 'required',
+      },
+    });
+
+    const challengeId = crypto.randomBytes(24).toString('hex');
+    passkeyChallenges.set(challengeId, {
+      challenge: options.challenge,
+      rpID,
+      origin,
+      userId: req.user!.id,
+      expiresAt: Date.now() + PASSKEY_CHALLENGE_TTL_MS,
+    });
+
+    res.json({ challengeId, options });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.post('/api/auth/passkey/register/verify', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    if (req.user!.role !== 'owner') {
+      res.status(403).json({ error: 'ربط بصمة الهاتف متاح لمدير النظام فقط' });
+      return;
+    }
+    const challengeId = String(req.body?.challengeId || '').trim();
+    const response = req.body?.response;
+    const deviceName = String(req.body?.deviceName || 'هاتف المدير').trim().slice(0, 60) || 'هاتف المدير';
+
+    const entry = passkeyChallenges.get(challengeId);
+    passkeyChallenges.delete(challengeId);
+    if (!entry || entry.expiresAt <= Date.now() || entry.userId !== req.user!.id) {
+      res.status(400).json({ error: 'انتهت صلاحية طلب تسجيل البصمة، حاول مرة أخرى' });
+      return;
+    }
+
+    const verification = await verifyRegistrationResponse({
+      response,
+      expectedChallenge: entry.challenge,
+      expectedOrigin: entry.origin,
+      expectedRPID: entry.rpID,
+      requireUserVerification: true,
+    });
+
+    if (!verification.verified || !verification.registrationInfo) {
+      res.status(400).json({ error: 'فشل التحقق من بصمة الجهاز' });
+      return;
+    }
+
+    const { credential } = verification.registrationInfo;
+    const credId = String(credential.id);
+    const pubKeyB64 = Buffer.from(credential.publicKey).toString('base64url');
+    const transportsJson = JSON.stringify(Array.isArray(credential.transports) ? credential.transports : []);
+
+    db.prepare(`
+      INSERT INTO webauthn_credentials(id, user_id, public_key, counter, transports, device_name, created_at, last_used_at)
+      VALUES(?,?,?,?,?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET
+        public_key = excluded.public_key,
+        counter = excluded.counter,
+        transports = excluded.transports,
+        device_name = excluded.device_name
+    `).run(credId, req.user!.id, pubKeyB64, Number(credential.counter || 0), transportsJson, deviceName, nowStr(), '');
+
+    writeAudit(0, req.user!, 'ربط بصمة هاتف', deviceName);
+    res.json({ ok: true, id: credId, device_name: deviceName });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.post('/api/auth/passkey/login/options', async (req, res) => {
+  try {
+    prunePasskeyChallenges();
+    const owner = getActiveOwnerRow();
+    if (!owner) {
+      res.status(404).json({ error: 'لا يوجد حساب مدير نشط' });
+      return;
+    }
+    const creds = db
+      .prepare('SELECT id, transports FROM webauthn_credentials WHERE user_id = ?')
+      .all(Number(owner.id)) as { id: string; transports?: string }[];
+    if (creds.length === 0) {
+      res.status(400).json({ error: 'لم يتم ربط بصمة هاتف بعد — ادخل بكلمة المرور ثم اربط البصمة من إعدادات المدير' });
+      return;
+    }
+
+    const { rpID, origin } = getRequestRpAndOrigin(req);
+    const options = await generateAuthenticationOptions({
+      rpID,
+      timeout: 60000,
+      userVerification: 'required',
+      allowCredentials: creds.map((c) => {
+        let transports: string[] = [];
+        try {
+          const parsed = JSON.parse(String(c.transports || '[]'));
+          if (Array.isArray(parsed)) transports = parsed.map(String);
+        } catch {
+          transports = [];
+        }
+        return { id: String(c.id), transports };
+      }),
+    });
+
+    const challengeId = crypto.randomBytes(24).toString('hex');
+    passkeyChallenges.set(challengeId, {
+      challenge: options.challenge,
+      rpID,
+      origin,
+      userId: Number(owner.id),
+      expiresAt: Date.now() + PASSKEY_CHALLENGE_TTL_MS,
+    });
+
+    res.json({ challengeId, options });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.post('/api/auth/passkey/login/verify', async (req, res) => {
+  try {
+    const challengeId = String(req.body?.challengeId || '').trim();
+    const response = req.body?.response;
+
+    const entry = passkeyChallenges.get(challengeId);
+    passkeyChallenges.delete(challengeId);
+    if (!entry || entry.expiresAt <= Date.now()) {
+      res.status(400).json({ error: 'انتهت صلاحية طلب البصمة، حاول مرة أخرى' });
+      return;
+    }
+
+    const credId = String(response?.id || '').trim();
+    const credRow = db
+      .prepare('SELECT * FROM webauthn_credentials WHERE id = ? AND user_id = ?')
+      .get(credId, Number(entry.userId)) as Record<string, unknown> | undefined;
+    if (!credRow) {
+      res.status(401).json({ error: 'البصمة غير مسجلة لحساب مدير النظام' });
+      return;
+    }
+
+    const owner = db
+      .prepare("SELECT * FROM users WHERE id = ? AND role = 'owner' AND active = 1")
+      .get(Number(credRow.user_id)) as Record<string, unknown> | undefined;
+    if (!owner) {
+      res.status(401).json({ error: 'حساب مدير النظام غير نشط' });
+      return;
+    }
+
+    let transports: string[] = [];
+    try {
+      const parsed = JSON.parse(String(credRow.transports || '[]'));
+      if (Array.isArray(parsed)) transports = parsed.map(String);
+    } catch {
+      transports = [];
+    }
+
+    const pubKeyBuf = Buffer.from(String(credRow.public_key), 'base64url');
+    const verification = await verifyAuthenticationResponse({
+      response,
+      expectedChallenge: entry.challenge,
+      expectedOrigin: entry.origin,
+      expectedRPID: entry.rpID,
+      requireUserVerification: true,
+      credential: {
+        id: String(credRow.id),
+        publicKey: new Uint8Array(pubKeyBuf.buffer, pubKeyBuf.byteOffset, pubKeyBuf.byteLength),
+        counter: Number(credRow.counter || 0),
+        transports: transports as never,
+      },
+    });
+
+    if (!verification.verified) {
+      res.status(401).json({ error: 'فشل التحقق من البصمة' });
+      return;
+    }
+
+    db.prepare('UPDATE webauthn_credentials SET counter = ?, last_used_at = ? WHERE id = ?').run(
+      Number(verification.authenticationInfo.newCounter || 0),
+      nowStr(),
+      String(credRow.id)
+    );
+
+    const role = String(owner.role) as UserRole;
+    const permissionsJson = String(owner.permissions_json || '');
+    const user: AuthUser = {
+      id: Number(owner.id),
+      username: String(owner.username),
+      name: String(owner.name),
+      role,
+      can_see_sys_qty: Number(owner.can_see_sys_qty ?? 1),
+      permissions_json: permissionsJson,
+      permissions: mergePermissions(role, permissionsJson),
+    };
+    const token = createSession(user.id);
+    setSessionCookie(req, res, token);
+    writeAudit(0, user, 'تسجيل دخول بالبصمة', String(credRow.device_name || user.username));
+    res.json({ user, token });
+  } catch (err) {
+    handleErr(res, err, 401);
   }
 });
 
@@ -1092,6 +1435,64 @@ app.delete('/api/settings/logo', requireAuth, (req: AuthedRequest, res) => {
   const saved = saveAppSettings({ companyLogo: '' });
   writeAudit(0, req.user!, 'حذف شعار الشركة', saved.brandName);
   res.json({ companyLogo: '', settings: saved });
+});
+
+app.post('/api/settings/print-logo', requireAuth, (req: AuthedRequest, res) => {
+  if (req.user!.role !== 'owner') {
+    res.status(403).json({ error: 'رفع شعار الطباعة متاح لمدير النظام فقط' });
+    return;
+  }
+  logoUpload.single('logo')(req, res, (err) => {
+    if (err) {
+      handleErr(res, err, 400);
+      return;
+    }
+    if (!req.file) {
+      res.status(400).json({ error: 'لم يتم اختيار صورة' });
+      return;
+    }
+    const buf = req.file.buffer;
+    let mime = '';
+    if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+      mime = 'image/png';
+    } else if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+      mime = 'image/jpeg';
+    } else if (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    ) {
+      mime = 'image/webp';
+    }
+    if (!mime) {
+      res.status(400).json({ error: 'الصيغة غير مدعومة. استخدم PNG أو JPG أو WEBP فقط' });
+      return;
+    }
+    const dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
+    const cur = getAppSettings();
+    const saved = saveAppSettings({
+      printLogo: dataUrl,
+      printTemplate: { ...(cur.printTemplate || DEFAULT_PRINT_TEMPLATE), showLogo: true, logoSource: 'custom' },
+      labelTemplate: cur.labelTemplate ? { ...cur.labelTemplate, showLogo: true, logoSource: 'custom' } : undefined,
+    });
+    writeAudit(0, req.user!, 'رفع شعار الطباعة وكروت الصنف', saved.brandName, mime);
+    res.json({ printLogo: saved.printLogo || '', settings: saved });
+  });
+});
+
+app.delete('/api/settings/print-logo', requireAuth, (req: AuthedRequest, res) => {
+  if (req.user!.role !== 'owner') {
+    res.status(403).json({ error: 'حذف شعار الطباعة متاح لمدير النظام فقط' });
+    return;
+  }
+  const cur = getAppSettings();
+  const saved = saveAppSettings({
+    printLogo: '',
+    printTemplate: { ...(cur.printTemplate || DEFAULT_PRINT_TEMPLATE), logoSource: 'ibnsina' },
+    labelTemplate: cur.labelTemplate ? { ...cur.labelTemplate, logoSource: 'ibnsina' } : undefined,
+  });
+  writeAudit(0, req.user!, 'إعادة تعيين شعار الطباعة وكروت الصنف', saved.brandName);
+  res.json({ printLogo: '', settings: saved });
 });
 
 app.get('/api/item/lookup', requireAuth, (req: AuthedRequest, res) => {
@@ -2114,7 +2515,7 @@ function buildPrintSheetsPayload(
     consolidate: params.consolidate,
     companyName: settings.companyName || cycle.company || '',
     branchName: settings.branchName || '',
-    companyLogo: settings.companyLogo || '',
+    companyLogo: settings.printLogo || settings.companyLogo || '',
     printTemplate,
     preparedBy: user.name || user.username,
     printDate: nowStr().slice(0, 10),

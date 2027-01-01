@@ -16,7 +16,12 @@ export default defineConfig(() => {
           enabled: false,
           type: 'module',
         },
-        includeAssets: ['apple-touch-icon.png', 'assets/aistudio/file_0000000074309210850d204a9a493c51_1591802f.png'],
+        includeAssets: [
+          'apple-touch-icon.png',
+          'ibn-sina-logo.jpg',
+          'assets/aistudio/file_0000000074309210850d204a9a493c51_1591802f.png',
+          'assets/aistudio/Screenshot_____-__-__-__-__-__-___-edit_com.openai.chatgpt_9530c417.jpg',
+        ],
         manifest: {
           id: '/',
           name: 'Al-Mohader',

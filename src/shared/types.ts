@@ -407,8 +407,11 @@ export type PrintSplitMode = 'prefix5' | 'none' | 'exact';
 export type PrintLogoSize = 'sm' | 'md' | 'lg';
 export type PrintNameAlign = 'left' | 'center' | 'right';
 export type PrintPageUnit = 'lines' | 'items';
+export type PrintLogoSource = 'ibnsina' | 'almohader' | 'custom';
 
 export interface PrintTemplateConfig {
+  showLogo?: boolean;
+  logoSource?: PrintLogoSource;
   titlePrefix: string;
   headerNote: string;
   footerNote: string;
@@ -458,6 +461,8 @@ export const DEFAULT_PRINT_TEMPLATE: PrintTemplateConfig = {
   defaultPageUnit: 'lines',
   defaultOrientation: 'portrait',
   shadeStockRows: true,
+  showLogo: true,
+  logoSource: 'ibnsina',
   logoSize: 'lg',
   fontSizePx: 10,
   headerFontSizePx: 10,
@@ -516,6 +521,7 @@ export interface LabelTemplateConfig {
   paddingMm: number;
   logoZone?: LabelZone;
   logoAlign?: LabelFieldAlign;
+  logoSource?: PrintLogoSource;
   nameZone: LabelZone;
   codeZone: LabelZone;
   codeTextZone?: LabelZone;
@@ -577,6 +583,7 @@ export const DEFAULT_LABEL_TEMPLATE: LabelTemplateConfig = {
   showLocationText: true,
   showStockLocationText: true,
   showLogo: true,
+  logoSource: 'ibnsina',
   logoHeightPx: 18,
   nameFontSizePx: 11,
   codeTextSizePx: 9,
@@ -638,6 +645,7 @@ export interface AppSettings {
   companyName: string;
   branchName: string;
   companyLogo: string;
+  printLogo?: string;
   contactLabel?: string;
   whatsappContact?: string;
   telegramContact?: string;
@@ -653,6 +661,25 @@ export interface AppSettings {
 }
 
 export const OFFICIAL_LOGO_PATH = '/assets/aistudio/file_0000000074309210850d204a9a493c51_1591802f.png';
+export const IBN_SINA_LOGO_PATH = '/assets/aistudio/Screenshot_____-__-__-__-__-__-___-edit_com.openai.chatgpt_9530c417.jpg';
+
+export interface PasskeyDeviceItem {
+  id: string;
+  device_name: string;
+  created_at: string;
+  last_used_at: string;
+}
+
+export function resolveDocumentLogo(
+  source: PrintLogoSource | undefined,
+  showLogo: boolean | undefined,
+  customOrAppLogo: string | undefined
+): string {
+  if (showLogo === false) return '';
+  if (source === 'almohader') return OFFICIAL_LOGO_PATH;
+  if (source === 'custom') return (customOrAppLogo || '').trim() || IBN_SINA_LOGO_PATH;
+  return IBN_SINA_LOGO_PATH;
+}
 
 export function normalizeWhatsappUrl(raw?: string): string {
   const s = String(raw || '').trim();

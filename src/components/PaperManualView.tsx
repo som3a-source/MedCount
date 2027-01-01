@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_PRINT_TEMPLATE,
-  OFFICIAL_LOGO_PATH,
+  resolveDocumentLogo,
   type AuthUser,
   type Cycle,
   type CycleInfo,
@@ -494,7 +494,12 @@ export function PaperManualView({
     const activeSheet = pd.sheets[safeIdx];
     const companyDisplay = pd.companyName || companyNameOverride || pd.cycle.company || 'Al-Mohader';
     const branchDisplay = pd.branchName || branchName || '';
-    const logoSrc = (pd.companyLogo || companyLogo || '').trim() || OFFICIAL_LOGO_PATH;
+    const showPrintLogo = tpl.showLogo !== false;
+    const logoSrc = resolveDocumentLogo(
+      tpl.logoSource || 'ibnsina',
+      showPrintLogo,
+      pd.companyLogo || companyLogo
+    );
     const sheetDate = pd.printDate || (pd.cycle.created ? pd.cycle.created.slice(0, 10) : '');
     const globalFrom = pd.globalFromLocation || pd.sheets[0]?.fromLocation || pd.sheets[0]?.items[0]?.location || '';
     const globalTo =
@@ -551,13 +556,15 @@ export function PaperManualView({
           <div className="w-full min-w-0">
             {/* Strict 3-Column Grid Header: Logo Far-Left, Clean Range Center, Date & Page Right */}
             <header className="w-full border border-slate-900 bg-slate-50 px-3 py-2 mb-2.5 grid grid-cols-[auto_1fr_auto] items-center gap-3">
-              {/* Far-Left: Logo strictly isolated */}
-              <div className="justify-self-start flex flex-col items-center justify-center shrink-0 pr-2 border-r border-slate-300">
-                <img
-                  src={logoSrc}
-                  alt={companyDisplay}
-                  className={`${logoHeightClass} w-auto max-w-[160px] object-contain bg-white px-2 py-0.5 rounded`}
-                />
+              {/* Far-Left: Logo strictly isolated (controlled by owner showLogo & logoSource) */}
+              <div className={`justify-self-start flex flex-col items-center justify-center shrink-0 ${logoSrc || branchDisplay ? 'pr-2 border-r border-slate-300' : ''}`}>
+                {logoSrc && (
+                  <img
+                    src={logoSrc}
+                    alt={companyDisplay}
+                    className={`${logoHeightClass} w-auto max-w-[160px] object-contain bg-white px-2 py-0.5 rounded`}
+                  />
+                )}
                 {branchDisplay && (
                   <div className="text-[10px] font-bold text-slate-700 mt-0.5 whitespace-nowrap" dir="rtl">
                     {branchDisplay}
