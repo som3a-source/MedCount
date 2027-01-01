@@ -98,17 +98,12 @@ export function MethodSelectionView({
             <ArrowRight className="w-4 h-4" />
             <span>الرئيسية</span>
           </button>
-          <div className="hidden sm:flex flex-col items-center shrink-0 leading-none">
-            <div className="h-[34px] flex items-center justify-center overflow-hidden">
-              <img
-                src={logoUrl || OFFICIAL_LOGO_PATH}
-                alt="ibnsina pharma"
-                className="h-[50px] w-auto max-w-[170px] object-contain shrink-0"
-              />
-            </div>
-            <span className="text-[11px] font-extrabold text-[#2E3A87] leading-none tracking-wide" dir="ltr">
-              Al-Mohader
-            </span>
+          <div className="hidden sm:flex items-center shrink-0">
+            <img
+              src={logoUrl || OFFICIAL_LOGO_PATH}
+              alt="Al-Mohader"
+              className="h-[46px] w-auto max-w-[140px] object-contain shrink-0"
+            />
           </div>
           <h1 className="text-sm sm:text-base font-bold text-slate-900 truncate">
             اختيار نطاق وطريقة الجرد

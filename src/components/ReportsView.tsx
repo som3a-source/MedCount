@@ -35,7 +35,7 @@ const REPORTS = [
 
 export function ReportsView({ cycleInfo, logoUrl, companyName, onNotice }: ReportsViewProps) {
   const effectiveLogo = logoUrl || OFFICIAL_LOGO_PATH;
-  const effectiveCompany = companyName || cycleInfo.cycle.company || 'ibnsina pharma';
+  const effectiveCompany = companyName || cycleInfo.cycle.company || 'Al-Mohader';
   const [reportType, setReportType] = useState('analysis');
   const [location, setLocation] = useState('');
   const [title, setTitle] = useState('');

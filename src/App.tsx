@@ -439,10 +439,7 @@ export default function App() {
   if (booting) {
     return (
       <div className="min-h-screen bg-[#F4F6FA] flex flex-col items-center justify-center text-sm text-slate-600">
-        <div className="h-[46px] flex items-center justify-center overflow-hidden">
-          <img src={activeLogo} alt={activeBrand} className="h-[68px] w-auto object-contain" />
-        </div>
-        <span className="text-base font-extrabold text-[#2E3A87] leading-none tracking-wide" dir="ltr">Al-Mohader</span>
+        <img src={activeLogo} alt={activeBrand} className="h-[116px] w-auto max-w-[240px] object-contain" />
         <span className="text-xs text-slate-500 mt-2">جارٍ تحميل النظام...</span>
       </div>
     );
@@ -688,18 +685,13 @@ export default function App() {
           <button
             type="button"
             onClick={() => goTo(isPreparerOnly ? 'honeywell' : 'overview')}
-            className="flex flex-col items-center justify-center cursor-pointer min-w-0 flex-1"
+            className="flex items-center justify-center cursor-pointer min-w-0 flex-1 py-0.5"
           >
-            <div className="h-[44px] flex items-center justify-center overflow-hidden">
-              <img
-                src={activeLogo}
-                alt={activeBrand}
-                className="h-[66px] w-auto max-w-[205px] object-contain shrink-0"
-              />
-            </div>
-            <span className="text-xs font-extrabold text-[#2E3A87] tracking-wide leading-none -mt-0.5" dir="ltr">
-              Al-Mohader
-            </span>
+            <img
+              src={activeLogo}
+              alt={activeBrand}
+              className="h-[60px] w-auto max-w-[180px] object-contain shrink-0"
+            />
           </button>
           <button
             type="button"
@@ -815,18 +807,13 @@ export default function App() {
             <button
               type="button"
               onClick={() => goTo(isPreparerOnly ? 'honeywell' : 'overview')}
-              className="flex flex-col items-center justify-center lg:hidden shrink-0 cursor-pointer leading-none"
+              className="flex items-center justify-center lg:hidden shrink-0 cursor-pointer"
             >
-              <div className="h-[34px] flex items-center justify-center overflow-hidden">
-                <img
-                  src={activeLogo}
-                  alt={activeBrand}
-                  className="h-[50px] w-auto max-w-[155px] object-contain shrink-0"
-                />
-              </div>
-              <span className="text-[10px] font-extrabold text-[#2E3A87] leading-none tracking-wide" dir="ltr">
-                Al-Mohader
-              </span>
+              <img
+                src={activeLogo}
+                alt={activeBrand}
+                className="h-[46px] w-auto max-w-[130px] object-contain shrink-0"
+              />
             </button>
           </div>
 

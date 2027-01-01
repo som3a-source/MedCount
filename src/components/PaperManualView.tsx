@@ -492,7 +492,7 @@ export function PaperManualView({
     const totalPages = pd.sheets.length;
     const safeIdx = Math.min(Math.max(0, pageIdx), totalPages - 1);
     const activeSheet = pd.sheets[safeIdx];
-    const companyDisplay = pd.companyName || companyNameOverride || pd.cycle.company || 'ibnsina pharma';
+    const companyDisplay = pd.companyName || companyNameOverride || pd.cycle.company || 'Al-Mohader';
     const branchDisplay = pd.branchName || branchName || '';
     const logoSrc = (pd.companyLogo || companyLogo || '').trim() || OFFICIAL_LOGO_PATH;
     const sheetDate = pd.printDate || (pd.cycle.created ? pd.cycle.created.slice(0, 10) : '');

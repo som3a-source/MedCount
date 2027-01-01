@@ -1,5 +1,5 @@
-import { useRef, useState, type KeyboardEvent } from 'react';
-import { Delete, ShieldCheck, UserCheck } from 'lucide-react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { Delete, LockKeyhole, ShieldCheck, UserCheck } from 'lucide-react';
 import { OFFICIAL_LOGO_PATH, type AuthUser } from '../shared/types.ts';
 import { apiPost, setAuthToken } from '../lib/api.ts';
 import { ContactFooter } from './ContactFooter.tsx';
@@ -31,6 +31,15 @@ export function AuthScreen({
   const [loading, setLoading] = useState(false);
 
   const logoTapRef = useRef<{ count: number; timer: number | null }>({ count: 0, timer: null });
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    return () => {
+      if (logoTapRef.current.timer !== null) {
+        window.clearTimeout(logoTapRef.current.timer);
+      }
+    };
+  }, []);
 
   function handleSecretLogoTap() {
     const state = logoTapRef.current;
@@ -41,16 +50,19 @@ export function AuthScreen({
     if (state.count >= 5) {
       state.count = 0;
       state.timer = null;
-      // Stay on the exact same password screen and just switch target to owner
+      // Switch to owner password mode after 5 taps on the logo
       setRoleTab('owner');
       setError('');
       setPin('');
+      window.setTimeout(() => {
+        inputRef.current?.focus();
+      }, 0);
       return;
     }
     state.timer = window.setTimeout(() => {
       state.count = 0;
       state.timer = null;
-    }, 3000);
+    }, 4000);
   }
 
   async function submitLogin(username: string, code: string) {
@@ -73,7 +85,7 @@ export function AuthScreen({
   }
 
   function pressDigit(d: string) {
-    const maxLen = roleTab === 'owner' ? 16 : 6;
+    const maxLen = roleTab === 'owner' ? 32 : 6;
     if (loading || pin.length >= maxLen) return;
     const next = pin + d;
     setPin(next);
@@ -99,25 +111,24 @@ export function AuthScreen({
     <div className="min-h-screen bg-[#F4F6FA] flex flex-col items-center justify-center p-4">
       <div className="w-full max-w-sm bg-white border border-slate-200 rounded-2xl p-6 space-y-5 shadow-sm">
         <div className="flex flex-col items-center gap-2 text-center">
-          <div
+          <button
+            type="button"
             onClick={handleSecretLogoTap}
-            role="presentation"
-            className="w-full max-w-[270px] flex flex-col items-center justify-center bg-white rounded-xl px-2 select-none cursor-default"
+            aria-label={resolvedBrand}
+            className="w-full max-w-[260px] flex items-center justify-center bg-white rounded-xl px-2 select-none cursor-default touch-manipulation focus:outline-none active:scale-[0.99] transition-transform"
           >
-            <div className="h-[58px] w-full flex items-center justify-center overflow-hidden">
-              <img
-                src={resolvedLogo}
-                alt={resolvedBrand}
-                draggable={false}
-                className="h-[88px] w-auto object-contain select-none"
-              />
-            </div>
-            <span className="text-base font-extrabold text-[#2E3A87] tracking-wide leading-none -mt-0.5" dir="ltr">
-              Al-Mohader
-            </span>
-          </div>
+            <img
+              src={resolvedLogo}
+              alt={resolvedBrand}
+              draggable={false}
+              className="h-[118px] w-auto max-w-full object-contain select-none pointer-events-none"
+            />
+          </button>
           {isOwnerMode && (
-            <h1 className="text-sm font-bold text-[#2E3A87] tracking-tight">مدير النظام</h1>
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#2E3A87]/10 border border-[#2E3A87]/25 text-[#2E3A87] text-xs font-extrabold">
+              <LockKeyhole className="w-3.5 h-3.5 shrink-0" />
+              <span>مدير النظام</span>
+            </div>
           )}
         </div>
 
@@ -161,6 +172,7 @@ export function AuthScreen({
 
           <div className="space-y-2">
             <input
+              ref={inputRef}
               type="text"
               name={isOwnerMode ? 'mc_access_owner_code' : 'mc_access_code_pin'}
               inputMode={isOwnerMode ? 'text' : 'numeric'}

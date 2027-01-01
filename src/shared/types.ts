@@ -652,7 +652,7 @@ export interface AppSettings {
   labelTemplate?: LabelTemplateConfig;
 }
 
-export const OFFICIAL_LOGO_PATH = '/ibn-sina-logo.jpg';
+export const OFFICIAL_LOGO_PATH = '/assets/aistudio/file_0000000074309210850d204a9a493c51_1591802f.png';
 
 export function normalizeWhatsappUrl(raw?: string): string {
   const s = String(raw || '').trim();

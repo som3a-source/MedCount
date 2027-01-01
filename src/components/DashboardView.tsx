@@ -87,7 +87,7 @@ export function DashboardView({ user, cycleInfo, onNavigate }: DashboardViewProp
           <div className="w-12 h-12 rounded-xl bg-slate-100 text-[#0B2447] flex items-center justify-center mx-auto mb-4">
             <FileSpreadsheet className="w-6 h-6" />
           </div>
-          <h2 className="text-xl font-bold text-[#0B2447] mb-2">ابدأ أول دورة جرد في MedCount Pro</h2>
+          <h2 className="text-xl font-bold text-[#0B2447] mb-2">ابدأ أول دورة جرد في Al-Mohader</h2>
           <p className="text-sm text-slate-600 max-w-lg mx-auto mb-6 leading-relaxed">
             ارفع ملف Excel أو CSV يحتوي على بيانات المخزون ليتم تقسيم الأصناف تلقائياً حسب مواقع التخزين وإطلاق دورة جرد متكاملة.
           </p>

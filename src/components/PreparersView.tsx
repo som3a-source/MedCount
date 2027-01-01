@@ -132,7 +132,7 @@ export function PreparersView({ user, logoUrl, companyName, onNotice }: Preparer
   const [annualRows, setAnnualRows] = useState<AnnualReportRow[]>([]);
 
   const effectiveLogo = logoUrl || OFFICIAL_LOGO_PATH;
-  const effectiveCompany = companyName || 'ibnsina pharma';
+  const effectiveCompany = companyName || 'Al-Mohader';
   const canEdit = user.role === 'owner' || Boolean(user.permissions?.preparers?.edit) || Boolean(user.permissions?.preparers?.add);
   const canDelete = user.role === 'owner' || Boolean(user.permissions?.preparers?.delete);
 

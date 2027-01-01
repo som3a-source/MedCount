@@ -63,7 +63,7 @@ interface OwnerStudioViewProps {
 }
 
 const THEMES: { id: AccentTheme; label: string; swatch: string }[] = [
-  { id: 'indigo', label: 'ابن سينا (أزرق ملكي)', swatch: '#2E3A87' },
+  { id: 'indigo', label: 'أزرق ملكي', swatch: '#2E3A87' },
   { id: 'blue', label: 'أزرق سماوي', swatch: '#0E7CC4' },
   { id: 'teal', label: 'تركوازي', swatch: '#0D9488' },
   { id: 'emerald', label: 'أخضر طبي', swatch: '#059669' },
@@ -540,7 +540,7 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
           </div>
           <div className="space-y-2">
             <div className="text-xs font-bold text-slate-800">
-              {draft.companyLogo ? 'شعار مخصص مرفوع' : 'الشعار الرسمي الافتراضي (ibnsina pharma)'}
+              {draft.companyLogo ? 'شعار مخصص مرفوع' : 'الشعار الافتراضي (Al-Mohader)'}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <input
