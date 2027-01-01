@@ -5,16 +5,20 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
+import android.util.Base64;
 import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
@@ -44,6 +48,9 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executor;
@@ -169,6 +176,75 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private class BlobDownloadBridge {
+        @JavascriptInterface
+        public void saveBase64File(String base64Data, String filename, String mimeType) {
+            if (base64Data == null || base64Data.trim().isEmpty()) return;
+            runOnUiThread(() -> {
+                try {
+                    String cleanName = (filename == null || filename.trim().isEmpty())
+                            ? ("almohader_" + System.currentTimeMillis() + ".xlsx")
+                            : filename.replaceAll("[\\\\/:*?\"<>|]", "_");
+                    String safeMime = (mimeType == null || mimeType.trim().isEmpty())
+                            ? "application/octet-stream"
+                            : mimeType;
+                    String payload = base64Data.contains(",")
+                            ? base64Data.substring(base64Data.indexOf(',') + 1)
+                            : base64Data;
+                    byte[] bytes = Base64.decode(payload, Base64.DEFAULT);
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        ContentValues values = new ContentValues();
+                        values.put(MediaStore.Downloads.DISPLAY_NAME, cleanName);
+                        values.put(MediaStore.Downloads.MIME_TYPE, safeMime);
+                        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                        Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                        if (uri != null) {
+                            try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                                if (os != null) {
+                                    os.write(bytes);
+                                    os.flush();
+                                }
+                            }
+                        }
+                    } else {
+                        File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                        if (!downloads.exists()) downloads.mkdirs();
+                        File outFile = new File(downloads, cleanName);
+                        try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                            fos.write(bytes);
+                            fos.flush();
+                        }
+                    }
+                    Toast.makeText(MainActivity.this, cleanName, Toast.LENGTH_SHORT).show();
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "تعذر حفظ الملف", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+    }
+
+    private void injectBlobDownloadInterceptor() {
+        if (webView == null) return;
+        String js = "(function(){"
+                + "if(window.__almohaderBlobHooked)return;window.__almohaderBlobHooked=true;"
+                + "document.addEventListener('click',function(e){"
+                + "var a=e.target&&e.target.closest?e.target.closest('a[download]'):null;"
+                + "if(!a||!a.href)return;"
+                + "if(a.href.indexOf('blob:')===0){"
+                + "e.preventDefault();var fn=a.getAttribute('download')||'export.xlsx';"
+                + "fetch(a.href).then(function(r){return r.blob();}).then(function(b){"
+                + "var fr=new FileReader();fr.onloadend=function(){"
+                + "if(window.AlMohaderDownloads){window.AlMohaderDownloads.saveBase64File(fr.result,fn,b.type||'application/octet-stream');}"
+                + "};fr.readAsDataURL(b);}).catch(function(){});"
+                + "}else if(a.href.indexOf('data:')===0){"
+                + "e.preventDefault();var fn2=a.getAttribute('download')||'export.dat';"
+                + "var m=a.href.match(/^data:([^;,]+)/);"
+                + "if(window.AlMohaderDownloads){window.AlMohaderDownloads.saveBase64File(a.href,fn2,m?m[1]:'application/octet-stream');}"
+                + "}},true);})();";
+        webView.evaluateJavascript(js, null);
+    }
+
     private void sendBiometricResult(String callbackId, boolean success, String errorMessage) {
         if (webView == null) return;
         String safeId = JSONObject.quote(callbackId == null ? "" : callbackId);
@@ -218,11 +294,13 @@ public class MainActivity extends AppCompatActivity {
         settings.setUseWideViewPort(true);
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
+        settings.setTextZoom(100);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
-        settings.setUserAgentString(settings.getUserAgentString() + " AlMohaderApp/2.4.4");
+        settings.setUserAgentString(settings.getUserAgentString() + " AlMohaderApp/2.4.5");
 
         webView.addJavascriptInterface(new BiometricBridge(this), "AlMohaderBiometric");
+        webView.addJavascriptInterface(new BlobDownloadBridge(), "AlMohaderDownloads");
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -261,6 +339,7 @@ public class MainActivity extends AppCompatActivity {
                 progressBar.setVisibility(View.GONE);
                 swipeRefresh.setRefreshing(false);
                 CookieManager.getInstance().flush();
+                injectBlobDownloadInterceptor();
                 if (!splashDismissed) {
                     startSplashReadyPoll();
                 }
@@ -268,7 +347,19 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && request.isForMainFrame()) {
+                    swipeRefresh.setRefreshing(false);
+                    progressBar.setVisibility(View.GONE);
+                    dismissSplashImmediate();
+                    webView.setVisibility(View.GONE);
+                    errorLayout.setVisibility(View.VISIBLE);
+                }
+            }
+
+            @SuppressWarnings("deprecation")
+            @Override
+            public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
                     swipeRefresh.setRefreshing(false);
                     progressBar.setVisibility(View.GONE);
                     dismissSplashImmediate();
@@ -334,6 +425,13 @@ public class MainActivity extends AppCompatActivity {
                             needed.toArray(new String[0]),
                             MEDIA_PERMISSION_REQUEST
                     );
+                }
+            }
+
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (pendingPermissionRequest == request) {
+                    pendingPermissionRequest = null;
                 }
             }
         });

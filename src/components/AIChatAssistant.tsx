@@ -46,7 +46,6 @@ interface ChatMessage {
 }
 
 const STORAGE_MESSAGES_KEY = 'almohader_ai_chat_messages_v2';
-const STORAGE_PREFS_KEY = 'almohader_ai_chat_prefs_v2';
 const STORAGE_LAUNCHER_POS_KEY = 'almohader_ai_launcher_pos_v1';
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
@@ -65,25 +64,77 @@ function loadSavedMessages(): ChatMessage[] {
   return [];
 }
 
-function detectMessageLang(text: string): 'en-US' | 'ar-EG' | 'ar-SA' {
+const STORAGE_PREFS_KEY = 'almohader_ai_chat_prefs_v3';
+
+type ChatVoiceGender = 'female' | 'male';
+type ChatVoiceAccent = 'egyptian' | 'arabic' | 'auto';
+
+interface ChatPrefs {
+  autoSpeak: boolean;
+  gender: ChatVoiceGender;
+  accent: ChatVoiceAccent;
+}
+
+function detectMessageLang(text: string, accent: ChatVoiceAccent = 'egyptian'): 'en-US' | 'ar-EG' | 'ar-SA' {
   const s = String(text || '');
   const ar = (s.match(/[\u0600-\u06FF]/g) || []).length;
   const lat = (s.match(/[A-Za-z]/g) || []).length;
-  if (lat > ar && lat >= 3) return 'en-US';
-  if (/(عايز|ازاي|إزاي|عامل|ايه|إيه|فين|بتاع|دلوقتي|كده|عشان|اللي|مش|ليه|ازيك|إزيك|تمام|خلاص|محتاج|قولي|هاتلي|شوفلي|اعمل|ظبط|حاضر|أقدر|تقدر)/.test(s)) {
-    return 'ar-EG';
-  }
-  return 'ar-SA';
+  if (lat > ar * 1.3 && lat >= 4) return 'en-US';
+  if (accent === 'arabic') return 'ar-SA';
+  return 'ar-EG';
 }
 
-function loadSavedPrefs(): { autoSpeak: boolean } {
+function detectVoicePrefChange(text: string): Partial<ChatPrefs> | null {
+  const s = String(text || '').toLowerCase();
+  const patch: Partial<ChatPrefs> = {};
+  if (/(صوت\s*(راجل|رجل|ذكر|شاب|ولد)|تتكلم\s*بصوت\s*(راجل|رجل)|male\s*voice|man\s*voice)/.test(s)) {
+    patch.gender = 'male';
+  } else if (/(صوت\s*(انث|أنث|بنت|ست|امرأ|امرا|سيده|سيدة|حريم)|تتكلمي\s*بصوت\s*(بنت|ست|انث|أنث)|female\s*voice|woman\s*voice)/.test(s)) {
+    patch.gender = 'female';
+  }
+  if (/(فصحى|عربي\s*فصيح|العربية\s*الفصحى|standard\s*arabic|formal\s*arabic)/.test(s)) {
+    patch.accent = 'arabic';
+  } else if (/(مصري|عامي[ةه]\s*مصري|اللهج[ةه]\s*المصري|بالمصري|egyptian)/.test(s)) {
+    patch.accent = 'egyptian';
+  }
+  return Object.keys(patch).length > 0 ? patch : null;
+}
+
+function pickPreferredBrowserVoice(
+  voices: SpeechSynthesisVoice[],
+  targetLang: 'en-US' | 'ar-EG' | 'ar-SA',
+  gender: ChatVoiceGender
+): SpeechSynthesisVoice | null {
+  if (!voices.length) return null;
+  const prefix = targetLang.slice(0, 2).toLowerCase();
+  const langMatches = voices.filter((v) => v.lang.toLowerCase().startsWith(prefix));
+  const pool = langMatches.length > 0 ? langMatches : voices;
+  const exactPool = pool.filter((v) => v.lang.toLowerCase().startsWith(targetLang.toLowerCase()));
+  const femaleRe = /(salma|hoda|laila|fatima|zariyah|amira|noura|amina|sana|reem|zira|samantha|aria|jenny|karen|susan|female|woman|kore|aoede)/i;
+  const maleRe = /(shakir|maged|tarik|hamdan|omar|bassel|hamed|naayf|david|mark|george|male|man|charon|fenrir|puck)/i;
+
+  const findByGender = (list: SpeechSynthesisVoice[]) => {
+    if (gender === 'female') {
+      return list.find((v) => femaleRe.test(v.name)) || list.find((v) => !maleRe.test(v.name)) || null;
+    }
+    return list.find((v) => maleRe.test(v.name)) || list.find((v) => !femaleRe.test(v.name)) || null;
+  };
+
+  return findByGender(exactPool) || findByGender(pool) || exactPool[0] || pool[0] || null;
+}
+
+function loadSavedPrefs(): ChatPrefs {
   try {
     const raw = localStorage.getItem(STORAGE_PREFS_KEY);
-    if (!raw) return { autoSpeak: false };
+    if (!raw) return { autoSpeak: false, gender: 'female', accent: 'egyptian' };
     const p = JSON.parse(raw);
-    return { autoSpeak: Boolean(p?.autoSpeak) };
+    return {
+      autoSpeak: Boolean(p?.autoSpeak),
+      gender: p?.gender === 'male' ? 'male' : 'female',
+      accent: p?.accent === 'arabic' ? 'arabic' : p?.accent === 'auto' ? 'auto' : 'egyptian',
+    };
   } catch {
-    return { autoSpeak: false };
+    return { autoSpeak: false, gender: 'female', accent: 'egyptian' };
   }
 }
 
@@ -385,7 +436,8 @@ export function AIChatPanel({
           done();
           return;
         }
-        const targetLang = detectMessageLang(text);
+        const curPrefs = prefsRef.current;
+        const targetLang = detectMessageLang(text, curPrefs.accent);
         const clean = text.replace(/```[\s\S]*?```/g, '').replace(/[*`#]/g, '').trim().slice(0, 700);
         if (!clean) {
           done();
@@ -398,12 +450,9 @@ export function AIChatPanel({
           }
           const utter = new SpeechSynthesisUtterance(clean);
           utter.lang = targetLang;
-          const voices = window.speechSynthesis.getVoices();
-          const langPrefix = targetLang.slice(0, 2).toLowerCase();
-          const matched = voices.filter((v) => v.lang.toLowerCase().startsWith(langPrefix));
-          const exact = matched.filter((v) => v.lang.toLowerCase().startsWith(targetLang.toLowerCase()));
-          utter.voice = exact[0] || matched[0] || null;
-          utter.rate = 1.05;
+          utter.voice = pickPreferredBrowserVoice(window.speechSynthesis.getVoices(), targetLang, curPrefs.gender);
+          utter.rate = 1.04;
+          utter.pitch = curPrefs.gender === 'female' ? 1.08 : 0.96;
           utter.onend = done;
           utter.onerror = done;
           window.speechSynthesis.cancel();
@@ -424,10 +473,11 @@ export function AIChatPanel({
         }
       };
 
-      const detectedLang = detectMessageLang(text);
+      const curPrefs = prefsRef.current;
+      const detectedLang = detectMessageLang(text, curPrefs.accent);
       const ctrl = new AbortController();
       ttsAbortRef.current = ctrl;
-      const timer = window.setTimeout(() => ctrl.abort(), 4500);
+      const timer = window.setTimeout(() => ctrl.abort(), 8500);
       const token = getAuthToken();
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
@@ -440,7 +490,12 @@ export function AIChatPanel({
         headers,
         credentials: 'include',
         signal: ctrl.signal,
-        body: JSON.stringify({ text, accent: 'auto', lang: detectedLang }),
+        body: JSON.stringify({
+          text,
+          gender: curPrefs.gender,
+          accent: curPrefs.accent,
+          lang: detectedLang,
+        }),
       })
         .then(async (resp) => {
           window.clearTimeout(timer);
@@ -520,6 +575,14 @@ export function AIChatPanel({
     }));
     setMessages((prev) => [...prev, userMsg, placeholderMsg]);
 
+    const prefPatch = detectVoicePrefChange(clean);
+    let activePrefs = prefsRef.current;
+    if (prefPatch) {
+      activePrefs = { ...activePrefs, ...prefPatch };
+      prefsRef.current = activePrefs;
+      setPrefs(activePrefs);
+    }
+
     let accumulated = '';
     try {
       const token = getAuthToken();
@@ -541,7 +604,8 @@ export function AIChatPanel({
         body: JSON.stringify({
           messages: historyForApi,
           attachments: [],
-          accent: 'auto',
+          gender: activePrefs.gender,
+          accent: activePrefs.accent,
           systemContext,
           voiceMode: true,
         }),
@@ -767,7 +831,10 @@ export function AIChatPanel({
       setCallSeconds((s) => s + 1);
     }, 1000);
 
-    const greeting = 'أهلاً بيك، أنا مساعدك الشخصي، أقدر أساعدك إزاي؟';
+    const greeting =
+      prefsRef.current.gender === 'male'
+        ? 'أهلاً بيك، أنا مساعدك الشخصي، أقدر أساعدك إزاي؟'
+        : 'أهلاً بيك، أنا مساعدتك الشخصية، أقدر أساعدك إزاي؟';
     setCallReplyText(greeting);
     setMessages((prev) => [
       ...prev,
@@ -824,7 +891,8 @@ export function AIChatPanel({
       setSpeakingId(null);
       return;
     }
-    const targetLang = detectMessageLang(text);
+    const curPrefs = prefsRef.current;
+    const targetLang = detectMessageLang(text, curPrefs.accent);
     const clean = text
       .replace(/```[\s\S]*?```/g, targetLang.startsWith('en') ? ' Code is shown on screen. ' : ' تم عرض الكود على الشاشة. ')
       .replace(/[*`#]/g, '')
@@ -833,12 +901,9 @@ export function AIChatPanel({
     const runSpeak = () => {
       const utter = new SpeechSynthesisUtterance(clean);
       utter.lang = targetLang;
-      const voices = window.speechSynthesis.getVoices();
-      const langPrefix = targetLang.slice(0, 2).toLowerCase();
-      const matched = voices.filter((v) => v.lang.toLowerCase().startsWith(langPrefix));
-      const exact = matched.filter((v) => v.lang.toLowerCase().startsWith(targetLang.toLowerCase()));
-      utter.voice = exact[0] || matched[0] || null;
-      utter.rate = 1.06;
+      utter.voice = pickPreferredBrowserVoice(window.speechSynthesis.getVoices(), targetLang, curPrefs.gender);
+      utter.rate = 1.04;
+      utter.pitch = curPrefs.gender === 'female' ? 1.08 : 0.96;
       utter.onend = () => setSpeakingId(null);
       utter.onerror = () => setSpeakingId(null);
       setSpeakingId(msgId);
@@ -870,11 +935,11 @@ export function AIChatPanel({
     stopSpeaking();
     setSpeakingId(msg.id);
 
-    const detectedLang = detectMessageLang(msg.text);
-    // Fast server TTS with 4.5s timeout -> seamless instant browser fallback if slow/unavailable
+    const curPrefs = prefsRef.current;
+    const detectedLang = detectMessageLang(msg.text, curPrefs.accent);
     const ctrl = new AbortController();
     ttsAbortRef.current = ctrl;
-    const timer = setTimeout(() => ctrl.abort(), 4500);
+    const timer = setTimeout(() => ctrl.abort(), 8500);
     try {
       const token = getAuthToken();
       const headers: Record<string, string> = {
@@ -890,7 +955,8 @@ export function AIChatPanel({
         signal: ctrl.signal,
         body: JSON.stringify({
           text: msg.text,
-          accent: 'auto',
+          gender: curPrefs.gender,
+          accent: curPrefs.accent,
           lang: detectedLang,
         }),
       });
@@ -1069,7 +1135,7 @@ export function AIChatPanel({
           const res = await apiPost<{ text: string }>('/api/ai/transcribe', {
             dataBase64: dataUrl,
             mimeType: blob.type || 'audio/webm',
-            accent: 'auto',
+            accent: prefsRef.current.accent,
           });
           if (res.text) {
             setInput((prev) => `${prev ? prev.trim() + ' ' : ''}${res.text.trim()}`);
@@ -1119,6 +1185,14 @@ export function AIChatPanel({
     setSending(true);
     setVoiceNotice('');
 
+    const prefPatch = detectVoicePrefChange(text);
+    let activePrefs = prefsRef.current;
+    if (prefPatch) {
+      activePrefs = { ...activePrefs, ...prefPatch };
+      prefsRef.current = activePrefs;
+      setPrefs(activePrefs);
+    }
+
     try {
       const token = getAuthToken();
       const headers: Record<string, string> = {
@@ -1144,13 +1218,14 @@ export function AIChatPanel({
             dataBase64: a.dataBase64,
             textContent: a.textContent,
           })),
-          accent: 'auto',
+          gender: activePrefs.gender,
+          accent: activePrefs.accent,
           systemContext,
         }),
       });
 
       if (!resp.ok || !resp.body) {
-        throw new Error('تعذر الاتصال بمساعد المحضر.');
+        throw new Error('تعذر الاتصال حالياً.');
       }
 
       const reader = resp.body.getReader();

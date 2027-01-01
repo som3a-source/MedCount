@@ -1797,12 +1797,13 @@ app.get('/api/ai/drug-image', async (req: Request, res: Response) => {
 app.post('/api/ai/chat/stream', requireAuth, async (req: AuthedRequest, res: Response) => {
   const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
   const attachments = Array.isArray(req.body?.attachments) ? req.body.attachments : [];
+  const gender = req.body?.gender === 'male' ? 'male' : 'female';
   const accent =
-    req.body?.accent === 'egyptian'
-      ? 'egyptian'
-      : req.body?.accent === 'arabic'
-        ? 'arabic'
-        : 'auto';
+    req.body?.accent === 'arabic'
+      ? 'arabic'
+      : req.body?.accent === 'auto'
+        ? 'auto'
+        : 'egyptian';
   const systemContext =
     typeof req.body?.systemContext === 'string' ? req.body.systemContext.slice(0, 400) : '';
   const voiceMode = Boolean(req.body?.voiceMode);
@@ -1821,7 +1822,7 @@ app.post('/api/ai/chat/stream', requireAuth, async (req: AuthedRequest, res: Res
 
   try {
     const result = await streamGeneralAIChat(
-      { messages, attachments, accent, systemContext, voiceMode },
+      { messages, attachments, accent, gender, systemContext, voiceMode },
       (delta) => sendEvent('delta', { text: delta })
     );
     sendEvent('done', { reply: result.reply, model: result.model });
@@ -1840,16 +1841,17 @@ app.post('/api/ai/chat', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
     const attachments = Array.isArray(req.body?.attachments) ? req.body.attachments : [];
+    const gender = req.body?.gender === 'male' ? 'male' : 'female';
     const accent =
-      req.body?.accent === 'egyptian'
-        ? 'egyptian'
-        : req.body?.accent === 'arabic'
-          ? 'arabic'
-          : 'auto';
+      req.body?.accent === 'arabic'
+        ? 'arabic'
+        : req.body?.accent === 'auto'
+          ? 'auto'
+          : 'egyptian';
     const systemContext =
       typeof req.body?.systemContext === 'string' ? req.body.systemContext.slice(0, 500) : '';
     const voiceMode = Boolean(req.body?.voiceMode);
-    const result = await runGeneralAIChat({ messages, attachments, accent, systemContext, voiceMode });
+    const result = await runGeneralAIChat({ messages, attachments, accent, gender, systemContext, voiceMode });
     res.json(result);
   } catch (err) {
     if (err instanceof AIServiceError) {
@@ -1863,14 +1865,14 @@ app.post('/api/ai/chat', requireAuth, async (req: AuthedRequest, res) => {
 app.post('/api/ai/tts', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const text = String(req.body?.text || '');
-    const gender = req.body?.gender === 'female' ? 'female' : 'male';
+    const gender = req.body?.gender === 'male' ? 'male' : 'female';
     const lang = typeof req.body?.lang === 'string' ? req.body.lang : undefined;
     const accent =
-      req.body?.accent === 'egyptian'
-        ? 'egyptian'
-        : req.body?.accent === 'arabic'
-          ? 'arabic'
-          : 'auto';
+      req.body?.accent === 'arabic'
+        ? 'arabic'
+        : req.body?.accent === 'auto'
+          ? 'auto'
+          : 'egyptian';
     const result = await synthesizeAISpeech({ text, gender, accent, lang });
     res.json(result);
   } catch (err) {
@@ -1887,11 +1889,11 @@ app.post('/api/ai/transcribe', requireAuth, async (req: AuthedRequest, res) => {
     const dataBase64 = String(req.body?.dataBase64 || '');
     const mimeType = String(req.body?.mimeType || 'audio/webm');
     const accent =
-      req.body?.accent === 'egyptian'
-        ? 'egyptian'
-        : req.body?.accent === 'arabic'
-          ? 'arabic'
-          : 'auto';
+      req.body?.accent === 'arabic'
+        ? 'arabic'
+        : req.body?.accent === 'auto'
+          ? 'auto'
+          : 'egyptian';
     const result = await transcribeAIAudio({ dataBase64, mimeType, accent });
     res.json(result);
   } catch (err) {

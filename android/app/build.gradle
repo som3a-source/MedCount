@@ -8,10 +8,11 @@ android {
 
     defaultConfig {
         applicationId "com.almohader.warehouse"
-        minSdk 24
+        minSdk 21
         targetSdk 34
-        versionCode 3
-        versionName "2.4.4"
+        multiDexEnabled true
+        versionCode 4
+        versionName "2.4.5"
     }
 
     buildTypes {
@@ -34,6 +35,7 @@ android {
 dependencies {
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'androidx.core:core:1.13.1'
+    implementation 'androidx.multidex:multidex:2.0.1'
     implementation 'androidx.swiperefreshlayout:swiperefreshlayout:1.1.0'
     implementation 'androidx.biometric:biometric:1.1.0'
     implementation 'com.google.android.material:material:1.12.0'
