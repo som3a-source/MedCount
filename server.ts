@@ -5755,6 +5755,40 @@ app.put('/api/expiry/print-config', requireAuth, (req: AuthedRequest, res) => {
   }
 });
 
+app.get('/api/settings/diagnostics-labels', requireAuth, (_req: AuthedRequest, res) => {
+  try {
+    const row = db
+      .prepare("SELECT value FROM app_settings WHERE key = 'diagnostics_labels'")
+      .get() as { value?: string } | undefined;
+    const labels = row?.value ? JSON.parse(row.value) : null;
+    res.json({ labels });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.put('/api/settings/diagnostics-labels', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const raw = req.body?.labels ?? req.body;
+    if (!raw || typeof raw !== 'object') {
+      res.status(400).json({ error: 'بيانات المسميات غير صالحة' });
+      return;
+    }
+    const allowed = ['multiStock', 'stageItems', 'holdItems', 'multiShelf', 'noLocation', 'similarInLine'];
+    const clean: Record<string, string> = {};
+    for (const k of allowed) {
+      const val = String((raw as Record<string, unknown>)[k] ?? '').trim().slice(0, 60);
+      if (val) clean[k] = val;
+    }
+    db.prepare(
+      "INSERT INTO app_settings(key, value) VALUES('diagnostics_labels', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    ).run(JSON.stringify(clean));
+    res.json({ ok: true, labels: clean });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
 app.get('/api/expiry/uploads/:id/export', requireAuth, (req: AuthedRequest, res) => {
   try {
     const id = Number(req.params.id);

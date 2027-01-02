@@ -6,14 +6,52 @@ import {
   FileSpreadsheet,
   Layers,
   PackageX,
+  Pencil,
   RefreshCw,
+  RotateCcw,
+  Save,
   Search,
   ShieldAlert,
+  X,
 } from 'lucide-react';
 import type { CycleInfo, UploadDiagnostics } from '../shared/types.ts';
-import { apiFetch, formatNum, getAuthToken } from '../lib/api.ts';
+import { apiFetch, apiPut, formatNum, getAuthToken } from '../lib/api.ts';
 
 export type DiagTab = 'multiShelf' | 'multiStock' | 'stageItems' | 'holdItems' | 'noLocation' | 'similarInLine';
+
+type DiagLabelsMap = Record<DiagTab, string>;
+
+const DIAG_LABELS_KEY = 'almohader_diag_labels_v1';
+
+const DEFAULT_DIAG_LABELS: DiagLabelsMap = {
+  multiStock: 'تعدد الاستوك',
+  stageItems: 'Stage غير مسكن',
+  holdItems: 'هولد PICKTO/ROT',
+  multiShelf: 'تعدد الشلف',
+  noLocation: 'بدون لوكيشن',
+  similarInLine: 'متشابه باللاين',
+};
+
+function mergeDiagLabels(raw: unknown): DiagLabelsMap {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_DIAG_LABELS };
+  const obj = raw as Record<string, unknown>;
+  const out: DiagLabelsMap = { ...DEFAULT_DIAG_LABELS };
+  (Object.keys(DEFAULT_DIAG_LABELS) as DiagTab[]).forEach((k) => {
+    const v = String(obj[k] ?? '').trim();
+    if (v) out[k] = v.slice(0, 60);
+  });
+  return out;
+}
+
+function loadCachedDiagLabels(): DiagLabelsMap {
+  try {
+    const saved = window.localStorage.getItem(DIAG_LABELS_KEY);
+    if (!saved) return { ...DEFAULT_DIAG_LABELS };
+    return mergeDiagLabels(JSON.parse(saved));
+  } catch {
+    return { ...DEFAULT_DIAG_LABELS };
+  }
+}
 
 async function exportDiagnosticsExcel(
   diag: UploadDiagnostics,
@@ -186,12 +224,56 @@ export function FileDiagnosticsPanel({
   const [diagTab, setDiagTab] = useState<DiagTab | null>(() => (defaultOpen ? pickInitialTab(diagnostics) : null));
   const [filter, setFilter] = useState('');
   const [exporting, setExporting] = useState(false);
+  const [labels, setLabels] = useState<DiagLabelsMap>(() => loadCachedDiagLabels());
+  const [draftLabels, setDraftLabels] = useState<DiagLabelsMap>(() => loadCachedDiagLabels());
+  const [showLabelEditor, setShowLabelEditor] = useState(false);
+  const [savingLabels, setSavingLabels] = useState(false);
 
   useEffect(() => {
     if (defaultOpen) {
       setDiagTab((cur) => cur ?? pickInitialTab(diagnostics));
     }
   }, [diagnostics, defaultOpen]);
+
+  useEffect(() => {
+    let alive = true;
+    apiFetch<{ labels?: unknown }>('/api/settings/diagnostics-labels')
+      .then((res) => {
+        if (!alive || !res?.labels) return;
+        const merged = mergeDiagLabels(res.labels);
+        setLabels(merged);
+        setDraftLabels(merged);
+        try {
+          window.localStorage.setItem(DIAG_LABELS_KEY, JSON.stringify(merged));
+        } catch {
+          // ignore
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  async function saveCustomLabels(next: DiagLabelsMap) {
+    const clean = mergeDiagLabels(next);
+    setSavingLabels(true);
+    setLabels(clean);
+    setDraftLabels(clean);
+    try {
+      window.localStorage.setItem(DIAG_LABELS_KEY, JSON.stringify(clean));
+    } catch {
+      // ignore
+    }
+    try {
+      await apiPut('/api/settings/diagnostics-labels', { labels: clean });
+    } catch {
+      // keep local copy if offline
+    } finally {
+      setSavingLabels(false);
+      setShowLabelEditor(false);
+    }
+  }
 
   const q = filter.trim().toLowerCase();
 
@@ -288,12 +370,26 @@ export function FileDiagnosticsPanel({
 
   return (
     <div className="space-y-3">
+      <div className="flex items-center justify-end">
+        <button
+          type="button"
+          onClick={() => {
+            setDraftLabels({ ...labels });
+            setShowLabelEditor(true);
+          }}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-bold text-slate-700 cursor-pointer"
+        >
+          <Pencil className="w-3 h-3 text-[#2E3A87]" />
+          <span>تعديل المسميات</span>
+        </button>
+      </div>
+
       <div className="grid grid-cols-3 lg:grid-cols-6 gap-2">
         {(
           [
             {
               id: 'multiStock',
-              label: 'تعدد الاستوك',
+              label: labels.multiStock,
               count: diagnostics.multiStockCount,
               icon: Boxes,
               activeCls: 'border-amber-600 bg-amber-50 text-amber-900 ring-2 ring-amber-500/20',
@@ -301,7 +397,7 @@ export function FileDiagnosticsPanel({
             },
             {
               id: 'stageItems',
-              label: 'Stage غير مسكن',
+              label: labels.stageItems,
               count: diagnostics.stageCount || 0,
               icon: PackageX,
               activeCls: 'border-indigo-600 bg-indigo-50 text-indigo-900 ring-2 ring-indigo-500/20',
@@ -309,7 +405,7 @@ export function FileDiagnosticsPanel({
             },
             {
               id: 'holdItems',
-              label: 'هولد PICKTO/ROT',
+              label: labels.holdItems,
               count: diagnostics.holdCount || 0,
               icon: ShieldAlert,
               activeCls: 'border-purple-600 bg-purple-50 text-purple-900 ring-2 ring-purple-500/20',
@@ -317,7 +413,7 @@ export function FileDiagnosticsPanel({
             },
             {
               id: 'multiShelf',
-              label: 'تعدد الشلف',
+              label: labels.multiShelf,
               count: diagnostics.multiShelfCount,
               icon: Layers,
               activeCls: 'border-teal-600 bg-teal-50 text-teal-900 ring-2 ring-teal-500/20',
@@ -325,7 +421,7 @@ export function FileDiagnosticsPanel({
             },
             {
               id: 'noLocation',
-              label: 'بدون لوكيشن',
+              label: labels.noLocation,
               count: diagnostics.noLocationCount,
               icon: MapPinOffIcon,
               activeCls: 'border-rose-600 bg-rose-50 text-rose-900 ring-2 ring-rose-500/20',
@@ -333,7 +429,7 @@ export function FileDiagnosticsPanel({
             },
             {
               id: 'similarInLine',
-              label: 'متشابه باللاين',
+              label: labels.similarInLine,
               count: diagnostics.similarInLineCount,
               icon: CopyCheck,
               activeCls: 'border-[#2E3A87] bg-[#E8EBF7] text-[#1E2761] ring-2 ring-[#2E3A87]/20',
@@ -349,7 +445,7 @@ export function FileDiagnosticsPanel({
               key={card.id}
               type="button"
               onClick={() => setDiagTab((cur) => (cur === card.id ? null : card.id))}
-              className={`p-2 rounded-xl border text-right transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
+              className={`px-2 py-2.5 rounded-xl border text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-1 min-h-[68px] ${
                 isSelected
                   ? card.activeCls
                   : hasItems
@@ -357,33 +453,97 @@ export function FileDiagnosticsPanel({
                     : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
               }`}
             >
-              <div className="min-w-0">
-                <div className="text-[10px] font-bold truncate">{card.label}</div>
-                <div className="text-base font-extrabold tabular-nums ltr-code leading-tight mt-0.5">
-                  {formatNum(card.count, 0)}
-                </div>
+              <div className="flex items-center justify-center gap-1 max-w-full">
+                <Icon className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                <span className="text-[10px] font-bold leading-tight text-center break-words line-clamp-2">
+                  {card.label}
+                </span>
               </div>
-              <Icon className="w-4 h-4 shrink-0 opacity-80 hidden sm:block" />
+              <div className="text-base font-extrabold tabular-nums ltr-code leading-none text-center">
+                {formatNum(card.count, 0)}
+              </div>
             </button>
           );
         })}
       </div>
+
+      {showLabelEditor && (
+        <div
+          className="fixed inset-0 z-[85] bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-3"
+          onClick={() => setShowLabelEditor(false)}
+        >
+          <div
+            className="w-full max-w-sm bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-3.5 py-2.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <Pencil className="w-3.5 h-3.5 text-[#2E3A87]" />
+                <h3 className="text-xs font-extrabold text-slate-900">تعديل مسميات بطاقات التحليل</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLabelEditor(false)}
+                className="p-1 rounded-lg text-slate-500 hover:bg-slate-200/70 cursor-pointer"
+                aria-label="إغلاق"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-3 space-y-2">
+              {(Object.keys(DEFAULT_DIAG_LABELS) as DiagTab[]).map((k) => (
+                <label key={k} className="block">
+                  <span className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                    {DEFAULT_DIAG_LABELS[k]}
+                  </span>
+                  <input
+                    type="text"
+                    value={draftLabels[k]}
+                    maxLength={60}
+                    onChange={(e) => setDraftLabels((prev) => ({ ...prev, [k]: e.target.value }))}
+                    className="w-full h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-900 focus:outline-none focus:border-[#2E3A87]"
+                  />
+                </label>
+              ))}
+              <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setDraftLabels({ ...DEFAULT_DIAG_LABELS })}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-bold text-slate-700 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>الافتراضي</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={savingLabels}
+                  onClick={() => void saveCustomLabels(draftLabels)}
+                  className="inline-flex items-center gap-1 px-4 py-1.5 rounded-lg bg-[#2E3A87] hover:bg-[#222C6B] text-white text-[11px] font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>حفظ</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {diagTab && (
         <div className="border border-slate-200 rounded-xl bg-white overflow-hidden">
           <div className="px-3 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-bold text-slate-900">
               {diagTab === 'multiShelf'
-                ? `أكثر من لوكيشن شلف (${formatNum(diagnostics.multiShelfCount, 0)})`
+                ? `${labels.multiShelf} (${formatNum(diagnostics.multiShelfCount, 0)})`
                 : diagTab === 'multiStock'
-                  ? `أكثر من لوكيشن استوك (${formatNum(diagnostics.multiStockCount, 0)})`
+                  ? `${labels.multiStock} (${formatNum(diagnostics.multiStockCount, 0)})`
                   : diagTab === 'stageItems'
-                    ? `أصناف Stage غير مسكنة بالشلف (${formatNum(diagnostics.stageCount || 0, 0)})`
+                    ? `${labels.stageItems} (${formatNum(diagnostics.stageCount || 0, 0)})`
                     : diagTab === 'holdItems'
-                      ? `أصناف على الهولد PICKTO / ROT (${formatNum(diagnostics.holdCount || 0, 0)})`
+                      ? `${labels.holdItems} (${formatNum(diagnostics.holdCount || 0, 0)})`
                       : diagTab === 'noLocation'
-                        ? `أصناف بدون لوكيشن (${formatNum(diagnostics.noLocationCount, 0)})`
-                        : `أسماء متشابهة داخل اللاين (${formatNum(diagnostics.similarInLineCount, 0)})`}
+                        ? `${labels.noLocation} (${formatNum(diagnostics.noLocationCount, 0)})`
+                        : `${labels.similarInLine} (${formatNum(diagnostics.similarInLineCount, 0)})`}
             </span>
             <div className="flex items-center gap-2">
               <div className="relative">

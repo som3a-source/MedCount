@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   Printer,
   FileSpreadsheet,
@@ -290,6 +291,7 @@ export function PaperManualView({
   const printContainerRef = useRef<HTMLDivElement>(null);
   const [fitScale, setFitScale] = useState(1);
   const [measuredH, setMeasuredH] = useState(620);
+  const [previewMode, setPreviewMode] = useState<'fill' | 'fit'>('fill');
 
   const previewBaseW = orientation === 'landscape' ? 880 : 700;
 
@@ -297,8 +299,14 @@ export function PaperManualView({
     if (!printData) return;
     const measure = () => {
       const wrapW = previewWrapRef.current?.clientWidth || window.innerWidth;
-      const availW = Math.max(260, wrapW - 16);
-      setFitScale(Math.min(1, availW / previewBaseW));
+      const availW = Math.max(280, wrapW - 10);
+      const fitRatio = availW / previewBaseW;
+      if (previewMode === 'fill') {
+        const minReadable = availW < 640 ? 0.78 : 1;
+        setFitScale(Math.max(minReadable, Math.min(1.42, fitRatio)));
+      } else {
+        setFitScale(Math.min(1.35, fitRatio));
+      }
       const h = sheetMeasureRef.current?.offsetHeight || 0;
       if (h > 80) setMeasuredH(h);
     };
@@ -316,7 +324,7 @@ export function PaperManualView({
       window.removeEventListener('resize', measure);
       if (ro) ro.disconnect();
     };
-  }, [printData, orientation, pageIdx, previewBaseW, printTemplate]);
+  }, [printData, orientation, pageIdx, previewBaseW, printTemplate, previewMode]);
 
   // Upload actual paper counts Excel state
   const fileRef = useRef<HTMLInputElement>(null);
@@ -405,26 +413,25 @@ export function PaperManualView({
   }
 
   function triggerPrint(from: number, to: number) {
-    setPrintSlice({ from, to });
-    window.setTimeout(() => {
-      window.requestAnimationFrame(() => {
-        const container = printContainerRef.current;
-        const nodes = container
-          ? (Array.from(container.querySelectorAll('.print-sheet')) as HTMLElement[])
-          : [];
-        const docTitle = `Al-Mohader_${cycleInfo.cycle.ref}_${from + 1}-${to}`;
-        const ok = printElementsFromHtml(nodes, {
-          title: docTitle,
-          orientation,
-          paperSize: 'A4',
-          marginMm: 6,
-        });
-        if (!ok) {
-          onNotice({ type: 'err', text: 'تعذر تجهيز الطباعة' });
-        }
-        window.setTimeout(() => setPrintSlice(null), 1200);
-      });
-    }, 180);
+    // Synchronously flush all target sheets so window.print() stays inside the click gesture
+    flushSync(() => {
+      setPrintSlice({ from, to });
+    });
+    const container = printContainerRef.current;
+    const nodes = container
+      ? (Array.from(container.querySelectorAll('.print-sheet')) as HTMLElement[])
+      : [];
+    const docTitle = `Al-Mohader_${cycleInfo.cycle.ref}_${from + 1}-${to}`;
+    const ok = printElementsFromHtml(nodes, {
+      title: docTitle,
+      orientation,
+      paperSize: 'A4',
+      marginMm: 6,
+    });
+    if (!ok) {
+      onNotice({ type: 'err', text: 'تعذر تجهيز الطباعة' });
+    }
+    window.setTimeout(() => setPrintSlice(null), 1500);
   }
 
   async function handlePaperFileChange(file: File | undefined) {
@@ -1142,28 +1149,28 @@ export function PaperManualView({
 
         {/* Clean Organized Top Bar */}
         <div className="no-print sticky top-0 z-20 bg-white border-b border-slate-300 shadow-xs">
-          <div className="px-3 lg:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="px-2 lg:px-5 py-1.5 flex flex-wrap items-center justify-between gap-1.5">
             {/* Start: Close + Summary + Settings Popup Trigger */}
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setPrintData(null)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 cursor-pointer whitespace-nowrap"
               >
-                <ArrowRight className="w-4 h-4" />
+                <ArrowRight className="w-3.5 h-3.5" />
                 <span>إغلاق</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setShowSettingsModal(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#2E3A87]/35 bg-[#E8EBF7] hover:bg-[#DDE3F5] text-xs font-bold text-[#1E2761] cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#2E3A87]/35 bg-[#E8EBF7] hover:bg-[#DDE3F5] text-xs font-bold text-[#1E2761] cursor-pointer whitespace-nowrap"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
                 <span>إعدادات الورقة</span>
               </button>
 
-              <span className="text-xs font-bold text-slate-800 tabular-nums whitespace-nowrap px-2 py-1 rounded-lg bg-slate-100 border border-slate-200">
+              <span className="text-[11px] font-bold text-slate-800 tabular-nums whitespace-nowrap px-2 py-1 rounded-lg bg-slate-100 border border-slate-200">
                 <span className="ltr-code">{totalPages}</span> ورقة ·{' '}
                 <span className="ltr-code">{printData.totalItems ?? 0}</span> صنف
               </span>
@@ -1175,7 +1182,7 @@ export function PaperManualView({
                 <button
                   type="button"
                   onClick={() => setOrientation('landscape')}
-                  className={`px-2.5 py-1.5 rounded text-xs font-bold cursor-pointer whitespace-nowrap ${
+                  className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer whitespace-nowrap ${
                     orientation === 'landscape' ? 'bg-white text-[#2E3A87] shadow-xs' : 'text-slate-600'
                   }`}
                 >
@@ -1184,7 +1191,7 @@ export function PaperManualView({
                 <button
                   type="button"
                   onClick={() => setOrientation('portrait')}
-                  className={`px-2.5 py-1.5 rounded text-xs font-bold cursor-pointer whitespace-nowrap ${
+                  className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer whitespace-nowrap ${
                     orientation === 'portrait' ? 'bg-white text-[#2E3A87] shadow-xs' : 'text-slate-600'
                   }`}
                 >
@@ -1192,11 +1199,26 @@ export function PaperManualView({
                 </button>
               </div>
 
-              <div className="flex items-center gap-1 bg-slate-100 rounded-lg border border-slate-200 px-1 py-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewMode((m) => (m === 'fill' ? 'fit' : 'fill'));
+                  setZoom(100);
+                }}
+                className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer whitespace-nowrap ${
+                  previewMode === 'fill'
+                    ? 'border-[#2E3A87] bg-[#E8EBF7] text-[#1E2761]'
+                    : 'border-slate-300 bg-white text-slate-700'
+                }`}
+              >
+                {previewMode === 'fill' ? 'احتواء' : 'ملء الشاشة'}
+              </button>
+
+              <div className="flex items-center gap-0.5 bg-slate-100 rounded-lg border border-slate-200 px-1 py-0.5">
                 <button
                   type="button"
-                  onClick={() => setZoom((z) => Math.max(60, z - 15))}
-                  className="p-1.5 text-slate-700 hover:bg-white rounded cursor-pointer"
+                  onClick={() => setZoom((z) => Math.max(40, z - 15))}
+                  className="p-1 text-slate-700 hover:bg-white rounded cursor-pointer"
                   title="تصغير"
                 >
                   <ZoomOut className="w-3.5 h-3.5" />
@@ -1205,14 +1227,14 @@ export function PaperManualView({
                   type="button"
                   onClick={() => setZoom(100)}
                   title="ملاءمة تلقائية للشاشة"
-                  className="ltr-code text-xs font-mono font-bold text-slate-800 min-w-[38px] text-center cursor-pointer"
+                  className="ltr-code text-[11px] font-mono font-bold text-slate-800 min-w-[34px] text-center cursor-pointer"
                 >
                   {zoom}%
                 </button>
                 <button
                   type="button"
-                  onClick={() => setZoom((z) => Math.min(150, z + 15))}
-                  className="p-1.5 text-slate-700 hover:bg-white rounded cursor-pointer"
+                  onClick={() => setZoom((z) => Math.min(200, z + 15))}
+                  className="p-1 text-slate-700 hover:bg-white rounded cursor-pointer"
                   title="تكبير"
                 >
                   <ZoomIn className="w-3.5 h-3.5" />
@@ -1344,13 +1366,14 @@ export function PaperManualView({
           </div>
         </div>
 
-        {/* Single Active Sheet on Screen (Auto-Fits Mobile Width Without Horizontal Overflow) */}
+        {/* Single Active Sheet on Screen (Large Readable Fill Mode by Default) */}
         <div
           ref={previewWrapRef}
           dir="ltr"
-          className="no-print py-3 px-2 flex justify-center overflow-x-auto"
+          className="no-print py-2 px-1 sm:px-3 overflow-auto"
         >
           <div
+            className="mx-auto"
             style={{
               width: `${Math.round(previewBaseW * effectiveScale)}px`,
               height: `${Math.round(measuredH * effectiveScale)}px`,

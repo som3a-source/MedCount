@@ -631,6 +631,7 @@ export function ExpiryAnalysisView({ user, logoUrl, companyName = 'Al-Mohader', 
   const sheetMeasureRef = useRef<HTMLDivElement>(null);
   const [fitScale, setFitScale] = useState(1);
   const [measuredH, setMeasuredH] = useState(520);
+  const [previewMode, setPreviewMode] = useState<'fill' | 'fit'>('fill');
 
   const previewBaseW = printCfg.orientation === 'landscape' ? 960 : 700;
 
@@ -638,19 +639,32 @@ export function ExpiryAnalysisView({ user, logoUrl, companyName = 'Al-Mohader', 
     if (!showPrintModal) return;
     const measure = () => {
       const wrapW = previewWrapRef.current?.clientWidth || window.innerWidth;
-      const availW = Math.max(260, wrapW - 20);
-      setFitScale(Math.min(1, availW / previewBaseW));
+      const availW = Math.max(280, wrapW - 10);
+      const fitRatio = availW / previewBaseW;
+      if (previewMode === 'fill') {
+        const minReadable = availW < 640 ? 0.8 : 1;
+        setFitScale(Math.max(minReadable, Math.min(1.45, fitRatio)));
+      } else {
+        setFitScale(Math.min(1.35, fitRatio));
+      }
       const h = sheetMeasureRef.current?.offsetHeight || 0;
       if (h > 80) setMeasuredH(h);
     };
     measure();
     const raf = window.requestAnimationFrame(measure);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(measure);
+      if (previewWrapRef.current) ro.observe(previewWrapRef.current);
+      if (sheetMeasureRef.current) ro.observe(sheetMeasureRef.current);
+    }
     window.addEventListener('resize', measure);
     return () => {
       window.cancelAnimationFrame(raf);
       window.removeEventListener('resize', measure);
+      if (ro) ro.disconnect();
     };
-  }, [showPrintModal, printCfg, printPageIdx, previewBaseW]);
+  }, [showPrintModal, printCfg, printPageIdx, previewBaseW, previewMode]);
 
   // Load permanently saved print config from backend DB
   useEffect(() => {
@@ -933,6 +947,7 @@ export function ExpiryAnalysisView({ user, logoUrl, companyName = 'Al-Mohader', 
       paperSize: printCfg.paperSize,
       marginMm: 5,
       extraCss: EXPIRY_PRINT_CSS,
+      selfContained: true,
     });
     if (!ok) {
       onNotice({ type: 'err', text: 'تعذر فتح الطباعة' });
@@ -1461,49 +1476,64 @@ export function ExpiryAnalysisView({ user, logoUrl, companyName = 'Al-Mohader', 
       <div className="no-print fixed inset-0 z-[70] bg-slate-200 flex flex-col overflow-hidden">
         {/* Top Bar with Close + Settings (also accessible inside!) + Zoom + Print */}
         <div className="bg-white border-b border-slate-300 shadow-xs shrink-0">
-          <div className="px-3 lg:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="px-2 lg:px-5 py-1.5 flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setShowPrintModal(false)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 cursor-pointer"
               >
-                <ArrowRight className="w-4 h-4" />
+                <ArrowRight className="w-3.5 h-3.5" />
                 <span>إغلاق</span>
               </button>
               <button
                 type="button"
                 onClick={openPrintSettingsModal}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#2E3A87]/35 bg-[#E8EBF7] hover:bg-[#DDE3F5] text-xs font-bold text-[#1E2761] cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#2E3A87]/35 bg-[#E8EBF7] hover:bg-[#DDE3F5] text-xs font-bold text-[#1E2761] cursor-pointer"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
                 <span>إعدادات الطباعة</span>
               </button>
-              <span className="text-xs font-bold text-slate-700 bg-slate-100 border border-slate-200 px-2.5 py-1.5 rounded-lg tabular-nums">
+              <span className="text-[11px] font-bold text-slate-700 bg-slate-100 border border-slate-200 px-2 py-1 rounded-lg tabular-nums">
                 {totalPages} ورقة · {printItems.length} صنف
               </span>
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <div className="flex items-center gap-1 bg-slate-100 rounded-lg border border-slate-200 px-1 py-0.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewMode((m) => (m === 'fill' ? 'fit' : 'fill'));
+                  setPrintZoom(100);
+                }}
+                className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer whitespace-nowrap ${
+                  previewMode === 'fill'
+                    ? 'border-[#2E3A87] bg-[#E8EBF7] text-[#1E2761]'
+                    : 'border-slate-300 bg-white text-slate-700'
+                }`}
+              >
+                {previewMode === 'fill' ? 'احتواء' : 'ملء الشاشة'}
+              </button>
+
+              <div className="flex items-center gap-0.5 bg-slate-100 rounded-lg border border-slate-200 px-1 py-0.5">
                 <button
                   type="button"
-                  onClick={() => setPrintZoom((z) => Math.max(60, z - 15))}
-                  className="p-1.5 text-slate-700 hover:bg-white rounded cursor-pointer"
+                  onClick={() => setPrintZoom((z) => Math.max(40, z - 15))}
+                  className="p-1 text-slate-700 hover:bg-white rounded cursor-pointer"
                 >
                   <ZoomOut className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
                   onClick={() => setPrintZoom(100)}
-                  className="text-xs font-mono font-bold min-w-[38px] text-center cursor-pointer"
+                  className="text-[11px] font-mono font-bold min-w-[34px] text-center cursor-pointer"
                 >
                   {printZoom}%
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPrintZoom((z) => Math.min(180, z + 15))}
-                  className="p-1.5 text-slate-700 hover:bg-white rounded cursor-pointer"
+                  onClick={() => setPrintZoom((z) => Math.min(200, z + 15))}
+                  className="p-1 text-slate-700 hover:bg-white rounded cursor-pointer"
                 >
                   <ZoomIn className="w-3.5 h-3.5" />
                 </button>
@@ -1512,21 +1542,21 @@ export function ExpiryAnalysisView({ user, logoUrl, companyName = 'Al-Mohader', 
               <button
                 type="button"
                 onClick={handlePrintNow}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#2E3A87] hover:bg-[#222C6B] text-white text-xs font-extrabold cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#2E3A87] hover:bg-[#222C6B] text-white text-xs font-extrabold cursor-pointer"
               >
-                <Printer className="w-4 h-4" />
+                <Printer className="w-3.5 h-3.5" />
                 <span>طباعة / PDF</span>
               </button>
             </div>
           </div>
 
           {totalPages > 1 && (
-            <div className="bg-slate-100 border-t border-slate-200 px-3 py-1.5 flex items-center justify-center gap-1.5">
+            <div className="bg-slate-100 border-t border-slate-200 px-2 py-1 flex items-center justify-center gap-1.5">
               <button
                 type="button"
                 disabled={safePage <= 0}
                 onClick={() => setPrintPageIdx(0)}
-                className="p-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 disabled:opacity-40 cursor-pointer"
+                className="p-1 rounded-lg border border-slate-300 bg-white text-slate-700 disabled:opacity-40 cursor-pointer"
               >
                 <ChevronsRight className="w-4 h-4" />
               </button>
@@ -1539,7 +1569,7 @@ export function ExpiryAnalysisView({ user, logoUrl, companyName = 'Al-Mohader', 
                 <ChevronRight className="w-4 h-4" />
                 <span>السابقة</span>
               </button>
-              <span className="px-3 py-1 text-xs font-mono font-extrabold text-slate-800" dir="ltr">
+              <span className="px-3 py-0.5 text-xs font-mono font-extrabold text-slate-800" dir="ltr">
                 {safePage + 1} / {totalPages}
               </span>
               <button
@@ -1555,7 +1585,7 @@ export function ExpiryAnalysisView({ user, logoUrl, companyName = 'Al-Mohader', 
                 type="button"
                 disabled={safePage >= totalPages - 1}
                 onClick={() => setPrintPageIdx(totalPages - 1)}
-                className="p-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 disabled:opacity-40 cursor-pointer"
+                className="p-1 rounded-lg border border-slate-300 bg-white text-slate-700 disabled:opacity-40 cursor-pointer"
               >
                 <ChevronsLeft className="w-4 h-4" />
               </button>
@@ -1563,13 +1593,14 @@ export function ExpiryAnalysisView({ user, logoUrl, companyName = 'Al-Mohader', 
           )}
         </div>
 
-        {/* Auto-Fit LTR Preview Canvas */}
+        {/* Full-Width Readable LTR Preview Canvas */}
         <div
           ref={previewWrapRef}
           dir="ltr"
-          className="flex-1 overflow-auto p-2.5 sm:p-4 flex justify-center items-start"
+          className="flex-1 overflow-auto p-1 sm:p-3"
         >
           <div
+            className="mx-auto"
             style={{
               width: `${Math.round(previewBaseW * effectiveScale)}px`,
               height: `${Math.round(measuredH * effectiveScale)}px`,
