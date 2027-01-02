@@ -39,10 +39,14 @@ import {
   FILES_DIR,
   getAppReleases,
   getAppSettings,
+  getBranchByCode,
   getIncentiveFormula,
   getLatestRelease,
   hashPassword,
   initDatabase,
+  listActiveBranches,
+  listBranches,
+  normalizeBranchCode,
   nowStr,
   parseNumber,
   qtyEqual,
@@ -54,6 +58,14 @@ import {
   verifyPassword,
   writeAudit,
 } from './server/db.ts';
+import {
+  analyzeExpiryRows,
+  buildExpiryAnalysisSummary,
+  exportExpiryWorkbookBuffer,
+  previewExpiryWorkbook,
+  readExpirySheetRows,
+} from './server/expiry.ts';
+import type { ExpiryFieldMapping, ExpiryItemRecord, ExpiryUploadRecord } from './src/shared/types.ts';
 import { APP_VERSION, isValidVersion, normalizeVersion } from './src/shared/version.ts';
 import {
   computeDayAttendance,
@@ -288,7 +300,7 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
   }
   const row = db
     .prepare(
-      `SELECT u.id, u.username, u.name, u.role, u.can_see_sys_qty, u.permissions_json
+      `SELECT u.id, u.username, u.name, u.role, u.can_see_sys_qty, u.permissions_json, s.branch_code AS session_branch_code
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token = ? AND u.active = 1 AND s.expires > ?`
@@ -300,6 +312,8 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
   }
   const role = String(row.role) as UserRole;
   const permissionsJson = String(row.permissions_json || '');
+  const rawBranchCode = normalizeBranchCode(row.session_branch_code || '');
+  const branchInfo = role === 'owner' ? null : getBranchByCode(rawBranchCode || '27');
   req.user = {
     id: Number(row.id),
     username: String(row.username),
@@ -308,18 +322,46 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
     can_see_sys_qty: Number(row.can_see_sys_qty ?? 1),
     permissions_json: permissionsJson,
     permissions: mergePermissions(role, permissionsJson),
+    branch_code: role === 'owner' ? '' : branchInfo?.code || rawBranchCode || '27',
+    branch_name: role === 'owner' ? '' : branchInfo?.name || `فرع ${rawBranchCode || '27'}`,
+    branch_welcome:
+      role === 'owner'
+        ? ''
+        : branchInfo?.welcome_message || (branchInfo ? `أهلاً بكم في ${branchInfo.name}` : ''),
   };
   req.sessionToken = token;
   next();
 }
 
-function createSession(userId: number): string {
+function createSession(userId: number, branchCode = ''): string {
   const token = crypto.randomBytes(32).toString('hex');
   const exp = new Date(Date.now() + SESSION_DAYS * 24 * 3600 * 1000);
   const pad = (n: number) => String(n).padStart(2, '0');
   const expires = `${exp.getFullYear()}-${pad(exp.getMonth() + 1)}-${pad(exp.getDate())} ${pad(exp.getHours())}:${pad(exp.getMinutes())}:${pad(exp.getSeconds())}`;
-  db.prepare('INSERT INTO sessions(token, user_id, expires) VALUES(?, ?, ?)').run(token, userId, expires);
+  db.prepare('INSERT INTO sessions(token, user_id, expires, branch_code) VALUES(?, ?, ?, ?)').run(
+    token,
+    userId,
+    expires,
+    normalizeBranchCode(branchCode)
+  );
   return token;
+}
+
+function effectiveBranchCode(user: AuthUser, requested?: unknown): string {
+  if (user.role === 'owner') {
+    const reqCode = normalizeBranchCode(requested);
+    return reqCode === 'ALL' ? '' : reqCode;
+  }
+  return normalizeBranchCode(user.branch_code || '27');
+}
+
+function assertCycleBranchAccess(user: AuthUser, cycle: { branch_code?: unknown }): void {
+  if (user.role === 'owner') return;
+  const userBranch = normalizeBranchCode(user.branch_code || '27');
+  const cycleBranch = normalizeBranchCode(cycle.branch_code || '27');
+  if (cycleBranch !== userBranch) {
+    throw new Error('هذه الدورة تابعة لفرع آخر ولا يمكنك الوصول إليها');
+  }
 }
 
 function handleErr(res: Response, err: unknown, status = 400): void {
@@ -384,6 +426,7 @@ app.post('/api/login', (req, res) => {
   try {
     const username = String(req.body.username || '').trim();
     const password = String(req.body.password || '');
+    const rawBranchCode = normalizeBranchCode(req.body.branchCode || req.body.branch_code || '');
     const row = db
       .prepare('SELECT * FROM users WHERE username = ? AND active = 1')
       .get(username);
@@ -392,6 +435,25 @@ app.post('/api/login', (req, res) => {
       return;
     }
     const role = String(row.role) as UserRole;
+    let branchCode = '';
+    let branchName = '';
+    let branchWelcome = '';
+
+    if (role !== 'owner') {
+      if (!rawBranchCode) {
+        res.status(400).json({ error: 'يرجى إدخال كود الفرع' });
+        return;
+      }
+      const branch = getBranchByCode(rawBranchCode);
+      if (!branch || Number(branch.active) !== 1) {
+        res.status(400).json({ error: 'كود الفرع غير مسجل أو موقوف' });
+        return;
+      }
+      branchCode = branch.code;
+      branchName = branch.name;
+      branchWelcome = branch.welcome_message || `أهلاً بكم في ${branch.name}`;
+    }
+
     const permissionsJson = String(row.permissions_json || '');
     const user: AuthUser = {
       id: Number(row.id),
@@ -401,11 +463,184 @@ app.post('/api/login', (req, res) => {
       can_see_sys_qty: Number(row.can_see_sys_qty ?? 1),
       permissions_json: permissionsJson,
       permissions: mergePermissions(role, permissionsJson),
+      branch_code: branchCode,
+      branch_name: branchName,
+      branch_welcome: branchWelcome,
     };
-    const token = createSession(user.id);
+    const token = createSession(user.id, branchCode);
     setSessionCookie(req, res, token);
-    writeAudit(0, user, 'تسجيل دخول', user.username);
+    writeAudit(0, user, 'تسجيل دخول', branchCode ? `${user.username} (${branchCode})` : user.username);
     res.json({ user, token });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+// --- Branches (Public lookup + Owner CRUD) ---
+app.get('/api/branches/public', (_req, res) => {
+  try {
+    const branches = listActiveBranches().map((b) => ({
+      id: b.id,
+      code: b.code,
+      name: b.name,
+      welcome_message: b.welcome_message || `أهلاً بكم في ${b.name}`,
+    }));
+    res.json({ branches });
+  } catch (err) {
+    handleErr(res, err, 500);
+  }
+});
+
+app.get('/api/branches', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    if (req.user!.role !== 'owner') {
+      res.status(403).json({ error: 'إدارة الفروع متاحة لمدير النظام فقط' });
+      return;
+    }
+    res.json({ branches: listBranches() });
+  } catch (err) {
+    handleErr(res, err, 500);
+  }
+});
+
+app.post('/api/branches', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    if (req.user!.role !== 'owner') {
+      res.status(403).json({ error: 'إدارة الفروع متاحة لمدير النظام فقط' });
+      return;
+    }
+    const code = normalizeBranchCode(req.body?.code);
+    const name = String(req.body?.name || '').trim().slice(0, 80);
+    const welcome_message =
+      String(req.body?.welcome_message || '').trim().slice(0, 180) || (name ? `أهلاً بكم في ${name}` : '');
+    const active = req.body?.active === false || req.body?.active === 0 ? 0 : 1;
+    if (!code) {
+      res.status(400).json({ error: 'كود الفرع مطلوب' });
+      return;
+    }
+    if (!name) {
+      res.status(400).json({ error: 'اسم الفرع مطلوب' });
+      return;
+    }
+    const existing = getBranchByCode(code);
+    if (existing) {
+      res.status(409).json({ error: `كود الفرع ${code} مسجل مسبقاً` });
+      return;
+    }
+    const ts = nowStr();
+    const info = db
+      .prepare(
+        'INSERT INTO branches(code, name, welcome_message, active, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?)'
+      )
+      .run(code, name, welcome_message, active, ts, ts);
+    const branch = db
+      .prepare('SELECT id, code, name, welcome_message, active, created_at, updated_at FROM branches WHERE id = ?')
+      .get(Number(info.lastInsertRowid));
+    res.json({ branch, branches: listBranches() });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.put('/api/branches/:id', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    if (req.user!.role !== 'owner') {
+      res.status(403).json({ error: 'إدارة الفروع متاحة لمدير النظام فقط' });
+      return;
+    }
+    const id = Number(req.params.id);
+    const cur = db
+      .prepare('SELECT * FROM branches WHERE id = ?')
+      .get(id) as { id: number; code: string; name: string; welcome_message: string; active: number } | undefined;
+    if (!cur) {
+      res.status(404).json({ error: 'الفرع غير موجود' });
+      return;
+    }
+    const code = req.body?.code !== undefined ? normalizeBranchCode(req.body.code) : cur.code;
+    const name = req.body?.name !== undefined ? String(req.body.name || '').trim().slice(0, 80) : cur.name;
+    const welcome_message =
+      req.body?.welcome_message !== undefined
+        ? String(req.body.welcome_message || '').trim().slice(0, 180)
+        : cur.welcome_message;
+    const active =
+      req.body?.active !== undefined ? (req.body.active === false || req.body.active === 0 ? 0 : 1) : cur.active;
+
+    if (!code || !name) {
+      res.status(400).json({ error: 'كود واسم الفرع مطلوبان' });
+      return;
+    }
+    const conflict = db
+      .prepare('SELECT id FROM branches WHERE code = ? AND id <> ?')
+      .get(code, id);
+    if (conflict) {
+      res.status(409).json({ error: `كود الفرع ${code} مستخدم لفرع آخر` });
+      return;
+    }
+    if (active === 0) {
+      const otherActive = Number(
+        (db.prepare('SELECT COUNT(*) AS n FROM branches WHERE active = 1 AND id <> ?').get(id) as { n?: number })?.n || 0
+      );
+      if (otherActive === 0) {
+        res.status(400).json({ error: 'يجب إبقاء فرع نشط واحد على الأقل' });
+        return;
+      }
+    }
+
+    runTransaction(() => {
+      db.prepare(
+        'UPDATE branches SET code = ?, name = ?, welcome_message = ?, active = ?, updated_at = ? WHERE id = ?'
+      ).run(code, name, welcome_message || `أهلاً بكم في ${name}`, active, nowStr(), id);
+      if (code !== cur.code) {
+        db.prepare('UPDATE cycles SET branch_code = ? WHERE branch_code = ?').run(code, cur.code);
+        db.prepare('UPDATE sessions SET branch_code = ? WHERE branch_code = ?').run(code, cur.code);
+        db.prepare('UPDATE expiry_uploads SET branch_code = ? WHERE branch_code = ?').run(code, cur.code);
+        db.prepare('UPDATE expiry_items SET branch_code = ? WHERE branch_code = ?').run(code, cur.code);
+      }
+    });
+
+    const branch = db
+      .prepare('SELECT id, code, name, welcome_message, active, created_at, updated_at FROM branches WHERE id = ?')
+      .get(id);
+    res.json({ branch, branches: listBranches() });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.delete('/api/branches/:id', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    if (req.user!.role !== 'owner') {
+      res.status(403).json({ error: 'إدارة الفروع متاحة لمدير النظام فقط' });
+      return;
+    }
+    const id = Number(req.params.id);
+    const cur = db
+      .prepare('SELECT id, code FROM branches WHERE id = ?')
+      .get(id) as { id: number; code: string } | undefined;
+    if (!cur) {
+      res.status(404).json({ error: 'الفرع غير موجود' });
+      return;
+    }
+    const remaining = Number(
+      (db.prepare('SELECT COUNT(*) AS n FROM branches WHERE id <> ?').get(id) as { n?: number })?.n || 0
+    );
+    if (remaining === 0) {
+      res.status(400).json({ error: 'لا يمكن حذف آخر فرع في النظام' });
+      return;
+    }
+    const hasCycles = Number(
+      (db.prepare('SELECT COUNT(*) AS n FROM cycles WHERE branch_code = ?').get(cur.code) as { n?: number })?.n || 0
+    );
+    const hasExpiry = Number(
+      (db.prepare('SELECT COUNT(*) AS n FROM expiry_uploads WHERE branch_code = ?').get(cur.code) as { n?: number })?.n ||
+        0
+    );
+    if (hasCycles > 0 || hasExpiry > 0) {
+      res.status(400).json({ error: 'لا يمكن حذف فرع يحتوي على بيانات؛ يمكنك إيقافه بدلاً من حذفه' });
+      return;
+    }
+    db.prepare('DELETE FROM branches WHERE id = ?').run(id);
+    res.json({ ok: true, branches: listBranches() });
   } catch (err) {
     handleErr(res, err, 400);
   }
@@ -854,14 +1089,20 @@ app.get('/api/me', requireAuth, (req: AuthedRequest, res) => {
   });
 });
 
-app.get('/api/cycles', requireAuth, (_req, res) => {
-  const cycles = db.prepare('SELECT * FROM cycles ORDER BY id DESC').all();
+app.get('/api/cycles', requireAuth, (req: AuthedRequest, res) => {
+  const scopeBranch = effectiveBranchCode(req.user!, req.query.branch);
+  const cycles = scopeBranch
+    ? db.prepare('SELECT * FROM cycles WHERE branch_code = ? ORDER BY id DESC').all(scopeBranch)
+    : db.prepare('SELECT * FROM cycles ORDER BY id DESC').all();
   res.json(cycles);
 });
 
 app.get('/api/cycle', requireAuth, (req: AuthedRequest, res) => {
   try {
-    res.json(getCycleInfo(Number(req.query.id), req.user!));
+    const cid = Number(req.query.id);
+    const cyRow = getCycleRow(cid) as { branch_code?: string };
+    assertCycleBranchAccess(req.user!, cyRow);
+    res.json(getCycleInfo(cid, req.user!));
   } catch (err) {
     handleErr(res, err, 400);
   }
@@ -876,10 +1117,12 @@ app.get('/api/cycle/diagnostics', requireAuth, (req: AuthedRequest, res) => {
       res.status(400).json({ error: 'رقم الدورة غير صالح' });
       return;
     }
+    const cycle = getCycleRow(cycleId);
+    assertCycleBranchAccess(req.user!, cycle);
     const force = req.query.force === '1';
     const settings = getAppSettings();
     const zonesKey = JSON.stringify(settings.zones || []);
-    const cacheKey = `${cycleId}|${zonesKey}`;
+    const cacheKey = `${cycleId}|v2|${zonesKey}`;
     const cached = diagnosticsCache.get(cacheKey);
     if (!force && cached && Date.now() - cached.ts < 60_000) {
       res.json(cached.data);
@@ -904,14 +1147,20 @@ app.get('/api/cycle/diagnostics/export', requireAuth, (req: AuthedRequest, res) 
       res.status(400).json({ error: 'رقم الدورة غير صالح' });
       return;
     }
+    const cycle = getCycleRow(cycleId);
+    assertCycleBranchAccess(req.user!, cycle);
     const rawKind = String(req.query.kind || 'similarInLine');
-    const kind: 'multiShelf' | 'multiStock' | 'noLocation' | 'similarInLine' =
-      rawKind === 'multiShelf' || rawKind === 'multiStock' || rawKind === 'noLocation'
+    const kind: 'multiShelf' | 'multiStock' | 'noLocation' | 'similarInLine' | 'stageItems' | 'holdItems' =
+      rawKind === 'multiShelf' ||
+      rawKind === 'multiStock' ||
+      rawKind === 'noLocation' ||
+      rawKind === 'stageItems' ||
+      rawKind === 'holdItems'
         ? rawKind
         : 'similarInLine';
     const settings = getAppSettings();
     const zonesKey = JSON.stringify(settings.zones || []);
-    const cacheKey = `${cycleId}|${zonesKey}`;
+    const cacheKey = `${cycleId}|v2|${zonesKey}`;
     let diag = diagnosticsCache.get(cacheKey)?.data;
     if (!diag) {
       const rows = db
@@ -1095,13 +1344,18 @@ app.post('/api/import', requireAuth, async (req: AuthedRequest, res) => {
     const hasErrors = batchRows.some((r) => String(r[r.length - 1] || '') !== '');
     const status = autoApprove && !hasErrors ? 'approved' : 'draft';
 
+    const cycleBranchCode =
+      req.user!.role === 'owner'
+        ? normalizeBranchCode(req.body.branchCode || req.body.branch_code || '27') || '27'
+        : normalizeBranchCode(req.user!.branch_code || '27');
+
     const result = runTransaction(() => {
       const info = db
         .prepare(
-          `INSERT INTO cycles(ref, title, owner, file, original_name, created, status, company, warehouse, blind_count2)
-           VALUES('', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO cycles(ref, title, owner, file, original_name, created, status, company, warehouse, blind_count2, branch_code)
+           VALUES('', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
-        .run(title, owner, fileId, originalName, nowStr(), status, company, warehouse, blindCount2);
+        .run(title, owner, fileId, originalName, nowStr(), status, company, warehouse, blindCount2, cycleBranchCode);
       const cid = Number(info.lastInsertRowid);
       const ref = `MC-${new Date().getFullYear()}-${String(cid).padStart(3, '0')}`;
       db.prepare('UPDATE cycles SET ref = ? WHERE id = ?').run(ref, cid);
@@ -1143,6 +1397,7 @@ app.post('/api/cycle/replace-file', requireAuth, async (req: AuthedRequest, res)
     }
     const cid = Number(req.body.cycle);
     const cycle = getCycleRow(cid);
+    assertCycleBranchAccess(req.user!, cycle);
     const fileId = String(req.body.file || '');
     const filePath = resolveSafeFile(fileId);
     const sheet = String(req.body.sheet || '');
@@ -1232,6 +1487,7 @@ app.post('/api/fix', requireAuth, (req: AuthedRequest, res) => {
     const cid = Number(req.body.id);
     const rowId = Number(req.body.row);
     const cycle = getCycleRow(cid);
+    assertCycleBranchAccess(req.user!, cycle);
     if (cycle.status !== 'draft') throw new Error('الدورة معتمدة ولا يمكن تعديل بيانات الاستيراد');
     const data = (req.body.data || {}) as Record<string, unknown>;
     const d = {} as Record<keyof FieldMapping, string>;
@@ -1259,6 +1515,7 @@ app.post('/api/exclude', requireAuth, (req: AuthedRequest, res) => {
     const cid = Number(req.body.id);
     const rowId = Number(req.body.row);
     const cycle = getCycleRow(cid);
+    assertCycleBranchAccess(req.user!, cycle);
     if (cycle.status !== 'draft') throw new Error('الدورة معتمدة ولا يمكن حذف صفوف الاستيراد');
     db.prepare('DELETE FROM rows WHERE cycle = ? AND row = ?').run(cid, rowId);
     writeAudit(cid, req.user!, 'استبعاد صف استيراد', `row ${rowId}`);
@@ -1277,6 +1534,7 @@ app.post('/api/approve', requireAuth, (req: AuthedRequest, res) => {
     const cid = Number(req.body.id);
     runTransaction(() => {
       const cycle = getCycleRow(cid);
+      assertCycleBranchAccess(req.user!, cycle);
       if (cycle.status !== 'draft') throw new Error('الدورة معتمدة مسبقاً');
       const errCnt = Number(
         db.prepare("SELECT COUNT(*) AS n FROM rows WHERE cycle = ? AND error <> ''").get(cid)?.n || 0
@@ -1303,6 +1561,7 @@ app.get('/api/locations', requireAuth, (req: AuthedRequest, res) => {
   try {
     const cid = Number(req.query.cycle);
     const cycle = getCycleRow(cid);
+    assertCycleBranchAccess(req.user!, cycle);
     const { locations } = computeLocationStats(cid, req.user!, cycle);
     res.json(locations);
   } catch (err) {
@@ -2255,7 +2514,12 @@ app.post('/api/catalog/import', requireAuth, async (req: AuthedRequest, res) => 
 
 app.get('/api/dashboard/overview', requireAuth, (req: AuthedRequest, res) => {
   try {
-    const cycles = db.prepare('SELECT * FROM cycles ORDER BY id DESC').all() as unknown as {
+    const scopeBranch = effectiveBranchCode(req.user!, req.query.branch);
+    const cycles = (
+      scopeBranch
+        ? db.prepare('SELECT * FROM cycles WHERE branch_code = ? ORDER BY id DESC').all(scopeBranch)
+        : db.prepare('SELECT * FROM cycles ORDER BY id DESC').all()
+    ) as unknown as {
       id: number;
       ref: string;
       title: string;
@@ -2263,9 +2527,11 @@ app.get('/api/dashboard/overview', requireAuth, (req: AuthedRequest, res) => {
       warehouse: string;
       status: string;
       created: string;
+      branch_code?: string;
     }[];
     const requestedId = Number(req.query.cycle || 0);
-    const activeId = requestedId || cycles[0]?.id || 0;
+    const validReqCycle = requestedId && cycles.some((c) => c.id === requestedId) ? requestedId : 0;
+    const activeId = validReqCycle || cycles[0]?.id || 0;
 
     let draftCount = 0;
     let inProgressCount = 0;
@@ -2375,6 +2641,7 @@ app.post('/api/items/confirm-uncounted-zero', requireAuth, (req: AuthedRequest, 
       ? (req.body.locations as string[]).map((s) => String(s).trim()).filter(Boolean)
       : [];
     const cycle = getCycleRow(cid);
+    assertCycleBranchAccess(req.user!, cycle);
     if (isBlind(req.user!, cycle)) {
       throw new Error('لا يمكن تنفيذ هذا الإجراء في وضع العد الأعمى');
     }
@@ -2442,6 +2709,7 @@ app.post('/api/import/paper-counts', requireAuth, async (req: AuthedRequest, res
       throw new Error('يجب تحديد عمود الكود وعمود الكمية الفعلية');
     }
     const cycle = getCycleRow(cid);
+    assertCycleBranchAccess(req.user!, cycle);
     if (cycle.status === 'closed') throw new Error('الدورة مغلقة بالفعل');
     const filePath = resolveSafeFile(fileId);
 
@@ -2522,6 +2790,7 @@ app.get('/api/item/history', requireAuth, (req: AuthedRequest, res) => {
     const cid = Number(req.query.cycle);
     const rowId = Number(req.query.row);
     const cycle = getCycleRow(cid);
+    assertCycleBranchAccess(req.user!, cycle);
     const blind = isBlind(req.user!, cycle);
     const rows = db
       .prepare('SELECT id, stage, batch, qty, note, username, device, active, created FROM count_entries WHERE cycle = ? AND row_id = ? ORDER BY id DESC')
@@ -2556,6 +2825,7 @@ function buildPrintSheetsPayload(
   user: AuthUser
 ) {
   const cycle = getCycleRow(params.cycle);
+  assertCycleBranchAccess(user, cycle);
   const settings = getAppSettings();
   const printTemplate = settings.printTemplate || DEFAULT_PRINT_TEMPLATE;
   const blind = isBlind(user, cycle);
@@ -2613,6 +2883,7 @@ function buildPrintSheetsPayload(
       qtyNum: parseNumber(r.qty) ?? 0,
       shelfQtyNum: undefined as number | undefined,
       stockEntries: undefined as { location: string; qty: number }[] | undefined,
+      extraStockEntries: undefined as { location: string; qty: number }[] | undefined,
       mergedStockNote: '',
     }));
 
@@ -2653,6 +2924,15 @@ function buildPrintSheetsPayload(
           qty: showQty ? String(Math.round(s.qty * 1000) / 1000) : null,
         }))
       : [];
+    const extraList = Array.isArray(r.extraStockEntries) ? r.extraStockEntries : [];
+    const formattedExtraNote =
+      extraList.length > 0
+        ? extraList
+            .map((s) =>
+              showQty ? `${s.location} (${Math.round(s.qty * 1000) / 1000})` : s.location
+            )
+            .join(' · ')
+        : '';
     return {
       row: r.row,
       code: r.code,
@@ -2664,7 +2944,7 @@ function buildPrintSheetsPayload(
       qty: showQty ? String(Math.round(r.qtyNum * 1000) / 1000) : null,
       shelfQty: showQty ? String(shelfQtyVal) : null,
       stockEntries: cleanStockEntries,
-      mergedStockNote: r.mergedStockNote || '',
+      mergedStockNote: formattedExtraNote,
     };
   });
 
@@ -2849,6 +3129,7 @@ function buildBlankExport(
   user: AuthUser
 ) {
   const cycle = getCycleRow(params.cycle);
+  assertCycleBranchAccess(user, cycle);
   const settings = getAppSettings();
   const blind = isBlind(user, cycle);
   const showQty = !blind && params.showQtyFlag;
@@ -2882,6 +3163,9 @@ function buildBlankExport(
       name: String(r.name || ''),
       location: String(r.location || ''),
       qtyNum: parseNumber(r.qty) ?? 0,
+      shelfQtyNum: undefined as number | undefined,
+      stockEntries: undefined as { location: string; qty: number }[] | undefined,
+      extraStockEntries: undefined as { location: string; qty: number }[] | undefined,
       mergedStockNote: '',
     }));
 
@@ -2908,11 +3192,31 @@ function buildBlankExport(
     ? ['No.', 'Code', 'Name', 'Location', 'Balance', 'Qty', 'Notes']
     : ['No.', 'Code', 'Name', 'Location', 'Qty', 'Notes'];
 
-  const data = rows.map((r, i) =>
-    showQty
-      ? [i + 1, r.code, r.name, r.location, Math.round(r.qtyNum * 1000) / 1000, '', r.mergedStockNote || '']
-      : [i + 1, r.code, r.name, r.location, '', r.mergedStockNote || '']
-  );
+  const data: (string | number)[][] = [];
+  rows.forEach((r, i) => {
+    const firstStock = r.stockEntries?.[0];
+    const extraList = Array.isArray(r.extraStockEntries) ? r.extraStockEntries : [];
+    const extraNote =
+      extraList.length > 0
+        ? extraList
+            .map((s) => (showQty ? `${s.location} (${Math.round(s.qty * 1000) / 1000})` : s.location))
+            .join(' · ')
+        : '';
+    const shelfBalance =
+      firstStock && r.shelfQtyNum !== undefined ? Math.round(r.shelfQtyNum * 1000) / 1000 : Math.round(r.qtyNum * 1000) / 1000;
+    data.push(
+      showQty
+        ? [i + 1, r.code, r.name, r.location, shelfBalance, '', extraNote]
+        : [i + 1, r.code, r.name, r.location, '', extraNote]
+    );
+    if (firstStock) {
+      data.push(
+        showQty
+          ? ['', '', '', firstStock.location, Math.round(firstStock.qty * 1000) / 1000, '', '']
+          : ['', '', '', firstStock.location, '', '']
+      );
+    }
+  });
   return { ref: cycle.ref, buf: buildExcelReportBuffer('Stocktake_Sheet', headers, data) };
 }
 
@@ -2966,6 +3270,7 @@ app.get('/api/scan', requireAuth, (req: AuthedRequest, res) => {
     const code = String(req.query.code || '').trim();
     if (!code) throw new Error('يرجى مسح الباركود أو إدخال كود الصنف');
     const cycle = getCycleRow(cid);
+    assertCycleBranchAccess(req.user!, cycle);
     const blind = isBlind(req.user!, cycle);
 
     const inLoc = db
@@ -3120,6 +3425,7 @@ app.post('/api/cycle/close', requireAuth, (req: AuthedRequest, res) => {
     const cid = Number(req.body.cycle);
     runTransaction(() => {
       const cycle = getCycleRow(cid);
+      assertCycleBranchAccess(req.user!, cycle);
       if (cycle.status !== 'approved') throw new Error('الدورة ليست في حالة نشطة للإغلاق');
       const rows = db
         .prepare(`
@@ -3237,6 +3543,7 @@ app.get('/api/reports/:type', requireAuth, (req: AuthedRequest, res) => {
     const location = String(req.query.location || '').trim();
     if (!REPORT_TITLES[type]) throw new Error('نوع التقرير غير معروف');
     const cycle = getCycleRow(cid);
+    assertCycleBranchAccess(req.user!, cycle);
     const protocol = buildProtocolSummary(cid, req.user!);
     if (type === 'protocol') {
       res.json({ type, title: REPORT_TITLES[type], cycle, protocol, items: [] });
@@ -3266,6 +3573,7 @@ app.get('/api/reports/:type/export', requireAuth, (req: AuthedRequest, res) => {
     const location = String(req.query.location || '').trim();
     if (!REPORT_TITLES[type]) throw new Error('نوع التقرير غير معروف');
     const cycle = getCycleRow(cid);
+    assertCycleBranchAccess(req.user!, cycle);
 
     let buf: Buffer;
     if (type === 'protocol') {
@@ -3683,7 +3991,8 @@ app.delete('/api/cycles/:id', requireAuth, (req: AuthedRequest, res) => {
       return;
     }
     const cid = Number(req.params.id);
-    const cycle = getCycleRow(cid);
+    const cycle = getCycleRow(cid) as { ref: string; file?: string; branch_code?: string };
+    assertCycleBranchAccess(req.user!, cycle);
     runTransaction(() => {
       db.prepare('DELETE FROM final_decisions WHERE cycle = ?').run(cid);
       db.prepare('DELETE FROM count_entries WHERE cycle = ?').run(cid);
@@ -3717,6 +4026,7 @@ app.post('/api/cycles/:id/pause', requireAuth, (req: AuthedRequest, res) => {
     const cid = Number(req.params.id);
     const paused = req.body?.paused ? 1 : 0;
     const cycle = getCycleRow(cid);
+    assertCycleBranchAccess(req.user!, cycle);
     db.prepare('UPDATE cycles SET is_paused = ? WHERE id = ?').run(paused, cid);
     invalidateCycleCache();
     writeAudit(cid, req.user!, paused ? 'إيقاف الجرد مؤقتاً' : 'استئناف الجرد', cycle.ref);
@@ -3735,6 +4045,7 @@ app.post('/api/cycles/:id/lock', requireAuth, (req: AuthedRequest, res) => {
     const cid = Number(req.params.id);
     const locked = req.body?.locked ? 1 : 0;
     const cycle = getCycleRow(cid);
+    assertCycleBranchAccess(req.user!, cycle);
     db.prepare('UPDATE cycles SET is_locked = ?, locked_at = ?, locked_by = ? WHERE id = ?').run(
       locked,
       locked ? nowStr() : null,
@@ -3752,7 +4063,8 @@ app.post('/api/cycles/:id/lock', requireAuth, (req: AuthedRequest, res) => {
 app.post('/api/cycles/:id/selection', requireAuth, (req: AuthedRequest, res) => {
   try {
     const cid = Number(req.params.id);
-    getCycleRow(cid);
+    const cycle = getCycleRow(cid);
+    assertCycleBranchAccess(req.user!, cycle);
     const mode = req.body?.inventory_mode === 'line' ? 'line' : 'warehouse';
     const lines = Array.isArray(req.body?.selected_lines)
       ? req.body.selected_lines.map((s: unknown) => String(s || '').trim()).filter(Boolean)
@@ -3780,7 +4092,8 @@ app.post('/api/locations/note', requireAuth, (req: AuthedRequest, res) => {
     const loc = String(req.body?.location || '').trim();
     const note = String(req.body?.note || '').trim();
     if (!loc) throw new Error('الموقع مطلوب');
-    getCycleRow(cid);
+    const cycle = getCycleRow(cid);
+    assertCycleBranchAccess(req.user!, cycle);
     const existing = db.prepare('SELECT id FROM locations WHERE cycle = ? AND location = ?').get(cid, loc);
     if (existing) {
       db.prepare('UPDATE locations SET note = ? WHERE cycle = ? AND location = ?').run(note, cid, loc);
@@ -3805,7 +4118,8 @@ app.post('/api/locations/recount', requireAuth, (req: AuthedRequest, res) => {
     const loc = String(req.body?.location || '').trim();
     const assignee = String(req.body?.assignee || '').trim();
     if (!loc) throw new Error('الموقع مطلوب');
-    getCycleRow(cid);
+    const cycle = getCycleRow(cid);
+    assertCycleBranchAccess(req.user!, cycle);
     const existing = db.prepare('SELECT id FROM locations WHERE cycle = ? AND location = ?').get(cid, loc);
     if (existing) {
       db.prepare("UPDATE locations SET status = 'NEEDS_RECOUNT', recount_assigned_to = ? WHERE cycle = ? AND location = ?").run(
@@ -3834,7 +4148,8 @@ app.post('/api/items/note', requireAuth, (req: AuthedRequest, res) => {
     const row = Number(req.body?.row);
     const note = String(req.body?.note || '').trim();
     if (!row) throw new Error('رقم السطر مطلوب');
-    getCycleRow(cid);
+    const cycle = getCycleRow(cid);
+    assertCycleBranchAccess(req.user!, cycle);
     db.prepare('UPDATE rows SET item_note = ? WHERE cycle = ? AND row = ?').run(note, cid, row);
     invalidateCycleCache();
     writeAudit(cid, req.user!, 'ملاحظة على صنف', `row=${row}`, note);
@@ -3855,6 +4170,7 @@ app.post('/api/adjustments/decision', requireAuth, (req: AuthedRequest, res) => 
     const status = String(req.body?.status || 'approved') as 'approved' | 'rejected' | 'pending';
     const reason = String(req.body?.reason || '').trim();
     const cycle = getCycleRow(cid);
+    assertCycleBranchAccess(req.user!, cycle);
     if (cycle.is_locked) throw new Error('دورة الجرد مقفلة ولا يمكن تعديل التسويات');
     if (!['approved', 'rejected', 'pending'].includes(status)) throw new Error('حالة الاعتماد غير صحيحة');
     const existing = db.prepare('SELECT id, final_qty FROM final_decisions WHERE cycle = ? AND row = ?').get(cid, rowNum) as
@@ -5090,6 +5406,375 @@ app.get('/api/audit', requireAuth, (req: AuthedRequest, res) => {
           .all(cid)
       : db.prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT 300').all();
     res.json(rows);
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+// --- Monthly Expiry Analysis (Branch-Isolated) ---
+const expiryUploadMem = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 25 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (!ALLOWED_EXTS.has(ext)) {
+      cb(new Error('صيغة الملف غير مدعومة'));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
+app.post('/api/expiry/preview', requireAuth, expiryUploadMem.single('file'), (req: AuthedRequest, res) => {
+  try {
+    const file = req.file;
+    if (!file || !file.buffer) {
+      res.status(400).json({ error: 'يرجى اختيار ملف الإكسبير' });
+      return;
+    }
+    const requestedSheet = String(req.body?.sheet || '').trim() || undefined;
+    const preview = previewExpiryWorkbook(file.buffer, requestedSheet);
+    res.json({
+      ...preview,
+      originalName: repairMojibake(file.originalname || 'expiry.xlsx'),
+    });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+function splitLocationTokens(raw: unknown): string[] {
+  return String(raw || '')
+    .split(/[·,;|]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
+function buildBranchLocationIndex(branchCode: string): Map<
+  string,
+  { shelves: string[]; stocks: string[] }
+> {
+  const zones = getAppSettings().zones;
+  const idx = new Map<string, { shelves: string[]; stocks: string[] }>();
+
+  const addLoc = (code: string, rawLoc: string) => {
+    const cls = classifyLocationZone(rawLoc, zones);
+    if (cls.kind !== 'shelf' && cls.kind !== 'stock') return;
+    let entry = idx.get(code);
+    if (!entry) {
+      entry = { shelves: [], stocks: [] };
+      idx.set(code, entry);
+    }
+    if (cls.kind === 'shelf') {
+      if (!entry.shelves.includes(rawLoc)) entry.shelves.push(rawLoc);
+    } else if (!entry.stocks.includes(rawLoc)) {
+      entry.stocks.push(rawLoc);
+    }
+  };
+
+  const latestCycle = db
+    .prepare('SELECT id FROM cycles WHERE branch_code = ? ORDER BY id DESC LIMIT 1')
+    .get(branchCode) as { id?: number } | undefined;
+
+  if (latestCycle?.id) {
+    const cyRows = db
+      .prepare("SELECT code, location FROM rows WHERE cycle = ? AND error = '' AND extra = 0 AND code <> '' AND location <> ''")
+      .all(Number(latestCycle.id)) as { code?: string; location?: string }[];
+    for (const r of cyRows) {
+      const code = String(r.code || '').trim().toUpperCase();
+      const loc = String(r.location || '').trim();
+      if (!code || !loc) continue;
+      addLoc(code, loc);
+    }
+  }
+
+  // Fallback to items_master for codes missing from latest branch cycle
+  const masterRows = db
+    .prepare("SELECT item_code, default_location FROM items_master WHERE default_location <> ''")
+    .all() as { item_code?: string; default_location?: string }[];
+  for (const m of masterRows) {
+    const code = String(m.item_code || '').trim().toUpperCase();
+    const loc = String(m.default_location || '').trim();
+    if (!code || !loc || idx.has(code)) continue;
+    addLoc(code, loc);
+  }
+
+  return idx;
+}
+
+function enrichExpiryItemsWithLocations<
+  T extends {
+    item_code: string;
+    location?: string;
+    shelf_location?: string;
+    stock_location?: string;
+  }
+>(branchCode: string, items: T[]): T[] {
+  const zones = getAppSettings().zones;
+  const idx = buildBranchLocationIndex(branchCode);
+  return items.map((it) => {
+    const codeKey = String(it.item_code || '').trim().toUpperCase();
+    const matched = codeKey ? idx.get(codeKey) : undefined;
+
+    const shelfList: string[] = [];
+    const stockList: string[] = [];
+    const pushIfValid = (tok: string, expected?: 'shelf' | 'stock') => {
+      const cls = classifyLocationZone(tok, zones);
+      if (cls.kind === 'shelf' && (!expected || expected === 'shelf')) {
+        if (!shelfList.includes(tok)) shelfList.push(tok);
+      } else if (cls.kind === 'stock' && (!expected || expected === 'stock')) {
+        if (!stockList.includes(tok)) stockList.push(tok);
+      }
+    };
+
+    // Only accept recognized shelf (03, 04, ...) and stock (26, 28, ...) locations; ignore pickto & other names
+    for (const tok of splitLocationTokens(it.shelf_location)) pushIfValid(tok, 'shelf');
+    for (const tok of splitLocationTokens(it.stock_location)) pushIfValid(tok, 'stock');
+    for (const tok of splitLocationTokens(it.location)) pushIfValid(tok);
+
+    if (matched) {
+      if (shelfList.length === 0) {
+        for (const s of matched.shelves) {
+          if (!shelfList.includes(s)) shelfList.push(s);
+        }
+      }
+      if (stockList.length === 0) {
+        for (const s of matched.stocks) {
+          if (!stockList.includes(s)) stockList.push(s);
+        }
+      }
+    }
+
+    const shelf = shelfList.join(' · ');
+    const stock = stockList.join(' · ');
+    const loc = shelfList[0] || stockList[0] || '';
+
+    return {
+      ...it,
+      location: loc,
+      shelf_location: shelf,
+      stock_location: stock,
+    };
+  });
+}
+
+app.post('/api/expiry/analyze', requireAuth, expiryUploadMem.single('file'), (req: AuthedRequest, res) => {
+  try {
+    const file = req.file;
+    if (!file || !file.buffer) {
+      res.status(400).json({ error: 'يرجى اختيار ملف الإكسبير' });
+      return;
+    }
+    const requestedSheet = String(req.body?.sheet || '').trim() || undefined;
+    const originalName = repairMojibake(String(file.originalname || 'expiry.xlsx').trim()).slice(0, 140);
+    const title = repairMojibake(String(req.body?.title || '').trim()).slice(0, 120) || originalName.replace(/\.[^.]+$/, '');
+    let mapping: ExpiryFieldMapping = {};
+    if (req.body?.mapping) {
+      try {
+        mapping = JSON.parse(String(req.body.mapping)) as ExpiryFieldMapping;
+      } catch {
+        res.status(400).json({ error: 'خريطة الأعمدة غير صالحة' });
+        return;
+      }
+    }
+    const targetBranch =
+      req.user!.role === 'owner'
+        ? normalizeBranchCode(req.body?.branchCode || req.body?.branch_code || '27') || '27'
+        : normalizeBranchCode(req.user!.branch_code || '27');
+
+    const { selectedSheet, rows, date1904 } = readExpirySheetRows(file.buffer, requestedSheet);
+    if (rows.length === 0) {
+      res.status(400).json({ error: 'الملف لا يحتوي على بيانات' });
+      return;
+    }
+    if (!mapping.expiry_date && !mapping.item_code && !mapping.item_name) {
+      res.status(400).json({ error: 'حدد على الأقل عمود تاريخ الصنف أو الكود أو الاسم' });
+      return;
+    }
+
+    const computed = analyzeExpiryRows(rows, mapping, date1904);
+    if (computed.items.length === 0) {
+      res.status(400).json({ error: 'لم يتم العثور على أصناف صالحة للتحليل' });
+      return;
+    }
+
+    const enrichedItems = enrichExpiryItemsWithLocations(targetBranch, computed.items);
+    const ts = nowStr();
+    const uploadId = runTransaction(() => {
+      const info = db
+        .prepare(
+          `INSERT INTO expiry_uploads(
+             branch_code, title, original_name, sheet_name, total_items,
+             expired_count, critical_count, warning_count, safe_count, violation_count,
+             created_by, created_at
+           ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          targetBranch,
+          title,
+          originalName,
+          selectedSheet,
+          enrichedItems.length,
+          computed.expiredCount,
+          computed.criticalCount,
+          computed.warningCount,
+          computed.safeCount,
+          computed.violationCount,
+          req.user!.name || req.user!.username,
+          ts
+        );
+      const id = Number(info.lastInsertRowid);
+      const ins = db.prepare(
+        `INSERT INTO expiry_items(
+           upload_id, branch_code, serial_no, item_code, item_name,
+           location, shelf_location, stock_location,
+           shelf_life, shelf_life_months, entry_policy, policy_months,
+           expiry_raw, expiry_date, expiry_month, lot_number, batch_number, qty,
+           days_remaining, status, policy_status
+         ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const it of enrichedItems) {
+        ins.run(
+          id,
+          targetBranch,
+          it.serial_no,
+          it.item_code,
+          it.item_name,
+          it.location || '',
+          it.shelf_location || '',
+          it.stock_location || '',
+          it.shelf_life,
+          it.shelf_life_months,
+          it.entry_policy,
+          it.policy_months,
+          it.expiry_raw,
+          it.expiry_date,
+          it.expiry_month,
+          it.lot_number,
+          it.batch_number || '',
+          it.qty,
+          it.days_remaining,
+          it.status,
+          it.policy_status
+        );
+      }
+      return id;
+    });
+
+    const upload = db
+      .prepare('SELECT * FROM expiry_uploads WHERE id = ?')
+      .get(uploadId) as unknown as ExpiryUploadRecord;
+    const items = db
+      .prepare('SELECT * FROM expiry_items WHERE upload_id = ? ORDER BY expiry_month ASC, days_remaining ASC, id ASC')
+      .all(uploadId) as unknown as ExpiryItemRecord[];
+
+    res.json(buildExpiryAnalysisSummary(upload, items));
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.get('/api/expiry/uploads', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const scopeBranch = effectiveBranchCode(req.user!, req.query.branch);
+    const uploads = scopeBranch
+      ? db.prepare('SELECT * FROM expiry_uploads WHERE branch_code = ? ORDER BY id DESC LIMIT 100').all(scopeBranch)
+      : db.prepare('SELECT * FROM expiry_uploads ORDER BY id DESC LIMIT 100').all();
+    res.json({ uploads });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.get('/api/expiry/uploads/:id', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    const upload = db
+      .prepare('SELECT * FROM expiry_uploads WHERE id = ?')
+      .get(id) as unknown as ExpiryUploadRecord | undefined;
+    if (!upload) {
+      res.status(404).json({ error: 'التحليل غير موجود' });
+      return;
+    }
+    assertCycleBranchAccess(req.user!, upload);
+    const rawItems = db
+      .prepare('SELECT * FROM expiry_items WHERE upload_id = ? ORDER BY expiry_month ASC, days_remaining ASC, id ASC')
+      .all(id) as unknown as ExpiryItemRecord[];
+    const items = enrichExpiryItemsWithLocations(upload.branch_code, rawItems);
+    res.json(buildExpiryAnalysisSummary(upload, items));
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.delete('/api/expiry/uploads/:id', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    const upload = db
+      .prepare('SELECT * FROM expiry_uploads WHERE id = ?')
+      .get(id) as unknown as ExpiryUploadRecord | undefined;
+    if (!upload) {
+      res.status(404).json({ error: 'التحليل غير موجود' });
+      return;
+    }
+    assertCycleBranchAccess(req.user!, upload);
+    runTransaction(() => {
+      db.prepare('DELETE FROM expiry_items WHERE upload_id = ?').run(id);
+      db.prepare('DELETE FROM expiry_uploads WHERE id = ?').run(id);
+    });
+    res.json({ ok: true, deletedId: id });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.get('/api/expiry/print-config', requireAuth, (_req: AuthedRequest, res) => {
+  try {
+    const row = db.prepare("SELECT value FROM app_settings WHERE key = 'expiry_print_config'").get() as { value?: string } | undefined;
+    const config = row?.value ? JSON.parse(row.value) : null;
+    res.json({ config });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.put('/api/expiry/print-config', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const body = req.body?.config ?? req.body;
+    if (!body || typeof body !== 'object') {
+      res.status(400).json({ error: 'بيانات الإعدادات غير صالحة' });
+      return;
+    }
+    const serialized = JSON.stringify(body);
+    db.prepare(
+      "INSERT INTO app_settings(key, value) VALUES('expiry_print_config', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    ).run(serialized);
+    res.json({ ok: true, config: body });
+  } catch (err) {
+    handleErr(res, err, 400);
+  }
+});
+
+app.get('/api/expiry/uploads/:id/export', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    const upload = db
+      .prepare('SELECT * FROM expiry_uploads WHERE id = ?')
+      .get(id) as unknown as ExpiryUploadRecord | undefined;
+    if (!upload) {
+      res.status(404).json({ error: 'التحليل غير موجود' });
+      return;
+    }
+    assertCycleBranchAccess(req.user!, upload);
+    const rawItems = db
+      .prepare('SELECT * FROM expiry_items WHERE upload_id = ? ORDER BY expiry_month ASC, days_remaining ASC, id ASC')
+      .all(id) as unknown as ExpiryItemRecord[];
+    const items = enrichExpiryItemsWithLocations(upload.branch_code, rawItems);
+    const buf = exportExpiryWorkbookBuffer(buildExpiryAnalysisSummary(upload, items));
+    const safeName = `expiry_${upload.branch_code}_${id}.xlsx`;
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+    res.send(buf);
   } catch (err) {
     handleErr(res, err, 400);
   }

@@ -17,6 +17,9 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintManager;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.view.View;
@@ -224,6 +227,47 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private WebView printWebViewRef;
+
+    private class PrintBridge {
+        @JavascriptInterface
+        public void printHtml(String html, String jobName, boolean landscape) {
+            if (html == null || html.trim().isEmpty()) return;
+            runOnUiThread(() -> {
+                try {
+                    WebView printWebView = new WebView(MainActivity.this);
+                    printWebViewRef = printWebView;
+                    WebSettings pSettings = printWebView.getSettings();
+                    pSettings.setJavaScriptEnabled(false);
+                    pSettings.setLoadWithOverviewMode(true);
+                    pSettings.setUseWideViewPort(true);
+                    printWebView.setWebViewClient(new WebViewClient() {
+                        @Override
+                        public void onPageFinished(WebView view, String url) {
+                            try {
+                                PrintManager pm = (PrintManager) getSystemService(Context.PRINT_SERVICE);
+                                if (pm == null) return;
+                                String safeJob = (jobName == null || jobName.trim().isEmpty()) ? "Al-Mohader" : jobName.trim();
+                                PrintDocumentAdapter adapter = view.createPrintDocumentAdapter(safeJob);
+                                PrintAttributes.Builder builder = new PrintAttributes.Builder();
+                                builder.setMediaSize(landscape
+                                        ? PrintAttributes.MediaSize.ISO_A4.asLandscape()
+                                        : PrintAttributes.MediaSize.ISO_A4.asPortrait());
+                                builder.setMinMargins(PrintAttributes.Margins.NO_MARGINS);
+                                pm.print(safeJob, adapter, builder.build());
+                            } catch (Exception e) {
+                                Toast.makeText(MainActivity.this, "تعذر فتح الطباعة", Toast.LENGTH_SHORT).show();
+                            }
+                        }
+                    });
+                    printWebView.loadDataWithBaseURL(APP_URL, html, "text/html", "UTF-8", null);
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "تعذر فتح الطباعة", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+    }
+
     private void injectBlobDownloadInterceptor() {
         if (webView == null) return;
         String js = "(function(){"
@@ -297,10 +341,11 @@ public class MainActivity extends AppCompatActivity {
         settings.setTextZoom(100);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
-        settings.setUserAgentString(settings.getUserAgentString() + " AlMohaderApp/2.4.5");
+        settings.setUserAgentString(settings.getUserAgentString() + " AlMohaderApp/2.4.7");
 
         webView.addJavascriptInterface(new BiometricBridge(this), "AlMohaderBiometric");
         webView.addJavascriptInterface(new BlobDownloadBridge(), "AlMohaderDownloads");
+        webView.addJavascriptInterface(new PrintBridge(), "AlMohaderPrint");
 
         webView.setWebViewClient(new WebViewClient() {
             @Override

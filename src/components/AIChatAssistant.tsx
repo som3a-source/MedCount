@@ -291,6 +291,7 @@ export function AIChatPanel({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const ttsBlobCacheRef = useRef<Map<string, string>>(new Map());
   const ttsAbortRef = useRef<AbortController | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaChunksRef = useRef<Blob[]>([]);
@@ -344,6 +345,23 @@ export function AIChatPanel({
         streamAbortRef.current = null;
       }
       stopSpeaking();
+      ttsBlobCacheRef.current.forEach((url) => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
+      });
+      ttsBlobCacheRef.current.clear();
+      if (audioRef.current) {
+        try {
+          audioRef.current.pause();
+          audioRef.current.src = '';
+        } catch {
+          // ignore
+        }
+        audioRef.current = null;
+      }
       if (speechRecRef.current) {
         try {
           speechRecRef.current.stop();
@@ -399,14 +417,58 @@ export function AIChatPanel({
     setCallUsingFallbackMic(false);
   }
 
+  function getPersistentAudio(): HTMLAudioElement {
+    if (!audioRef.current) {
+      const el = new Audio();
+      el.preload = 'auto';
+      audioRef.current = el;
+    }
+    return audioRef.current;
+  }
+
+  function base64ToObjectUrl(base64: string, mimeType: string, cacheKey: string): string {
+    const existing = ttsBlobCacheRef.current.get(cacheKey);
+    if (existing) return existing;
+    const binStr = atob(base64);
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) {
+      bytes[i] = binStr.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], { type: mimeType || 'audio/wav' });
+    const url = URL.createObjectURL(blob);
+    const cache = ttsBlobCacheRef.current;
+    if (cache.size >= 12) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey) {
+        const oldUrl = cache.get(oldestKey);
+        if (oldUrl) {
+          try {
+            URL.revokeObjectURL(oldUrl);
+          } catch {
+            // ignore
+          }
+        }
+        cache.delete(oldestKey);
+      }
+    }
+    cache.set(cacheKey, url);
+    return url;
+  }
+
   function stopSpeaking() {
     if (ttsAbortRef.current) {
       ttsAbortRef.current.abort();
       ttsAbortRef.current = null;
     }
     if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current = null;
+      try {
+        audioRef.current.onended = null;
+        audioRef.current.onerror = null;
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+      } catch {
+        // ignore
+      }
     }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -456,6 +518,7 @@ export function AIChatPanel({
           utter.onend = done;
           utter.onerror = done;
           window.speechSynthesis.cancel();
+          window.speechSynthesis.resume?.();
           window.speechSynthesis.speak(utter);
         };
         if (window.speechSynthesis.getVoices().length > 0) {
@@ -475,9 +538,25 @@ export function AIChatPanel({
 
       const curPrefs = prefsRef.current;
       const detectedLang = detectMessageLang(text, curPrefs.accent);
+      const cacheKey = `${curPrefs.gender}:${curPrefs.accent}:${detectedLang}:${text.trim().slice(0, 260)}`;
+      const cachedUrl = ttsBlobCacheRef.current.get(cacheKey);
+      const playUrl = (url: string) => {
+        const audio = getPersistentAudio();
+        audio.onended = () => done();
+        audio.onerror = () => browserSpeak();
+        audio.src = url;
+        audio.currentTime = 0;
+        audio.play().catch(() => browserSpeak());
+      };
+
+      if (cachedUrl) {
+        playUrl(cachedUrl);
+        return;
+      }
+
       const ctrl = new AbortController();
       ttsAbortRef.current = ctrl;
-      const timer = window.setTimeout(() => ctrl.abort(), 8500);
+      const timer = window.setTimeout(() => ctrl.abort(), 4500);
       const token = getAuthToken();
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
@@ -502,17 +581,8 @@ export function AIChatPanel({
           if (!resp.ok) throw new Error('tts_failed');
           const res = (await resp.json()) as { audioBase64?: string; mimeType?: string };
           if (!res?.audioBase64 || !callActiveRef.current) throw new Error('no_audio');
-          const audio = new Audio(`data:${res.mimeType || 'audio/wav'};base64,${res.audioBase64}`);
-          audioRef.current = audio;
-          audio.onended = () => {
-            if (audioRef.current === audio) audioRef.current = null;
-            done();
-          };
-          audio.onerror = () => {
-            if (audioRef.current === audio) audioRef.current = null;
-            browserSpeak();
-          };
-          await audio.play();
+          const url = base64ToObjectUrl(res.audioBase64, res.mimeType || 'audio/wav', cacheKey);
+          playUrl(url);
         })
         .catch(() => {
           window.clearTimeout(timer);
@@ -528,7 +598,7 @@ export function AIChatPanel({
     });
   }
 
-  function scheduleCallListen(delayMs = 260) {
+  function scheduleCallListen(delayMs = 100) {
     if (!callActiveRef.current) return;
     if (callMutedRef.current) {
       setCallStatus('muted');
@@ -569,7 +639,7 @@ export function AIChatPanel({
       text: '',
       createdAt: new Date().toISOString(),
     };
-    const historyForApi = [...messagesRef.current, userMsg].slice(-10).map((m) => ({
+    const historyForApi = [...messagesRef.current, userMsg].slice(-4).map((m) => ({
       role: m.role,
       text: m.text,
     }));
@@ -666,7 +736,7 @@ export function AIChatPanel({
       setCallStatus('speaking');
       await speakForCall(accumulated.trim());
     }
-    scheduleCallListen(260);
+    scheduleCallListen(100);
   }
 
   async function listenInCall() {
@@ -716,7 +786,7 @@ export function AIChatPanel({
           if (captured.trim()) {
             void processCallUtterance(captured.trim());
           } else {
-            scheduleCallListen(420);
+            scheduleCallListen(220);
           }
         };
         callRecRef.current = rec;
@@ -848,7 +918,7 @@ export function AIChatPanel({
 
     await speakForCall(greeting);
     if (callActiveRef.current) {
-      scheduleCallListen(220);
+      scheduleCallListen(120);
     }
   }
 
@@ -908,6 +978,7 @@ export function AIChatPanel({
       utter.onerror = () => setSpeakingId(null);
       setSpeakingId(msgId);
       window.speechSynthesis.cancel();
+      window.speechSynthesis.resume?.();
       window.speechSynthesis.speak(utter);
     };
 
@@ -937,9 +1008,30 @@ export function AIChatPanel({
 
     const curPrefs = prefsRef.current;
     const detectedLang = detectMessageLang(msg.text, curPrefs.accent);
+    const cacheKey = `${curPrefs.gender}:${curPrefs.accent}:${detectedLang}:${msg.text.trim().slice(0, 260)}`;
+    const playUrl = async (url: string) => {
+      const audio = getPersistentAudio();
+      audio.onended = () => setSpeakingId(null);
+      audio.onerror = () => speakWithBrowserFallback(msg.text, msg.id);
+      audio.src = url;
+      audio.currentTime = 0;
+      await audio.play();
+    };
+
+    const cachedUrl = ttsBlobCacheRef.current.get(cacheKey);
+    if (cachedUrl) {
+      try {
+        await playUrl(cachedUrl);
+        return;
+      } catch {
+        speakWithBrowserFallback(msg.text, msg.id);
+        return;
+      }
+    }
+
     const ctrl = new AbortController();
     ttsAbortRef.current = ctrl;
-    const timer = setTimeout(() => ctrl.abort(), 8500);
+    const timer = setTimeout(() => ctrl.abort(), 4500);
     try {
       const token = getAuthToken();
       const headers: Record<string, string> = {
@@ -964,17 +1056,8 @@ export function AIChatPanel({
       if (!resp.ok) throw new Error('tts_failed');
       const res = (await resp.json()) as { audioBase64?: string; mimeType?: string };
       if (!res?.audioBase64) throw new Error('no_audio');
-      const audio = new Audio(`data:${res.mimeType || 'audio/wav'};base64,${res.audioBase64}`);
-      audioRef.current = audio;
-      audio.onended = () => {
-        if (audioRef.current === audio) audioRef.current = null;
-        setSpeakingId(null);
-      };
-      audio.onerror = () => {
-        if (audioRef.current === audio) audioRef.current = null;
-        speakWithBrowserFallback(msg.text, msg.id);
-      };
-      await audio.play();
+      const url = base64ToObjectUrl(res.audioBase64, res.mimeType || 'audio/wav', cacheKey);
+      await playUrl(url);
     } catch {
       clearTimeout(timer);
       speakWithBrowserFallback(msg.text, msg.id);
@@ -1174,7 +1257,7 @@ export function AIChatPanel({
       createdAt: new Date().toISOString(),
     };
 
-    const historyForApi = [...messages, userMsg].slice(-10).map((m) => ({
+    const historyForApi = [...messages, userMsg].slice(-4).map((m) => ({
       role: m.role,
       text: m.text,
     }));

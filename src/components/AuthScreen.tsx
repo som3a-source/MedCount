@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { Delete, Fingerprint, LockKeyhole, ShieldCheck, UserCheck } from 'lucide-react';
+import { Building2, Delete, Fingerprint, LockKeyhole, ShieldCheck, UserCheck } from 'lucide-react';
 import { OFFICIAL_LOGO_PATH, type AuthUser } from '../shared/types.ts';
 import { apiFetch, apiPost, setAuthToken } from '../lib/api.ts';
 import {
@@ -27,6 +27,14 @@ interface AuthScreenProps {
 }
 
 type LoginTarget = 'admin' | 'prep' | 'owner';
+const LAST_BRANCH_KEY = 'almohader_last_branch_code';
+
+interface PublicBranch {
+  id: number;
+  code: string;
+  name: string;
+  welcome_message: string;
+}
 
 export function AuthScreen({
   needsSetup: _needsSetup,
@@ -38,6 +46,14 @@ export function AuthScreen({
   onAuthenticated,
 }: AuthScreenProps) {
   const [roleTab, setRoleTab] = useState<LoginTarget>('admin');
+  const [branchCode, setBranchCode] = useState<string>(() => {
+    try {
+      return localStorage.getItem(LAST_BRANCH_KEY) || '27';
+    } catch {
+      return '27';
+    }
+  });
+  const [branches, setBranches] = useState<PublicBranch[]>([]);
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -46,6 +62,25 @@ export function AuthScreen({
 
   const logoTapRef = useRef<{ count: number; timer: number | null }>({ count: 0, timer: null });
   const inputRef = useRef<HTMLInputElement>(null);
+  const branchInputRef = useRef<HTMLInputElement>(null);
+
+  const normalizedBranchInput = branchCode.trim().toUpperCase().replace(/\s+/g, '');
+  const matchedBranch = branches.find((b) => b.code.toUpperCase() === normalizedBranchInput) || null;
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/branches/public', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : { branches: [] }))
+      .then((data: { branches?: PublicBranch[] }) => {
+        if (cancelled) return;
+        const list = Array.isArray(data.branches) ? data.branches : [];
+        setBranches(list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const silentCheckTimerRef = useRef<number | null>(null);
   const silentCheckAbortRef = useRef<AbortController | null>(null);
   const silentCheckSeqRef = useRef(0);
@@ -197,7 +232,7 @@ export function AuthScreen({
     function onWindowKeyDown(e: globalThis.KeyboardEvent) {
       if (loading || passkeyLoading) return;
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return;
+      if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target === branchInputRef.current)) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === 'Enter') {
         if (pin.length > 0) {
@@ -267,14 +302,29 @@ export function AuthScreen({
 
   async function submitLogin(username: string, code: string) {
     if (!username || !code || loading) return;
+    if (username !== 'owner' && !normalizedBranchInput) {
+      setError('أدخل كود الفرع أولاً');
+      return;
+    }
     cancelSilentOwnerCheck();
     setError('');
     setLoading(true);
     try {
-      const res = await apiPost<{ token: string; user: AuthUser }>('/api/login', {
+      const payload: { username: string; password: string; branchCode?: string } = {
         username,
         password: code,
-      });
+      };
+      if (username !== 'owner') {
+        payload.branchCode = normalizedBranchInput;
+      }
+      const res = await apiPost<{ token: string; user: AuthUser }>('/api/login', payload);
+      if (username !== 'owner' && normalizedBranchInput) {
+        try {
+          localStorage.setItem(LAST_BRANCH_KEY, normalizedBranchInput);
+        } catch {
+          // ignore
+        }
+      }
       setAuthToken(res.token);
       onAuthenticated(res.user);
     } catch (err) {
@@ -365,6 +415,46 @@ export function AuthScreen({
               <span>المحضر</span>
             </button>
           </div>
+
+          {!isOwnerMode && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-extrabold text-slate-700 inline-flex items-center gap-1">
+                  <Building2 className="w-3.5 h-3.5 text-[#2E3A87]" />
+                  <span>كود الفرع</span>
+                </label>
+                {matchedBranch ? (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-extrabold">
+                    {matchedBranch.name}
+                  </span>
+                ) : normalizedBranchInput ? (
+                  <span className="px-2 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-bold">
+                    فرع غير مسجل
+                  </span>
+                ) : null}
+              </div>
+              <input
+                ref={branchInputRef}
+                type="text"
+                dir="ltr"
+                inputMode="numeric"
+                value={branchCode}
+                onChange={(e) => {
+                  setBranchCode(e.target.value);
+                  setError('');
+                }}
+                placeholder="27"
+                aria-label="كود الفرع"
+                className={`w-full h-11 px-3 rounded-xl border-2 text-center text-base font-mono font-extrabold tracking-widest focus:outline-none ${
+                  matchedBranch
+                    ? 'border-emerald-300 bg-emerald-50/40 text-slate-900'
+                    : normalizedBranchInput
+                      ? 'border-rose-300 bg-rose-50/40 text-rose-900'
+                      : 'border-slate-200 bg-slate-50 text-slate-900 focus:border-[#2E3A87]'
+                }`}
+              />
+            </div>
+          )}
 
           {error && (
             <div className="px-3 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold text-center">

@@ -22,6 +22,7 @@ import {
   Fingerprint,
   Smartphone,
   Rocket,
+  Building2,
 } from 'lucide-react';
 import { useEffect } from 'react';
 import type {
@@ -65,6 +66,7 @@ import {
 import { FreeNumberInput } from './FreeNumberInput.tsx';
 import { TelegramIcon, WhatsAppIcon } from './ContactFooter.tsx';
 import { ReleasesManagerPanel } from './ReleasesManagerPanel.tsx';
+import { BranchesManagerPanel } from './BranchesManagerPanel.tsx';
 import type { Notice } from './Banner.tsx';
 
 interface ManagedPasswordAccount {
@@ -91,11 +93,12 @@ const THEMES: { id: AccentTheme; label: string; swatch: string }[] = [
 
 const ALIAS_FIELDS: (keyof FieldMapping)[] = ['code', 'name', 'location', 'qty', 'price', 'batch', 'expiry', 'unit'];
 
-type OwnerTab = 'brand' | 'general' | 'zones' | 'print' | 'labels' | 'columns' | 'passwords' | 'updates' | 'backup';
+type OwnerTab = 'brand' | 'general' | 'branches' | 'zones' | 'print' | 'labels' | 'columns' | 'passwords' | 'updates' | 'backup';
 
 const OWNER_TABS: { id: OwnerTab; label: string; icon: typeof Palette }[] = [
   { id: 'brand', label: 'الهوية والمظهر', icon: Palette },
   { id: 'general', label: 'الإعدادات العامة', icon: Sliders },
+  { id: 'branches', label: 'الفروع', icon: Building2 },
   { id: 'zones', label: 'المناطق', icon: Layers },
   { id: 'print', label: 'ورقة الجرد', icon: Printer },
   { id: 'labels', label: 'كارت الليبل', icon: Tag },
@@ -2177,6 +2180,8 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
         </div>
       </section>
       )}
+
+      {activeTab === 'branches' && <BranchesManagerPanel onNotice={onNotice} />}
 
       {activeTab === 'updates' && (
         <ReleasesManagerPanel

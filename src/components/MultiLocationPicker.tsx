@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
-import { Search, Layers, X, ChevronDown, MapPin, Building2, Check } from 'lucide-react';
+import { Search, Layers, X, MapPin, Building2, Check } from 'lucide-react';
 import type { LineSummary, LocationSummary, ZoneDefinition } from '../shared/types.ts';
-import { DEFAULT_ZONE_DEFINITIONS, classifyLocationZone, shortLocation } from '../shared/types.ts';
+import { DEFAULT_ZONE_DEFINITIONS, classifyLocationZone } from '../shared/types.ts';
 import { formatNum } from '../lib/api.ts';
 
 interface MultiLocationPickerProps {
@@ -30,6 +30,13 @@ interface LineCard {
 function fastCompare(a: string, b: string): number {
   if (a === b) return 0;
   return a < b ? -1 : 1;
+}
+
+// First 5 characters of a location (e.g. "04-310A1-01" -> "04-31")
+function getShortLinePrefix(loc: string): string {
+  const clean = String(loc || '').trim().toUpperCase().replace(/\s+/g, '');
+  if (!clean) return '';
+  return clean.slice(0, 5);
 }
 
 export function MultiLocationPicker({
@@ -63,8 +70,6 @@ export function MultiLocationPicker({
 
   const [activeLineCode, setActiveLineCode] = useState<string>('');
   const [locSearch, setLocSearch] = useState('');
-  const [dropdownOpen, setDropdownOpen] = useState(false);
-  const [visibleLimit, setVisibleLimit] = useState(80);
 
   const selectedSet = useMemo(() => new Set(selected), [selected]);
   const activePrefixes = useMemo(() => selectedPrefixes.map((p) => p.toUpperCase()), [selectedPrefixes]);
@@ -146,60 +151,65 @@ export function MultiLocationPicker({
     return focusedLine ? [focusedLine] : [];
   }, [lineCards, selectedLineCodes, focusedLine]);
 
-  const lineScopedLocations = useMemo(() => {
-    const merged: LocationSummary[] = [];
+  // Unique short 5-character prefixes (e.g. 04-31, 04-32) across all selected zones
+  const scopedShortPrefixes = useMemo(() => {
+    const map = new Map<string, string[]>();
     for (const c of scopedLines) {
-      for (const l of c.locations) merged.push(l);
+      for (const l of c.locations) {
+        const sp = getShortLinePrefix(l.location);
+        if (!sp) continue;
+        const arr = map.get(sp);
+        if (arr) arr.push(l.location);
+        else map.set(sp, [l.location]);
+      }
     }
-    merged.sort((a, b) => fastCompare(a.location, b.location));
-    const q = locSearch.trim().toLowerCase();
-    if (!q) return merged;
-    return merged.filter(
-      (l) =>
-        l.location.toLowerCase().includes(q) ||
-        shortLocation(l.location).toLowerCase().includes(q) ||
-        (l.zoneName || '').toLowerCase().includes(q)
-    );
-  }, [scopedLines, locSearch]);
+    return Array.from(map.entries())
+      .map(([prefix, locs]) => ({ prefix, locs }))
+      .sort((a, b) => fastCompare(a.prefix, b.prefix));
+  }, [scopedLines]);
 
-  const visibleLocations = useMemo(
-    () => lineScopedLocations.slice(0, visibleLimit),
-    [lineScopedLocations, visibleLimit]
-  );
+  const filteredShortPrefixes = useMemo(() => {
+    const q = locSearch.trim().toUpperCase();
+    if (!q) return scopedShortPrefixes;
+    return scopedShortPrefixes.filter((item) => item.prefix.includes(q));
+  }, [scopedShortPrefixes, locSearch]);
 
-  const totalScopedLocCount = useMemo(
-    () => scopedLines.reduce((sum, c) => sum + c.locCount, 0),
-    [scopedLines]
-  );
-  const totalScopedItemCount = useMemo(
-    () => scopedLines.reduce((sum, c) => sum + c.itemCount, 0),
-    [scopedLines]
-  );
+  function isShortPrefixActive(item: { prefix: string; locs: string[] }): boolean {
+    if (selected.length > 0) {
+      return item.locs.length > 0 && item.locs.every((loc) => selectedSet.has(loc));
+    }
+    return activePrefixes.some((p) => {
+      if (p === item.prefix) return true;
+      if (p.length <= 2 && item.prefix.startsWith(p)) return true;
+      return false;
+    });
+  }
 
   function handleToggleLine(code: string) {
     setLocSearch('');
-    setVisibleLimit(80);
-    setDropdownOpen(true);
 
     if (onSelectedPrefixesChange) {
-      const current = new Set(activePrefixes.map((p) => p.toUpperCase()));
+      const current = activePrefixes.map((p) => p.toUpperCase());
+      const hasAnyInZone = current.some((p) => p === code || p.startsWith(`${code}-`) || (p.length > 2 && p.slice(0, 2) === code));
+
       if (selected.length > 0) {
-        // Switching from explicit single-location mode to multi-zone prefix mode
-        current.add(code);
+        const kept = current.filter((p) => !p.startsWith(code));
+        kept.push(code);
         onChange([]);
-        onSelectedPrefixesChange(Array.from(current).sort(fastCompare));
+        onSelectedPrefixesChange(Array.from(new Set(kept)).sort(fastCompare));
         setActiveLineCode(code);
         return;
       }
-      if (current.has(code)) {
-        current.delete(code);
+
+      let next: string[];
+      if (hasAnyInZone) {
+        next = current.filter((p) => !(p === code || p.startsWith(`${code}-`) || (p.length > 2 && p.slice(0, 2) === code)));
       } else {
-        current.add(code);
+        next = Array.from(new Set([...current, code])).sort(fastCompare);
       }
-      const next = Array.from(current).sort(fastCompare);
       onSelectedPrefixesChange(next);
       onChange([]);
-      setActiveLineCode(next[next.length - 1] || '');
+      setActiveLineCode(next[next.length - 1]?.slice(0, 2) || '');
     } else {
       const lineLocs = lineCards.find((c) => c.code === code)?.locations.map((l) => l.location) || [];
       const lineLocSet = new Set(lineLocs);
@@ -225,27 +235,47 @@ export function MultiLocationPicker({
     }
   }
 
-  function toggleSingleLocation(locName: string) {
-    const isPrefixMode = activePrefixes.length > 0 && selected.length === 0;
-    if (isPrefixMode) {
-      onSelectedPrefixesChange?.([]);
-      onChange([locName]);
+  function toggleShortPrefix(item: { prefix: string; locs: string[] }) {
+    const zoneCode = item.prefix.slice(0, 2).toUpperCase();
+    setActiveLineCode(zoneCode);
+
+    if (onSelectedPrefixesChange) {
+      const current = new Set(activePrefixes.map((p) => p.toUpperCase()));
+      if (selected.length > 0) {
+        onChange([]);
+        onSelectedPrefixesChange([item.prefix]);
+        return;
+      }
+
+      if (current.has(zoneCode)) {
+        // Switching from whole zone (e.g. "04") to a specific line prefix (e.g. "04-310")
+        current.delete(zoneCode);
+        current.add(item.prefix);
+      } else if (current.has(item.prefix)) {
+        current.delete(item.prefix);
+      } else {
+        current.add(item.prefix);
+      }
+
+      const next = Array.from(current).sort(fastCompare);
+      onSelectedPrefixesChange(next);
+      onChange([]);
       return;
     }
 
-    onSelectedPrefixesChange?.([]);
-    if (selectedSet.has(locName)) {
-      onChange(selected.filter((x) => x !== locName));
+    const locSet = new Set(item.locs);
+    const allIn = item.locs.length > 0 && item.locs.every((loc) => selectedSet.has(loc));
+    if (allIn) {
+      onChange(selected.filter((x) => !locSet.has(x)));
     } else {
-      onChange(Array.from(new Set([...selected, locName])));
+      onChange(Array.from(new Set([...selected, ...item.locs])));
     }
   }
 
   const isAllScopedActive = Boolean(
     scopedLines.length > 0 &&
-      ((activePrefixes.length > 0 && selected.length === 0) ||
+      ((selected.length === 0 && scopedLines.every((c) => activePrefixes.includes(c.code))) ||
         (selected.length > 0 &&
-          lineScopedLocations.length > 0 &&
           scopedLines.every((c) => c.locations.every((l) => selectedSet.has(l.location)))))
   );
 
@@ -273,9 +303,9 @@ export function MultiLocationPicker({
   }, [activeMode, activePrefixes, selected, selectedSet, locations, totalItemsAll]);
 
   return (
-    <div className={`bg-white border border-slate-200 rounded-2xl ${compact ? 'p-3.5' : 'p-4 sm:p-5'} space-y-4`}>
+    <div className={`bg-white border border-slate-200 rounded-2xl ${compact ? 'p-2.5' : 'p-3 sm:p-4'} space-y-2.5`}>
       {/* Header + Summary */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-bold text-slate-900">{title}</h3>
           <p className="text-xs text-slate-600 mt-0.5 tabular-nums font-medium">
@@ -303,63 +333,63 @@ export function MultiLocationPicker({
       </div>
 
       {/* Mode Switch: Full Warehouse vs Specific Line */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+      <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
           onClick={() => setMode('warehouse')}
-          className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border-2 text-right transition-colors cursor-pointer min-h-[54px] ${
+          className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border-2 text-right transition-colors cursor-pointer min-h-[46px] ${
             activeMode === 'warehouse'
               ? 'bg-[#2E3A87] text-white border-[#2E3A87]'
               : 'bg-slate-50 hover:bg-white text-slate-800 border-slate-200'
           }`}
         >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Building2 className={`w-5 h-5 shrink-0 ${activeMode === 'warehouse' ? 'text-white' : 'text-[#2E3A87]'}`} />
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Building2 className={`w-4 h-4 shrink-0 ${activeMode === 'warehouse' ? 'text-white' : 'text-[#2E3A87]'}`} />
             <div className="min-w-0">
-              <div className="text-sm font-bold truncate">جرد المخزن بالكامل</div>
-              <div className={`text-[11px] tabular-nums ${activeMode === 'warehouse' ? 'text-white/80' : 'text-slate-500'}`}>
-                {formatNum(locations.length, 0)} موقع · {formatNum(totalItemsAll, 0)} صنف
+              <div className="text-xs font-bold truncate">كامل المخزن</div>
+              <div className={`text-[10px] tabular-nums truncate ${activeMode === 'warehouse' ? 'text-white/80' : 'text-slate-500'}`}>
+                {formatNum(locations.length, 0)} · {formatNum(totalItemsAll, 0)}
               </div>
             </div>
           </div>
-          {activeMode === 'warehouse' && <Check className="w-4 h-4 shrink-0" />}
+          {activeMode === 'warehouse' && <Check className="w-3.5 h-3.5 shrink-0" />}
         </button>
 
         <button
           type="button"
           onClick={() => setMode('line')}
-          className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border-2 text-right transition-colors cursor-pointer min-h-[54px] ${
+          className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border-2 text-right transition-colors cursor-pointer min-h-[46px] ${
             activeMode === 'line'
               ? 'bg-[#2E3A87] text-white border-[#2E3A87]'
               : 'bg-slate-50 hover:bg-white text-slate-800 border-slate-200'
           }`}
         >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Layers className={`w-5 h-5 shrink-0 ${activeMode === 'line' ? 'text-white' : 'text-[#0E7CC4]'}`} />
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Layers className={`w-4 h-4 shrink-0 ${activeMode === 'line' ? 'text-white' : 'text-[#0E7CC4]'}`} />
             <div className="min-w-0">
-              <div className="text-sm font-bold truncate">جرد منطقة / عدة مناطق</div>
-              <div className={`text-[11px] tabular-nums ${activeMode === 'line' ? 'text-white/80' : 'text-slate-500'}`}>
-                {lineCards.length} لاين / منطقة — يمكنك اختيار أكثر من واحدة
+              <div className="text-xs font-bold truncate">مناطق محددة</div>
+              <div className={`text-[10px] tabular-nums truncate ${activeMode === 'line' ? 'text-white/80' : 'text-slate-500'}`}>
+                {lineCards.length} منطقة
               </div>
             </div>
           </div>
-          {activeMode === 'line' && <Check className="w-4 h-4 shrink-0" />}
+          {activeMode === 'line' && <Check className="w-3.5 h-3.5 shrink-0" />}
         </button>
       </div>
 
       {/* Specific Line Mode: Step 1 Line Selector -> Step 2 Scoped Locations List (NO Checkboxes!) */}
       {activeMode === 'line' && (
-        <div className="space-y-4 pt-2 border-t border-slate-100">
-          {/* Step 1: Select One or Multiple Lines / Zones */}
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-bold text-slate-700">1. اختر منطقة أو أكثر (اضغط للإضافة أو الإلغاء)</span>
+        <div className="space-y-2.5 pt-2 border-t border-slate-100">
+          {/* Step 1: Select One or Multiple Lines / Zones (compact 3-col grid) */}
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <span className="text-xs font-bold text-slate-700">1. اختر منطقة أو أكثر</span>
               {selectedLineCodes.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1" dir="ltr">
                   {selectedLineCodes.map((c) => (
                     <span
                       key={c}
-                      className="text-[11px] font-bold text-[#2E3A87] bg-[#E8EBF7] px-2 py-0.5 rounded-md ltr-code font-mono"
+                      className="text-[10px] font-bold text-[#2E3A87] bg-[#E8EBF7] px-1.5 py-0.5 rounded ltr-code font-mono"
                     >
                       {c}
                     </span>
@@ -367,7 +397,7 @@ export function MultiLocationPicker({
                 </div>
               )}
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-1.5">
               {lineCards.map((card) => {
                 const isSelected = selectedLineCodes.includes(card.code);
                 return (
@@ -375,23 +405,23 @@ export function MultiLocationPicker({
                     key={card.code}
                     type="button"
                     onClick={() => handleToggleLine(card.code)}
-                    className={`p-3 rounded-xl border-2 text-right transition-colors cursor-pointer flex flex-col justify-between gap-1 min-h-[78px] ${
+                    className={`p-2 rounded-xl border-2 text-right transition-colors cursor-pointer flex flex-col justify-between gap-0.5 min-h-[58px] ${
                       isSelected
                         ? 'bg-[#2E3A87] text-white border-[#2E3A87] shadow-xs'
                         : 'bg-slate-50 hover:bg-white text-slate-900 border-slate-200 hover:border-[#2E3A87]/60'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2 w-full">
+                    <div className="flex items-center justify-between gap-1 w-full">
                       <span
                         dir="ltr"
-                        className={`ltr-code text-base font-mono font-bold leading-none ${
+                        className={`ltr-code text-sm font-mono font-extrabold leading-none ${
                           isSelected ? 'text-white' : 'text-[#2E3A87]'
                         }`}
                       >
                         {card.code}
                       </span>
                       <span
-                        className={`text-[10px] font-bold inline-flex items-center gap-1 ${
+                        className={`text-[9px] font-bold inline-flex items-center gap-0.5 ${
                           isSelected
                             ? 'text-white/90'
                             : card.kind === 'stock'
@@ -401,15 +431,15 @@ export function MultiLocationPicker({
                                 : 'text-slate-500'
                         }`}
                       >
-                        {isSelected && <Check className="w-3 h-3" />}
-                        {card.kind === 'stock' ? 'استوك' : card.kind === 'shelf' ? 'شلف' : 'منطقة'}
+                        {isSelected && <Check className="w-2.5 h-2.5" />}
+                        {card.kind === 'stock' ? 'ستوك' : card.kind === 'shelf' ? 'شلف' : 'عام'}
                       </span>
                     </div>
-                    <div className={`text-xs font-bold leading-tight truncate w-full ${isSelected ? 'text-white' : 'text-slate-800'}`}>
+                    <div className={`text-[10px] font-bold leading-tight truncate w-full ${isSelected ? 'text-white' : 'text-slate-800'}`}>
                       {card.name}
                     </div>
-                    <div className={`text-[11px] tabular-nums ${isSelected ? 'text-white/85' : 'text-slate-500'}`}>
-                      {card.locCount} موقع · {formatNum(card.itemCount, 0)} صنف
+                    <div className={`text-[9px] tabular-nums truncate ${isSelected ? 'text-white/85' : 'text-slate-500'}`}>
+                      {card.locCount} · {formatNum(card.itemCount, 0)}
                     </div>
                   </button>
                 );
@@ -417,136 +447,74 @@ export function MultiLocationPicker({
             </div>
           </div>
 
-          {/* Step 2: ONLY Locations belonging to the selected line(s) — NO checkboxes! */}
+          {/* Step 2: Side-by-side compact 5-char line prefixes (e.g. 04-31) */}
           {scopedLines.length > 0 && (
             <div className="space-y-2.5 pt-3 border-t border-slate-100">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-800">
                   <MapPin className="w-4 h-4 text-[#0E7CC4] shrink-0" />
                   <span>
-                    2. مواقع المناطق المحددة{' '}
+                    2. اللوكيشن{' '}
                     <span className="ltr-code font-mono text-[#2E3A87]" dir="ltr">
                       ({scopedLines.map((c) => c.code).join(', ')})
                     </span>
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleSelectAllScopedLines}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
-                    isAllScopedActive
-                      ? 'bg-[#2E3A87] text-white border-[#2E3A87]'
-                      : 'bg-white text-[#2E3A87] border-[#2E3A87]/40 hover:bg-[#E8EBF7]'
-                  }`}
-                >
-                  {isAllScopedActive
-                    ? 'جميع مواقع المحدد مفعّلة ✓'
-                    : `تحديد كل المواقع (${totalScopedLocCount})`}
-                </button>
-              </div>
-
-              {/* Selectable Dropdown Trigger */}
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setDropdownOpen((v) => !v)}
-                  className="w-full h-11 px-3.5 rounded-xl border-2 border-slate-200 hover:border-[#2E3A87] bg-white flex items-center justify-between gap-2 text-xs font-bold text-slate-800 cursor-pointer"
-                >
-                  <span className="truncate">
-                    {isAllScopedActive
-                      ? `جميع مواقع (${scopedLines.map((c) => c.code).join(' + ')}) — ${totalScopedLocCount} موقع · ${formatNum(totalScopedItemCount, 0)} صنف`
-                      : selected.length > 0
-                        ? `تم تحديد ${selected.length} موقع محدد`
-                        : `اختر موقع أو أكثر من المناطق المحددة...`}
-                  </span>
-                  <ChevronDown
-                    className={`w-4 h-4 text-slate-500 shrink-0 transition-transform ${
-                      dropdownOpen ? 'rotate-180' : ''
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleSelectAllScopedLines}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                      isAllScopedActive
+                        ? 'bg-[#2E3A87] text-white border-[#2E3A87]'
+                        : 'bg-white text-[#2E3A87] border-[#2E3A87]/40 hover:bg-[#E8EBF7]'
                     }`}
-                  />
-                </button>
+                  >
+                    {isAllScopedActive ? 'الكل محدد ✓' : `تحديد الكل (${scopedShortPrefixes.length})`}
+                  </button>
+                </div>
               </div>
 
-              {/* Selected locations quick chips */}
-              {!isAllScopedActive && selected.length > 0 && (
-                <div className="flex flex-wrap gap-1.5" dir="ltr">
-                  {selected.map((loc) => (
+              {scopedShortPrefixes.length > 16 && (
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    value={locSearch}
+                    onChange={(e) => setLocSearch(e.target.value)}
+                    dir="ltr"
+                    placeholder="04-31"
+                    className="w-full h-9 pr-9 pl-3 rounded-xl border border-slate-300 bg-white text-xs font-mono font-bold text-left focus:outline-none focus:border-[#2E3A87]"
+                  />
+                </div>
+              )}
+
+              <div
+                dir="ltr"
+                className={`grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 gap-1.5 p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 overflow-y-auto ${
+                  compact ? 'max-h-48' : 'max-h-60'
+                }`}
+              >
+                {filteredShortPrefixes.map((item) => {
+                  const isOn = isShortPrefixActive(item);
+                  return (
                     <button
-                      key={loc}
+                      key={item.prefix}
                       type="button"
-                      onClick={() => toggleSingleLocation(loc)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#E8EBF7] text-[#1E2761] border border-[#2E3A87]/25 text-xs font-mono font-bold cursor-pointer"
+                      onClick={() => toggleShortPrefix(item)}
+                      className={`h-9 px-1.5 rounded-lg border font-mono text-xs font-extrabold transition-all cursor-pointer flex items-center justify-center tracking-tight ${
+                        isOn
+                          ? 'bg-[#2E3A87] border-[#2E3A87] text-white shadow-xs'
+                          : 'bg-white border-slate-200 hover:border-[#2E3A87] text-slate-800'
+                      }`}
                     >
-                      <span className="ltr-code">{loc}</span>
-                      <X className="w-3 h-3" />
+                      {item.prefix}
                     </button>
-                  ))}
-                </div>
-              )}
-
-              {/* Searchable Selectable List (NO checkboxes!) */}
-              {dropdownOpen && (
-                <div className="border border-slate-200 rounded-xl bg-slate-50/70 p-2.5 space-y-2">
-                  <div className="relative">
-                    <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      value={locSearch}
-                      onChange={(e) => {
-                        setLocSearch(e.target.value);
-                        setVisibleLimit(80);
-                      }}
-                      placeholder={`ابحث داخل مواقع (${scopedLines.map((c) => c.code).join(', ')})...`}
-                      className="w-full h-10 pr-9 pl-3 rounded-lg border border-slate-300 bg-white text-xs font-medium focus:outline-none focus:border-[#2E3A87]"
-                    />
-                  </div>
-
-                  <div className={`grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-1.5 overflow-y-auto ${compact ? 'max-h-48' : 'max-h-64'} pl-0.5`}>
-                    {visibleLocations.map((loc) => {
-                      const isOn = isAllScopedActive || selectedSet.has(loc.location);
-                      return (
-                        <button
-                          key={loc.location}
-                          type="button"
-                          onClick={() => toggleSingleLocation(loc.location)}
-                          className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-left transition-colors cursor-pointer min-h-[44px] ${
-                            isOn
-                              ? 'bg-[#2E3A87] border-[#2E3A87] text-white'
-                              : 'bg-white border-slate-200 hover:border-[#2E3A87]/60 text-slate-900'
-                          }`}
-                        >
-                          <span className="ltr-code font-mono text-xs font-bold truncate" dir="ltr">
-                            {loc.location}
-                          </span>
-                          <span
-                            className={`text-[11px] font-bold tabular-nums shrink-0 ${
-                              isOn ? 'text-white/85' : 'text-slate-500'
-                            }`}
-                          >
-                            {loc.items} صنف
-                          </span>
-                        </button>
-                      );
-                    })}
-                    {lineScopedLocations.length === 0 && (
-                      <div className="col-span-full py-4 text-center text-xs text-slate-500">
-                        لا توجد مواقع مطابقة داخل المناطق المحددة.
-                      </div>
-                    )}
-                  </div>
-
-                  {lineScopedLocations.length > visibleLimit && (
-                    <div className="flex justify-center pt-1">
-                      <button
-                        type="button"
-                        onClick={() => setVisibleLimit((v) => v + 80)}
-                        className="px-4 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
-                      >
-                        عرض المزيد ({lineScopedLocations.length - visibleLimit})
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
+                  );
+                })}
+                {filteredShortPrefixes.length === 0 && (
+                  <div className="col-span-full py-3 text-center text-xs text-slate-500">لا توجد نتائج مطابقة</div>
+                )}
+              </div>
             </div>
           )}
         </div>

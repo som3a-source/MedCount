@@ -7,9 +7,11 @@ import {
   type FieldMapping,
   type UploadDiagnostics,
   type UploadedSheetInfo,
+  type UploadHoldItem,
   type UploadMultiLocItem,
   type UploadNoLocItem,
   type UploadSimilarInLineGroup,
+  type UploadStageItem,
   type UploadSummary,
   type ZoneDefinition,
 } from '../src/shared/types.ts';
@@ -255,6 +257,21 @@ export interface DiagnosticInputItem {
   qty: string | number;
 }
 
+function isStageLocation(locUpper: string): boolean {
+  return /(^|[\s\-_/])(STAGE|STAGING|STG)([\s\-_/0-9]|$)|استيج|ستيج/i.test(locUpper);
+}
+
+function classifyHoldCategory(locUpper: string): string | null {
+  if (/PICK[\s\-_]*TO|PICKTO/i.test(locUpper)) return 'PICKTO';
+  if (/(^|[\s\-_/])ROT([\s\-_/0-9]|$)/i.test(locUpper)) return 'ROT';
+  if (/QUAR|QUARANTINE|حجر/i.test(locUpper)) return 'QUARANTINE';
+  if (/DAMAG|DMG|تالف|كسر/i.test(locUpper)) return 'DAMAGED';
+  if (/EXPIR|(^|[\s\-_/])EXP([\s\-_/0-9]|$)|منتهي/i.test(locUpper)) return 'EXPIRED';
+  if (/RETURN|(^|[\s\-_/])RET([\s\-_/0-9]|$)|مرتجع/i.test(locUpper)) return 'RETURN';
+  if (/HOLD|BLOCK|هولد|محجوز/i.test(locUpper)) return 'HOLD';
+  return null;
+}
+
 export function computeDiagnosticsFromItems(
   items: DiagnosticInputItem[],
   zones?: ZoneDefinition[]
@@ -263,6 +280,8 @@ export function computeDiagnosticsFromItems(
   const itemShelfMap = new Map<string, { code: string; name: string; locs: Map<string, number> }>();
   const itemStockMap = new Map<string, { code: string; name: string; locs: Map<string, number> }>();
   const noLocationAll: UploadNoLocItem[] = [];
+  const stageAll: UploadStageItem[] = [];
+  const holdAll: UploadHoldItem[] = [];
   const lineItemsMap = new Map<string, Map<string, { code: string; name: string; location: string; qty: number }>>();
 
   for (let i = 0; i < items.length; i++) {
@@ -282,6 +301,24 @@ export function computeDiagnosticsFromItems(
     if (!locMissing && (code || name)) {
       const locUpper = loc.toUpperCase();
       const itemKey = code ? code.toLowerCase() : `name:${name.toLowerCase()}`;
+
+      // Detect Stage (unplaced) items
+      if (isStageLocation(locUpper)) {
+        stageAll.push({ row: it.row, code: code || '—', name: name || '—', location: locUpper, qty: safeQty });
+      }
+      // Detect Hold items (PICKTO, ROT, HOLD, QUARANTINE, DAMAGED, EXPIRED, RETURN)
+      const holdCat = classifyHoldCategory(locUpper);
+      if (holdCat) {
+        holdAll.push({
+          row: it.row,
+          code: code || '—',
+          name: name || '—',
+          location: locUpper,
+          qty: safeQty,
+          category: holdCat,
+        });
+      }
+
       const cls = classifyLocationZone(locUpper, effectiveZones);
 
       if (cls.kind === 'shelf') {
@@ -300,7 +337,7 @@ export function computeDiagnosticsFromItems(
         rec.locs.set(locUpper, (rec.locs.get(locUpper) || 0) + safeQty);
       }
 
-      if (name) {
+      if (name && !holdCat && !isStageLocation(locUpper)) {
         const line = getLineShortcut(locUpper);
         let inLine = lineItemsMap.get(line);
         if (!inLine) {
@@ -315,23 +352,40 @@ export function computeDiagnosticsFromItems(
     }
   }
 
-  const buildMultiList = (map: Map<string, { code: string; name: string; locs: Map<string, number> }>): UploadMultiLocItem[] => {
+  const buildMultiList = (
+    map: Map<string, { code: string; name: string; locs: Map<string, number> }>,
+    attachShelf = false
+  ): UploadMultiLocItem[] => {
     const out: UploadMultiLocItem[] = [];
-    for (const rec of map.values()) {
+    for (const [itemKey, rec] of map.entries()) {
       if (rec.locs.size > 1) {
         const locations = Array.from(rec.locs.entries())
           .map(([location, qty]) => ({ location, qty }))
           .sort((a, b) => a.location.localeCompare(b.location));
         const totalQty = locations.reduce((acc, x) => acc + x.qty, 0);
-        out.push({ code: rec.code, name: rec.name, totalQty, locations });
+        const shelfRec = attachShelf ? itemShelfMap.get(itemKey) : undefined;
+        const shelfLocations = shelfRec
+          ? Array.from(shelfRec.locs.entries())
+              .map(([location, qty]) => ({ location, qty }))
+              .sort((a, b) => a.location.localeCompare(b.location))
+          : [];
+        out.push({
+          code: rec.code,
+          name: rec.name,
+          totalQty,
+          locations,
+          ...(attachShelf ? { shelfLocations } : {}),
+        });
       }
     }
     out.sort((a, b) => b.locations.length - a.locations.length || b.totalQty - a.totalQty);
     return out;
   };
 
-  const multiShelfAll = buildMultiList(itemShelfMap);
-  const multiStockAll = buildMultiList(itemStockMap);
+  const multiShelfAll = buildMultiList(itemShelfMap, false);
+  const multiStockAll = buildMultiList(itemStockMap, true);
+  stageAll.sort((a, b) => a.location.localeCompare(b.location) || a.name.localeCompare(b.name));
+  holdAll.sort((a, b) => a.category.localeCompare(b.category) || a.location.localeCompare(b.location) || a.name.localeCompare(b.name));
 
   // Pre-compute name roots and zone metadata per line for same-zone move suggestions
   const lineRoots = new Map<string, Set<string>>();
@@ -418,10 +472,14 @@ export function computeDiagnosticsFromItems(
     multiStockCount: multiStockAll.length,
     noLocationCount: noLocationAll.length,
     similarInLineCount: similarAll.length,
+    stageCount: stageAll.length,
+    holdCount: holdAll.length,
     multiShelf: multiShelfAll.slice(0, 200),
     multiStock: multiStockAll.slice(0, 200),
     noLocation: noLocationAll.slice(0, 300),
     similarInLine: similarAll.slice(0, 200),
+    stageItems: stageAll.slice(0, 500),
+    holdItems: holdAll.slice(0, 500),
   };
 }
 
@@ -667,7 +725,7 @@ export function buildExcelReportBuffer(
 
 export function buildDiagnosticsExcelBuffer(
   diag: UploadDiagnostics,
-  kind: 'multiShelf' | 'multiStock' | 'noLocation' | 'similarInLine'
+  kind: 'multiShelf' | 'multiStock' | 'noLocation' | 'similarInLine' | 'stageItems' | 'holdItems'
 ): { buffer: Buffer; filename: string } {
   if (kind === 'multiShelf') {
     return {
@@ -690,14 +748,35 @@ export function buildDiagnosticsExcelBuffer(
       filename: 'multi_stock_locations.xlsx',
       buffer: buildExcelReportBuffer(
         'تعدد الاستوك',
-        ['كود الصنف', 'اسم الصنف', 'عدد المواقع', 'الإجمالي', 'المواقع والكميات'],
+        ['كود الصنف', 'اسم الصنف', 'لوكيشن الشلف', 'عدد الاستوكات', 'إجمالي الاستوك', 'مواقع الاستوك والكميات'],
         diag.multiStock.map((it) => [
           it.code,
           it.name,
+          (it.shelfLocations || []).map((s) => `${s.location} (${s.qty})`).join(' | ') || '—',
           it.locations.length,
           it.totalQty,
           it.locations.map((l) => `${l.location} (${l.qty})`).join(' | '),
         ])
+      ),
+    };
+  }
+  if (kind === 'stageItems') {
+    return {
+      filename: 'stage_unplaced_items.xlsx',
+      buffer: buildExcelReportBuffer(
+        'أصناف Stage غير مسكنة',
+        ['الصف', 'كود الصنف', 'اسم الصنف', 'الموقع (Stage)', 'الكمية'],
+        (diag.stageItems || []).map((it) => [it.row, it.code, it.name, it.location, it.qty])
+      ),
+    };
+  }
+  if (kind === 'holdItems') {
+    return {
+      filename: 'hold_pickto_rot_items.xlsx',
+      buffer: buildExcelReportBuffer(
+        'أصناف الهولد',
+        ['التصنيف', 'الصف', 'كود الصنف', 'اسم الصنف', 'الموقع', 'الكمية'],
+        (diag.holdItems || []).map((it) => [it.category, it.row, it.code, it.name, it.location, it.qty])
       ),
     };
   }

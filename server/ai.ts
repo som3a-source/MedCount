@@ -793,10 +793,10 @@ function buildGeneralChatPayload(params: {
   const trimmedMsgs = rawMsgs
     .map((m) => ({
       role: m?.role === 'assistant' ? ('assistant' as const) : ('user' as const),
-      text: String(m?.text || '').trim().slice(0, 12000),
+      text: String(m?.text || '').trim().slice(0, 2000),
     }))
     .filter((m) => m.text.length > 0)
-    .slice(-10);
+    .slice(-4);
 
   const attachments = Array.isArray(params.attachments) ? params.attachments.slice(0, 4) : [];
   if (trimmedMsgs.length === 0 && attachments.length === 0) {
@@ -827,7 +827,7 @@ function buildGeneralChatPayload(params: {
     ? 'أنت الآن في مكالمة صوتية مباشرة مع المستخدم. رد بجمل قصيرة وطبيعية ومباشرة جداً (جملة إلى 3 جمل بالكثير) مناسبة للنطق الصوتي، وبدون أي تنسيق Markdown أو نجوم أو قوائم أو أكواد أو إيموجي.'
     : 'أجب بأسلوب طبيعي وسلس وبسيط ومباشر مثل ChatGPT وCopilot بدون مقدمات أو شرح زائد. استخدم مربعات كود ``` فقط عند وجود كود أو معادلة.';
 
-  const extraCtx = String(params.systemContext || '').trim().slice(0, 400);
+  const extraCtx = String(params.systemContext || '').trim().slice(0, 250);
   const systemInstruction = [
     identityLine,
     'لا تذكر أبداً قوائم طويلة بقدراتك أو أي تعريف رسمي طويل.',
@@ -888,6 +888,66 @@ function buildGeneralChatPayload(params: {
   return { contentBlocks, systemInstruction, model: 'gemini-3.5-flash-lite' };
 }
 
+function tryInstantFastPathReply(params: {
+  messages: AIChatMessageInput[];
+  attachments?: AIChatAttachmentInput[];
+  accent?: AIAccent;
+  gender?: AIVoiceGender;
+}): string | null {
+  if (Array.isArray(params.attachments) && params.attachments.length > 0) return null;
+  const rawMsgs = Array.isArray(params.messages) ? params.messages : [];
+  const lastUser = [...rawMsgs].reverse().find((m) => m?.role === 'user');
+  const raw = String(lastUser?.text || '').trim();
+  if (!raw || raw.length > 48) return null;
+  const norm = raw
+    .toLowerCase()
+    .replace(/[؟?!.,،؛:ـ"'`~]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const isMale = params.gender === 'male';
+  const isFusha = params.accent === 'arabic';
+
+  if (/^(who are you|what is your name|whats your name|what are you)$/.test(norm)) {
+    return "I'm your personal assistant. How can I help you?";
+  }
+  if (/^(hi|hello|hey|good morning|good evening)$/.test(norm)) {
+    return "Hi! I'm your personal assistant. How can I help?";
+  }
+  if (/^(thanks|thank you|thx)$/.test(norm)) {
+    return "You're welcome! Let me know if you need anything else.";
+  }
+
+  if (/^(انت مين|انتي مين|من انت|مين انت|مين انتي|اسمك ايه|ما اسمك|عرفني بنفسك|عرفيني بنفسك|انت ايه|انتي ايه)$/.test(norm)) {
+    if (isFusha) {
+      return isMale ? 'أنا مساعدك الشخصي، كيف أساعدك؟' : 'أنا مساعدتك الشخصية، كيف أساعدك؟';
+    }
+    return isMale ? 'أنا مساعدك الشخصي، أقدر أساعدك إزاي؟' : 'أنا مساعدتك الشخصية، أقدر أساعدك إزاي؟';
+  }
+  if (/^(السلام عليكم|سلام عليكم|سلام|اهلا|أهلا|اهلين|مرحبا|صباح الخير|مساء الخير|ازيك|ازيكم|عامل ايه|عامله ايه|اخبارك ايه|هاي|هلو)$/.test(norm)) {
+    if (/سلام/.test(norm)) {
+      return isFusha
+        ? isMale
+          ? 'وعليكم السلام ورحمة الله، أنا مساعدك الشخصي، كيف أساعدك؟'
+          : 'وعليكم السلام ورحمة الله، أنا مساعدتك الشخصية، كيف أساعدك؟'
+        : 'وعليكم السلام! أهلاً بيك، أقدر أساعدك إزاي؟';
+    }
+    if (/صباح/.test(norm)) return isFusha ? 'صباح النور، كيف أساعدك اليوم؟' : 'صباح النور! أقدر أساعدك إزاي النهارده؟';
+    if (/مساء/.test(norm)) return isFusha ? 'مساء النور، كيف أساعدك اليوم؟' : 'مساء النور! أقدر أساعدك إزاي؟';
+    return isFusha
+      ? isMale
+        ? 'أهلاً بك، أنا مساعدك الشخصي، كيف أساعدك؟'
+        : 'أهلاً بك، أنا مساعدتك الشخصية، كيف أساعدك؟'
+      : 'أهلاً بيك! الحمد لله كله تمام، أقدر أساعدك إزاي؟';
+  }
+  if (/^(شكرا|شكرا ليك|شكرا جدا|متشكر|الف شكر|تسلم|تسلمي|يسلمو|تمام شكرا|ميرسي)$/.test(norm)) {
+    return isFusha ? 'العفو، تحت أمرك دائماً.' : 'العفو، تحت أمرك في أي وقت!';
+  }
+  return null;
+}
+
 export async function runGeneralAIChat(params: {
   messages: AIChatMessageInput[];
   attachments?: AIChatAttachmentInput[];
@@ -896,6 +956,9 @@ export async function runGeneralAIChat(params: {
   systemContext?: string;
   voiceMode?: boolean;
 }): Promise<{ reply: string; model: string }> {
+  const instant = tryInstantFastPathReply(params);
+  if (instant) return { reply: instant, model: 'fast-path' };
+
   const { contentBlocks, systemInstruction, model } = buildGeneralChatPayload(params);
   try {
     const interaction = await ai.interactions.create({
@@ -928,6 +991,12 @@ export async function streamGeneralAIChat(
   },
   onDelta: (chunk: string) => void
 ): Promise<{ reply: string; model: string }> {
+  const instant = tryInstantFastPathReply(params);
+  if (instant) {
+    onDelta(instant);
+    return { reply: instant, model: 'fast-path' };
+  }
+
   const { contentBlocks, systemInstruction, model } = buildGeneralChatPayload(params);
   let fullReply = '';
   try {
@@ -953,6 +1022,10 @@ export async function streamGeneralAIChat(
   }
 }
 
+const TTS_CACHE_MAX = 80;
+const TTS_CACHE_TTL_MS = 60 * 60 * 1000;
+const memTtsCache = new Map<string, { audioBase64: string; mimeType: string; ts: number }>();
+
 export async function synthesizeAISpeech(params: {
   text: string;
   gender?: AIVoiceGender;
@@ -977,7 +1050,7 @@ export async function synthesizeAISpeech(params: {
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 680);
+    .slice(0, 380);
 
   if (!cleanText) {
     throw new AIServiceError('لا يوجد نص لتحويله إلى صوت.', 400, 'BAD_INPUT');
@@ -1022,6 +1095,12 @@ export async function synthesizeAISpeech(params: {
         : 'Warm, natural, friendly Egyptian Arabic male voice speaking colloquial Egyptian Arabic';
   }
 
+  const ttsCacheKey = `${gender}:${language}:${cleanText}`;
+  const cachedTts = memTtsCache.get(ttsCacheKey);
+  if (cachedTts && Date.now() - cachedTts.ts < TTS_CACHE_TTL_MS) {
+    return { audioBase64: cachedTts.audioBase64, mimeType: cachedTts.mimeType };
+  }
+
   try {
     const interaction = await audioAi.interactions.create({
       model: 'gemini-3.8-flash-lite-tts',
@@ -1052,7 +1131,13 @@ export async function synthesizeAISpeech(params: {
     if (!audio?.data) {
       throw new AIServiceError('تعذر توليد الصوت لهذه الرسالة حالياً.', 502, 'UPSTREAM');
     }
-    return { audioBase64: audio.data, mimeType: audio.mime_type || 'audio/wav' };
+    const mimeType = audio.mime_type || 'audio/wav';
+    if (memTtsCache.size >= TTS_CACHE_MAX) {
+      const oldest = memTtsCache.keys().next().value;
+      if (oldest) memTtsCache.delete(oldest);
+    }
+    memTtsCache.set(ttsCacheKey, { audioBase64: audio.data, mimeType, ts: Date.now() });
+    return { audioBase64: audio.data, mimeType };
   } catch (err) {
     if (err instanceof AIServiceError) throw err;
     throw classifyGeminiError(err, 'تعذر تشغيل النطق الصوتي بالذكاء الاصطناعي حالياً.');

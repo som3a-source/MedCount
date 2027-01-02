@@ -5,7 +5,7 @@ import { APP_VERSION, formatVersionBadge } from '../shared/version.ts';
 import { getAuthToken } from '../lib/api.ts';
 
 const SEEN_VERSION_KEY = 'almohader_seen_version';
-const CHECK_INTERVAL_MS = 25_000;
+const CHECK_INTERVAL_MS = 15_000;
 
 export const CHECK_UPDATE_EVENT = 'almohader-check-update';
 export const OPEN_CHANGELOG_EVENT = 'almohader-open-changelog';
@@ -56,6 +56,7 @@ export function AppUpdateNotifier({ onVersionDetected }: AppUpdateNotifierProps)
   const [pending, setPending] = useState<PendingUpdate | null>(null);
   const [updating, setUpdating] = useState(false);
   const [justUpdatedTo, setJustUpdatedTo] = useState<string | null>(null);
+  const [upToDateNotice, setUpToDateNotice] = useState<string | null>(null);
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [releases, setReleases] = useState<AppRelease[]>([]);
   const [currentVersion, setCurrentVersion] = useState<string>(APP_VERSION);
@@ -106,7 +107,10 @@ export function AppUpdateNotifier({ onVersionDetected }: AppUpdateNotifierProps)
 
   const checkServerVersion = useCallback(
     async (manual = false) => {
-      if (!navigator.onLine) return;
+      if (!navigator.onLine) {
+        if (manual) setUpToDateNotice('لا يوجد اتصال بالإنترنت');
+        return;
+      }
       try {
         const res = await fetch(`/api/app/version?t=${Date.now()}`, {
           cache: 'no-store',
@@ -137,6 +141,7 @@ export function AppUpdateNotifier({ onVersionDetected }: AppUpdateNotifierProps)
 
           if (manual) {
             setJustUpdatedTo(null);
+            setUpToDateNotice('أنت تستخدم أحدث إصدار');
           }
           return;
         }
@@ -149,19 +154,22 @@ export function AppUpdateNotifier({ onVersionDetected }: AppUpdateNotifierProps)
         if (versionChanged || buildChanged) {
           const key = `${data.version}__${data.buildId || ''}`;
           if (!manual && dismissedKeyRef.current === key) return;
+          setUpToDateNotice(null);
           setPending({
             version: data.version,
             previousVersion: baselineVersionRef.current,
-            title: data.title || 'يتوفر تحديث جديد للبرنامج',
-            notes: data.notes || '',
+            title: 'تحديث جديد متاح',
+            notes: '',
             releasedAt: data.releasedAt || '',
             buildId: data.buildId || '',
             reason: versionChanged ? 'version' : 'build',
             key,
           });
+        } else if (manual) {
+          setUpToDateNotice('أنت تستخدم أحدث إصدار');
         }
       } catch {
-        // Ignore transient network errors
+        if (manual) setUpToDateNotice('تعذر فحص التحديث حالياً');
       }
     },
     [onVersionDetected]
@@ -197,6 +205,13 @@ export function AppUpdateNotifier({ onVersionDetected }: AppUpdateNotifierProps)
     const t = window.setTimeout(() => setJustUpdatedTo(null), 6000);
     return () => window.clearTimeout(t);
   }, [justUpdatedTo]);
+
+  // Auto-hide manual up-to-date toast after 3.5 seconds
+  useEffect(() => {
+    if (!upToDateNotice) return;
+    const t = window.setTimeout(() => setUpToDateNotice(null), 3500);
+    return () => window.clearTimeout(t);
+  }, [upToDateNotice]);
 
   // Clean up ?_v= param from URL after update reload
   useEffect(() => {
@@ -299,8 +314,8 @@ export function AppUpdateNotifier({ onVersionDetected }: AppUpdateNotifierProps)
             prev || {
               version: ver,
               previousVersion: ver,
-              title: 'تم تنزيل تحديث جديد للتطبيق',
-              notes: 'اضغط تحديث الآن لتطبيق آخر التعديلات.',
+              title: 'تحديث جديد متاح',
+              notes: '',
               releasedAt: '',
               buildId: '',
               reason: 'sw',
@@ -372,22 +387,16 @@ export function AppUpdateNotifier({ onVersionDetected }: AppUpdateNotifierProps)
             </button>
           </div>
 
-          <div className="p-4 space-y-3">
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <div className="text-sm font-bold text-slate-900">{pending.title}</div>
-                {pending.reason === 'version' &&
-                  pending.previousVersion &&
-                  pending.previousVersion !== pending.version && (
-                    <span dir="ltr" className="text-[11px] font-bold text-slate-500 shrink-0">
-                      {formatVersionBadge(pending.previousVersion)} → {formatVersionBadge(pending.version)}
-                    </span>
-                  )}
-              </div>
-              {pending.notes && (
-                <p className="text-xs leading-relaxed text-slate-600 whitespace-pre-line">{pending.notes}</p>
+          <div className="p-3.5 space-y-3">
+            {pending.reason === 'version' &&
+              pending.previousVersion &&
+              pending.previousVersion !== pending.version && (
+                <div className="flex items-center justify-center">
+                  <span dir="ltr" className="text-xs font-extrabold text-slate-600 bg-slate-100 px-3 py-1 rounded-full">
+                    {formatVersionBadge(pending.previousVersion)} → {formatVersionBadge(pending.version)}
+                  </span>
+                </div>
               )}
-            </div>
 
             <div className="flex items-center gap-2">
               <button
@@ -426,6 +435,25 @@ export function AppUpdateNotifier({ onVersionDetected }: AppUpdateNotifierProps)
           <button
             type="button"
             onClick={() => setJustUpdatedTo(null)}
+            aria-label="إغلاق"
+            className="p-0.5 rounded-full hover:bg-white/20"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Manual check up-to-date toast */}
+      {!pending && !justUpdatedTo && upToDateNotice && (
+        <div
+          dir="rtl"
+          className="no-print fixed top-3 left-1/2 -translate-x-1/2 z-[75] flex items-center gap-2 px-4 py-2 rounded-full bg-slate-900 text-white text-xs font-extrabold shadow-xl"
+        >
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{upToDateNotice}</span>
+          <button
+            type="button"
+            onClick={() => setUpToDateNotice(null)}
             aria-label="إغلاق"
             className="p-0.5 rounded-full hover:bg-white/20"
           >

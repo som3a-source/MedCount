@@ -262,6 +262,92 @@ export function initDatabase(): void {
   if (!cyCols.includes('selected_locs_json')) {
     db.exec("ALTER TABLE cycles ADD COLUMN selected_locs_json TEXT DEFAULT '[]'");
   }
+  if (!cyCols.includes('branch_code')) {
+    db.exec("ALTER TABLE cycles ADD COLUMN branch_code TEXT DEFAULT '27'");
+    db.exec("UPDATE cycles SET branch_code = '27' WHERE branch_code IS NULL OR TRIM(branch_code) = ''");
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_cycles_branch ON cycles(branch_code, id DESC)');
+
+  const sessCols = db.prepare('PRAGMA table_info(sessions)').all().map((c) => String(c.name));
+  if (!sessCols.includes('branch_code')) {
+    db.exec("ALTER TABLE sessions ADD COLUMN branch_code TEXT DEFAULT ''");
+  }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS branches (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      welcome_message TEXT DEFAULT '',
+      active INTEGER DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS expiry_uploads (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      branch_code TEXT NOT NULL DEFAULT '27',
+      title TEXT NOT NULL,
+      original_name TEXT DEFAULT '',
+      sheet_name TEXT DEFAULT '',
+      total_items INTEGER DEFAULT 0,
+      expired_count INTEGER DEFAULT 0,
+      critical_count INTEGER DEFAULT 0,
+      warning_count INTEGER DEFAULT 0,
+      safe_count INTEGER DEFAULT 0,
+      violation_count INTEGER DEFAULT 0,
+      created_by TEXT DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS expiry_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      upload_id INTEGER NOT NULL,
+      branch_code TEXT NOT NULL DEFAULT '27',
+      serial_no TEXT DEFAULT '',
+      item_code TEXT DEFAULT '',
+      item_name TEXT DEFAULT '',
+      location TEXT DEFAULT '',
+      shelf_location TEXT DEFAULT '',
+      stock_location TEXT DEFAULT '',
+      shelf_life TEXT DEFAULT '',
+      shelf_life_months REAL,
+      entry_policy TEXT DEFAULT '',
+      policy_months REAL,
+      expiry_raw TEXT DEFAULT '',
+      expiry_date TEXT DEFAULT '',
+      expiry_month TEXT DEFAULT '',
+      lot_number TEXT DEFAULT '',
+      batch_number TEXT DEFAULT '',
+      qty TEXT DEFAULT '',
+      days_remaining INTEGER,
+      status TEXT DEFAULT 'unknown',
+      policy_status TEXT DEFAULT 'review'
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_expiry_uploads_branch ON expiry_uploads(branch_code, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_expiry_items_upload ON expiry_items(upload_id, expiry_month);
+    CREATE INDEX IF NOT EXISTS idx_expiry_items_branch ON expiry_items(branch_code, upload_id);
+  `);
+
+  const expCols = db.prepare('PRAGMA table_info(expiry_items)').all().map((c) => String(c.name));
+  if (!expCols.includes('location')) {
+    db.exec("ALTER TABLE expiry_items ADD COLUMN location TEXT DEFAULT ''");
+  }
+  if (!expCols.includes('shelf_location')) {
+    db.exec("ALTER TABLE expiry_items ADD COLUMN shelf_location TEXT DEFAULT ''");
+  }
+  if (!expCols.includes('stock_location')) {
+    db.exec("ALTER TABLE expiry_items ADD COLUMN stock_location TEXT DEFAULT ''");
+  }
+  if (!expCols.includes('batch_number')) {
+    db.exec("ALTER TABLE expiry_items ADD COLUMN batch_number TEXT DEFAULT ''");
+  }
+
+  db.prepare(
+    `INSERT OR IGNORE INTO branches(code, name, welcome_message, active, created_at, updated_at)
+     VALUES(?, ?, ?, 1, ?, ?)`
+  ).run('27', 'فرع بنها', 'أهلاً بكم في فرع بنها', nowStr(), nowStr());
 
   const userCols = db.prepare('PRAGMA table_info(users)').all().map((c) => String(c.name));
   if (!userCols.includes('permissions_json')) {
@@ -979,3 +1065,41 @@ export function saveIncentiveFormula(next: Partial<IncentiveFormula>): Incentive
   return merged;
 }
 
+export function normalizeBranchCode(raw: unknown): string {
+  return String(raw ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '')
+    .slice(0, 24);
+}
+
+export interface DbBranchRow {
+  id: number;
+  code: string;
+  name: string;
+  welcome_message: string;
+  active: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export function getBranchByCode(rawCode: unknown): DbBranchRow | null {
+  const code = normalizeBranchCode(rawCode);
+  if (!code) return null;
+  const row = db
+    .prepare('SELECT id, code, name, welcome_message, active, created_at, updated_at FROM branches WHERE code = ?')
+    .get(code) as DbBranchRow | undefined;
+  return row || null;
+}
+
+export function listBranches(): DbBranchRow[] {
+  return db
+    .prepare('SELECT id, code, name, welcome_message, active, created_at, updated_at FROM branches ORDER BY CAST(code AS INTEGER) ASC, code ASC')
+    .all() as unknown as DbBranchRow[];
+}
+
+export function listActiveBranches(): DbBranchRow[] {
+  return db
+    .prepare('SELECT id, code, name, welcome_message, active, created_at, updated_at FROM branches WHERE active = 1 ORDER BY CAST(code AS INTEGER) ASC, code ASC')
+    .all() as unknown as DbBranchRow[];
+}

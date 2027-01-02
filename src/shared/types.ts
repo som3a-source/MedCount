@@ -17,6 +17,19 @@ export interface AuthUser {
   created?: string;
   permissions_json?: string;
   permissions?: UserPermissions;
+  branch_code?: string;
+  branch_name?: string;
+  branch_welcome?: string;
+}
+
+export interface BranchRecord {
+  id: number;
+  code: string;
+  name: string;
+  welcome_message: string;
+  active: number;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface Cycle {
@@ -40,6 +53,7 @@ export interface Cycle {
   locked_by?: string;
   selected_lines_json?: string;
   selected_locs_json?: string;
+  branch_code?: string;
 }
 
 export type CountScope = 'location' | 'line' | 'warehouse';
@@ -771,7 +785,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     showSignaturesOnPrint: true,
     showBookQtyDefault: true,
     beepOnScan: true,
-    consolidateShelfStockDefault: false,
+    consolidateShelfStockDefault: true,
     floatingChatBubble: false,
   },
   printTemplate: DEFAULT_PRINT_TEMPLATE,
@@ -928,6 +942,7 @@ export interface UploadMultiLocItem {
   name: string;
   totalQty: number;
   locations: UploadDiagnosticLocEntry[];
+  shelfLocations?: UploadDiagnosticLocEntry[];
 }
 
 export interface UploadNoLocItem {
@@ -935,6 +950,23 @@ export interface UploadNoLocItem {
   code: string;
   name: string;
   qty: number;
+}
+
+export interface UploadStageItem {
+  row: number;
+  code: string;
+  name: string;
+  location: string;
+  qty: number;
+}
+
+export interface UploadHoldItem {
+  row: number;
+  code: string;
+  name: string;
+  location: string;
+  qty: number;
+  category: string;
 }
 
 export interface UploadSimilarInLineGroup {
@@ -950,10 +982,14 @@ export interface UploadDiagnostics {
   multiStockCount: number;
   noLocationCount: number;
   similarInLineCount: number;
+  stageCount: number;
+  holdCount: number;
   multiShelf: UploadMultiLocItem[];
   multiStock: UploadMultiLocItem[];
   noLocation: UploadNoLocItem[];
   similarInLine: UploadSimilarInLineGroup[];
+  stageItems: UploadStageItem[];
+  holdItems: UploadHoldItem[];
 }
 
 export interface UploadSummary {
@@ -1365,10 +1401,96 @@ export interface CycleAnalysisSummary {
   topVarianceLocations: { location: string; diffCount: number; shortageQty: number; surplusQty: number; netValue: number }[];
 }
 
+export type ExpiryStatus = 'expired' | 'critical' | 'warning' | 'safe' | 'unknown';
+export type ExpiryPolicyStatus = 'compliant' | 'violation' | 'review';
+
+export interface ExpiryFieldMapping {
+  serial_no?: string;
+  item_code?: string;
+  item_name?: string;
+  location?: string;
+  shelf_location?: string;
+  stock_location?: string;
+  shelf_life?: string;
+  entry_policy?: string;
+  expiry_date?: string;
+  lot_number?: string;
+  batch_number?: string;
+  qty?: string;
+}
+
+export interface ExpiryUploadRecord {
+  id: number;
+  branch_code: string;
+  title: string;
+  original_name: string;
+  sheet_name: string;
+  total_items: number;
+  expired_count: number;
+  critical_count: number;
+  warning_count: number;
+  safe_count: number;
+  violation_count: number;
+  created_by: string;
+  created_at: string;
+}
+
+export interface ExpiryItemRecord {
+  id: number;
+  upload_id: number;
+  branch_code: string;
+  serial_no: string;
+  item_code: string;
+  item_name: string;
+  location?: string;
+  shelf_location?: string;
+  stock_location?: string;
+  shelf_life: string;
+  shelf_life_months: number | null;
+  entry_policy: string;
+  policy_months: number | null;
+  expiry_raw: string;
+  expiry_date: string;
+  expiry_month: string;
+  lot_number: string;
+  batch_number?: string;
+  qty: string;
+  days_remaining: number | null;
+  status: ExpiryStatus;
+  policy_status: ExpiryPolicyStatus;
+}
+
+export interface ExpiryMonthSummary {
+  month: string;
+  label: string;
+  total: number;
+  expired: number;
+  critical: number;
+  warning: number;
+  safe: number;
+  violations: number;
+  totalQty: number;
+}
+
+export interface ExpiryAnalysisResponse {
+  upload: ExpiryUploadRecord;
+  items: ExpiryItemRecord[];
+  months: ExpiryMonthSummary[];
+  stats: {
+    total: number;
+    expired: number;
+    critical: number;
+    warning: number;
+    safe: number;
+    unknown: number;
+    violations: number;
+    compliant: number;
+    review: number;
+  };
+}
+
 export function shortLocation(location: string): string {
   const s = String(location || '').trim();
   if (!s) return '—';
   return s.slice(0, 5).toUpperCase();
 }
-
-

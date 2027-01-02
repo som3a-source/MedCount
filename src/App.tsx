@@ -29,6 +29,8 @@ import {
   FileSearch,
   Loader2,
   Clock,
+  CalendarClock,
+  Building2,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -71,6 +73,7 @@ const ReportsView = lazy(() => import('./components/ReportsView.tsx').then((m) =
 const UsersAuditView = lazy(() => import('./components/UsersAuditView.tsx').then((m) => ({ default: m.UsersAuditView })));
 const OwnerStudioView = lazy(() => import('./components/OwnerStudioView.tsx').then((m) => ({ default: m.OwnerStudioView })));
 const OvertimeView = lazy(() => import('./components/OvertimeView.tsx').then((m) => ({ default: m.OvertimeView })));
+const ExpiryAnalysisView = lazy(() => import('./components/ExpiryAnalysisView.tsx').then((m) => ({ default: m.ExpiryAnalysisView })));
 const PreparersView = lazy(() => import('./components/PreparersView.tsx').then((m) => ({ default: m.PreparersView })));
 const FileDiagnosticsView = lazy(() => import('./components/FileDiagnosticsView.tsx').then((m) => ({ default: m.FileDiagnosticsView })));
 
@@ -99,6 +102,7 @@ type ViewId =
   | 'reports'
   | 'preparers'
   | 'overtime'
+  | 'expiry'
   | 'users'
   | 'owner';
 
@@ -494,6 +498,7 @@ export default function App() {
         { id: 'lookup', label: 'بحث الصنف والموقع', shortLabel: 'بحث', icon: Search, screen: 'lookup', show: features.lookup && can('lookup', 'view'), needsCycle: true },
         { id: 'drug-ai', label: 'السعر والبدائل (AI)', shortLabel: 'أسعار', icon: Sparkles, screen: 'lookup', show: features.lookup || can('lookup', 'view') || can('overview', 'view') },
         { id: 'ai-chat', label: 'مساعد المحضر', shortLabel: 'المساعد', icon: Bot, screen: 'overview', show: true },
+        { id: 'expiry', label: 'تحليل الإكسبير الشهري', shortLabel: 'الإكسبير', icon: CalendarClock, screen: 'overview', show: true },
         { id: 'overtime', label: 'الأوفر تايم والحضور', shortLabel: 'أوفر تايم', icon: Clock, screen: 'preparers', show: user.role === 'owner' || user.role === 'admin' || can('preparers', 'view') },
         { id: 'more', label: 'المزيد', shortLabel: 'المزيد', icon: LayoutGrid, screen: 'overview', show: true },
       ],
@@ -563,6 +568,13 @@ export default function App() {
       accent: 'bg-emerald-50 text-emerald-700',
     },
     {
+      id: 'expiry',
+      label: 'تحليل الإكسبير الشهري',
+      description: '',
+      icon: CalendarClock,
+      accent: 'bg-rose-50 text-rose-700',
+    },
+    {
       id: 'overtime',
       label: 'الأوفر تايم والحضور',
       description: '',
@@ -591,7 +603,7 @@ export default function App() {
       accent: 'bg-[#E8EBF7] text-[#2E3A87]',
     },
   ].filter((it) => {
-    if (it.id === 'ai-chat') return true;
+    if (it.id === 'ai-chat' || it.id === 'expiry') return true;
     if (it.id === 'diagnostics') return can('import', 'view') || can('overview', 'view') || can('locations', 'view');
     if (it.id === 'import') return can('import', 'view');
     if (it.id === 'locations') return can('locations', 'view');
@@ -884,9 +896,21 @@ export default function App() {
         </header>
 
         <main className="flex-1 p-3 sm:p-4 lg:p-6 pb-36 lg:pb-8 max-w-[1440px] w-full mx-auto">
+          {!isOwner && user.branch_code && (
+            <div className="no-print mb-3 px-3.5 py-2 rounded-xl bg-white border border-[#2E3A87]/20 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+              <div className="flex items-center gap-2 text-xs sm:text-sm font-extrabold text-[#2E3A87]">
+                <Building2 className="w-4 h-4 shrink-0" />
+                <span>{user.branch_welcome || `أهلاً بكم في ${user.branch_name || `فرع ${user.branch_code}`}`}</span>
+              </div>
+              <span className="px-2 py-0.5 rounded-full bg-[#E8EBF7] text-[#2E3A87] text-[11px] font-bold font-mono" dir="ltr">
+                {user.branch_code}
+              </span>
+            </div>
+          )}
+
           <Banner notice={notice} onClose={() => setNotice(null)} />
 
-          {isPreparerOnly && !cycleInfo && (
+          {isPreparerOnly && !cycleInfo && view !== 'expiry' && view !== 'ai-chat' && view !== 'drug-ai' && view !== 'more' && (
             <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-sm font-bold text-slate-700">
               لا يوجد ملف جرد مفعّل حالياً
             </div>
@@ -1061,6 +1085,15 @@ export default function App() {
           {view === 'reports' && cycleInfo && can('reports', 'view') && (
             <ReportsView
               cycleInfo={cycleInfo}
+              logoUrl={activeLogo}
+              companyName={settings.companyName || activeBrand}
+              onNotice={showNotice}
+            />
+          )}
+
+          {view === 'expiry' && (
+            <ExpiryAnalysisView
+              user={user}
               logoUrl={activeLogo}
               companyName={settings.companyName || activeBrand}
               onNotice={showNotice}

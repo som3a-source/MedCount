@@ -39,10 +39,10 @@ export function MoreMenuView({ items, onOpen }: MoreMenuViewProps) {
                 type="button"
                 disabled={item.disabled}
                 onClick={() => onOpen(item.id)}
-                className="group bg-white border border-slate-200 hover:border-[#2E3A87]/45 hover:shadow-md rounded-2xl px-3 py-4 flex flex-col items-center justify-center gap-2.5 text-center cursor-pointer transition-all disabled:opacity-40 disabled:cursor-not-allowed min-h-[112px]"
+                className="group bg-white border border-slate-200 hover:border-[#2E3A87]/45 active:bg-slate-50 rounded-2xl px-3 py-4 flex flex-col items-center justify-center gap-2.5 text-center cursor-pointer transition-colors duration-100 disabled:opacity-40 disabled:cursor-not-allowed min-h-[112px]"
               >
                 <div
-                  className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 transition-transform group-hover:scale-105 ${
+                  className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${
                     item.accent || 'bg-[#E8EBF7] text-[#2E3A87]'
                   }`}
                 >

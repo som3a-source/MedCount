@@ -5,13 +5,15 @@ import {
   FileSearch,
   FileSpreadsheet,
   Layers,
+  PackageX,
   RefreshCw,
   Search,
+  ShieldAlert,
 } from 'lucide-react';
 import type { CycleInfo, UploadDiagnostics } from '../shared/types.ts';
 import { apiFetch, formatNum, getAuthToken } from '../lib/api.ts';
 
-export type DiagTab = 'multiShelf' | 'multiStock' | 'noLocation' | 'similarInLine';
+export type DiagTab = 'multiShelf' | 'multiStock' | 'stageItems' | 'holdItems' | 'noLocation' | 'similarInLine';
 
 async function exportDiagnosticsExcel(
   diag: UploadDiagnostics,
@@ -40,7 +42,11 @@ async function exportDiagnosticsExcel(
               ? 'multi_shelf_locations.xlsx'
               : kind === 'multiStock'
                 ? 'multi_stock_locations.xlsx'
-                : 'items_without_location.xlsx';
+                : kind === 'stageItems'
+                  ? 'stage_unplaced_items.xlsx'
+                  : kind === 'holdItems'
+                    ? 'hold_pickto_rot_items.xlsx'
+                    : 'items_without_location.xlsx';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -75,14 +81,29 @@ async function exportDiagnosticsExcel(
     sheetName = 'تعدد الاستوك';
     fileName = 'multi_stock_locations.xlsx';
     aoa = [
-      ['كود الصنف', 'اسم الصنف', 'عدد المواقع', 'الإجمالي', 'المواقع والكميات'],
+      ['كود الصنف', 'اسم الصنف', 'لوكيشن الشلف', 'عدد الاستوكات', 'إجمالي الاستوك', 'مواقع الاستوك والكميات'],
       ...diag.multiStock.map((it) => [
         it.code,
         it.name,
+        (it.shelfLocations || []).map((s) => `${s.location} (${s.qty})`).join(' | ') || '—',
         it.locations.length,
         it.totalQty,
         it.locations.map((l) => `${l.location} (${l.qty})`).join(' | '),
       ]),
+    ];
+  } else if (kind === 'stageItems') {
+    sheetName = 'أصناف Stage';
+    fileName = 'stage_unplaced_items.xlsx';
+    aoa = [
+      ['الصف', 'كود الصنف', 'اسم الصنف', 'الموقع (Stage)', 'الكمية'],
+      ...(diag.stageItems || []).map((it) => [it.row, it.code, it.name, it.location, it.qty]),
+    ];
+  } else if (kind === 'holdItems') {
+    sheetName = 'أصناف الهولد';
+    fileName = 'hold_pickto_rot_items.xlsx';
+    aoa = [
+      ['التصنيف', 'الصف', 'كود الصنف', 'اسم الصنف', 'الموقع', 'الكمية'],
+      ...(diag.holdItems || []).map((it) => [it.category, it.row, it.code, it.name, it.location, it.qty]),
     ];
   } else if (kind === 'noLocation') {
     sheetName = 'بدون لوكيشن';
@@ -142,11 +163,13 @@ async function exportDiagnosticsExcel(
 }
 
 function pickInitialTab(diag: UploadDiagnostics): DiagTab | null {
-  if (diag.multiShelfCount > 0) return 'multiShelf';
   if (diag.multiStockCount > 0) return 'multiStock';
+  if ((diag.stageCount || 0) > 0) return 'stageItems';
+  if ((diag.holdCount || 0) > 0) return 'holdItems';
+  if (diag.multiShelfCount > 0) return 'multiShelf';
   if (diag.noLocationCount > 0) return 'noLocation';
   if (diag.similarInLineCount > 0) return 'similarInLine';
-  return 'multiShelf';
+  return 'multiStock';
 }
 
 export function FileDiagnosticsPanel({
@@ -192,10 +215,38 @@ export function FileDiagnosticsPanel({
             (it) =>
               it.name.toLowerCase().includes(q) ||
               it.code.toLowerCase().includes(q) ||
-              it.locations.some((l) => l.location.toLowerCase().includes(q))
+              it.locations.some((l) => l.location.toLowerCase().includes(q)) ||
+              (it.shelfLocations || []).some((l) => l.location.toLowerCase().includes(q))
           )
         : diagnostics.multiStock,
     [diagnostics.multiStock, q]
+  );
+
+  const filteredStage = useMemo(
+    () =>
+      q
+        ? (diagnostics.stageItems || []).filter(
+            (it) =>
+              it.name.toLowerCase().includes(q) ||
+              it.code.toLowerCase().includes(q) ||
+              it.location.toLowerCase().includes(q)
+          )
+        : diagnostics.stageItems || [],
+    [diagnostics.stageItems, q]
+  );
+
+  const filteredHold = useMemo(
+    () =>
+      q
+        ? (diagnostics.holdItems || []).filter(
+            (it) =>
+              it.name.toLowerCase().includes(q) ||
+              it.code.toLowerCase().includes(q) ||
+              it.location.toLowerCase().includes(q) ||
+              it.category.toLowerCase().includes(q)
+          )
+        : diagnostics.holdItems || [],
+    [diagnostics.holdItems, q]
   );
 
   const filteredNoLoc = useMemo(
@@ -237,17 +288,9 @@ export function FileDiagnosticsPanel({
 
   return (
     <div className="space-y-3">
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+      <div className="grid grid-cols-3 lg:grid-cols-6 gap-2">
         {(
           [
-            {
-              id: 'multiShelf',
-              label: 'تعدد الشلف',
-              count: diagnostics.multiShelfCount,
-              icon: Layers,
-              activeCls: 'border-teal-600 bg-teal-50 text-teal-900 ring-2 ring-teal-500/20',
-              warnCls: 'border-teal-200 bg-teal-50/50 text-teal-900 hover:bg-teal-50',
-            },
             {
               id: 'multiStock',
               label: 'تعدد الاستوك',
@@ -255,6 +298,30 @@ export function FileDiagnosticsPanel({
               icon: Boxes,
               activeCls: 'border-amber-600 bg-amber-50 text-amber-900 ring-2 ring-amber-500/20',
               warnCls: 'border-amber-200 bg-amber-50/50 text-amber-900 hover:bg-amber-50',
+            },
+            {
+              id: 'stageItems',
+              label: 'Stage غير مسكن',
+              count: diagnostics.stageCount || 0,
+              icon: PackageX,
+              activeCls: 'border-indigo-600 bg-indigo-50 text-indigo-900 ring-2 ring-indigo-500/20',
+              warnCls: 'border-indigo-200 bg-indigo-50/50 text-indigo-900 hover:bg-indigo-50',
+            },
+            {
+              id: 'holdItems',
+              label: 'هولد PICKTO/ROT',
+              count: diagnostics.holdCount || 0,
+              icon: ShieldAlert,
+              activeCls: 'border-purple-600 bg-purple-50 text-purple-900 ring-2 ring-purple-500/20',
+              warnCls: 'border-purple-200 bg-purple-50/50 text-purple-900 hover:bg-purple-50',
+            },
+            {
+              id: 'multiShelf',
+              label: 'تعدد الشلف',
+              count: diagnostics.multiShelfCount,
+              icon: Layers,
+              activeCls: 'border-teal-600 bg-teal-50 text-teal-900 ring-2 ring-teal-500/20',
+              warnCls: 'border-teal-200 bg-teal-50/50 text-teal-900 hover:bg-teal-50',
             },
             {
               id: 'noLocation',
@@ -266,7 +333,7 @@ export function FileDiagnosticsPanel({
             },
             {
               id: 'similarInLine',
-              label: 'مقاطع متشابهة باللاين',
+              label: 'متشابه باللاين',
               count: diagnostics.similarInLineCount,
               icon: CopyCheck,
               activeCls: 'border-[#2E3A87] bg-[#E8EBF7] text-[#1E2761] ring-2 ring-[#2E3A87]/20',
@@ -282,7 +349,7 @@ export function FileDiagnosticsPanel({
               key={card.id}
               type="button"
               onClick={() => setDiagTab((cur) => (cur === card.id ? null : card.id))}
-              className={`p-3 rounded-xl border text-right transition-all cursor-pointer flex items-center justify-between gap-2 ${
+              className={`p-2 rounded-xl border text-right transition-all cursor-pointer flex items-center justify-between gap-1.5 ${
                 isSelected
                   ? card.activeCls
                   : hasItems
@@ -291,12 +358,12 @@ export function FileDiagnosticsPanel({
               }`}
             >
               <div className="min-w-0">
-                <div className="text-[11px] font-bold truncate">{card.label}</div>
-                <div className="text-lg font-extrabold tabular-nums ltr-code mt-0.5">
+                <div className="text-[10px] font-bold truncate">{card.label}</div>
+                <div className="text-base font-extrabold tabular-nums ltr-code leading-tight mt-0.5">
                   {formatNum(card.count, 0)}
                 </div>
               </div>
-              <Icon className="w-5 h-5 shrink-0 opacity-80" />
+              <Icon className="w-4 h-4 shrink-0 opacity-80 hidden sm:block" />
             </button>
           );
         })}
@@ -310,9 +377,13 @@ export function FileDiagnosticsPanel({
                 ? `أكثر من لوكيشن شلف (${formatNum(diagnostics.multiShelfCount, 0)})`
                 : diagTab === 'multiStock'
                   ? `أكثر من لوكيشن استوك (${formatNum(diagnostics.multiStockCount, 0)})`
-                  : diagTab === 'noLocation'
-                    ? `أصناف بدون لوكيشن (${formatNum(diagnostics.noLocationCount, 0)})`
-                    : `أسماء متشابهة داخل اللاين (${formatNum(diagnostics.similarInLineCount, 0)})`}
+                  : diagTab === 'stageItems'
+                    ? `أصناف Stage غير مسكنة بالشلف (${formatNum(diagnostics.stageCount || 0, 0)})`
+                    : diagTab === 'holdItems'
+                      ? `أصناف على الهولد PICKTO / ROT (${formatNum(diagnostics.holdCount || 0, 0)})`
+                      : diagTab === 'noLocation'
+                        ? `أصناف بدون لوكيشن (${formatNum(diagnostics.noLocationCount, 0)})`
+                        : `أسماء متشابهة داخل اللاين (${formatNum(diagnostics.similarInLineCount, 0)})`}
             </span>
             <div className="flex items-center gap-2">
               <div className="relative">
@@ -348,6 +419,7 @@ export function FileDiagnosticsPanel({
                     <tr>
                       <th className="p-2 text-right border-b">الكود</th>
                       <th className="p-2 text-right border-b">الصنف</th>
+                      {diagTab === 'multiStock' && <th className="p-2 text-center border-b">لوكيشن الشلف</th>}
                       <th className="p-2 text-center border-b">المواقع</th>
                       <th className="p-2 text-center border-b">الإجمالي</th>
                       <th className="p-2 text-right border-b">التفاصيل</th>
@@ -359,7 +431,25 @@ export function FileDiagnosticsPanel({
                         <td className="p-2 font-mono font-bold text-[#2E3A87] whitespace-nowrap">
                           <span className="ltr-code">{it.code}</span>
                         </td>
-                        <td className="p-2 font-semibold text-slate-900 min-w-[160px]">{it.name}</td>
+                        <td className="p-2 font-semibold text-slate-900 min-w-[140px]">{it.name}</td>
+                        {diagTab === 'multiStock' && (
+                          <td className="p-2 text-center" dir="ltr">
+                            {(it.shelfLocations || []).length > 0 ? (
+                              <div className="flex flex-wrap justify-center gap-1">
+                                {(it.shelfLocations || []).map((s) => (
+                                  <span
+                                    key={s.location}
+                                    className="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold border bg-teal-50 border-teal-200 text-teal-900"
+                                  >
+                                    {s.location} ({formatNum(s.qty, 0)})
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="text-slate-400 font-bold text-[10px]">—</span>
+                            )}
+                          </td>
+                        )}
                         <td className="p-2 text-center font-mono font-bold tabular-nums">{it.locations.length}</td>
                         <td className="p-2 text-center font-mono font-bold tabular-nums">{formatNum(it.totalQty, 0)}</td>
                         <td className="p-2">
@@ -384,6 +474,76 @@ export function FileDiagnosticsPanel({
                 </table>
               );
             })()}
+
+            {diagTab === 'stageItems' &&
+              (filteredStage.length === 0 ? (
+                <div className="p-6 text-center text-xs font-semibold text-emerald-700">لا توجد أصناف في Stage</div>
+              ) : (
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50/90 text-slate-600 sticky top-0">
+                    <tr>
+                      <th className="p-2 text-center border-b w-12">صف</th>
+                      <th className="p-2 text-right border-b">الكود</th>
+                      <th className="p-2 text-right border-b">الصنف</th>
+                      <th className="p-2 text-center border-b">موقع Stage</th>
+                      <th className="p-2 text-center border-b">الكمية</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredStage.map((it) => (
+                      <tr key={`stg-${it.row}-${it.code}`} className="hover:bg-indigo-50/40">
+                        <td className="p-2 text-center font-mono text-slate-500 tabular-nums">{it.row}</td>
+                        <td className="p-2 font-mono font-bold text-indigo-700 whitespace-nowrap">
+                          <span className="ltr-code">{it.code}</span>
+                        </td>
+                        <td className="p-2 font-semibold text-slate-900">{it.name}</td>
+                        <td className="p-2 text-center font-mono font-bold text-indigo-900" dir="ltr">
+                          <span className="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-[11px]">
+                            {it.location}
+                          </span>
+                        </td>
+                        <td className="p-2 text-center font-mono font-bold tabular-nums">{formatNum(it.qty, 0)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ))}
+
+            {diagTab === 'holdItems' &&
+              (filteredHold.length === 0 ? (
+                <div className="p-6 text-center text-xs font-semibold text-emerald-700">لا توجد أصناف على الهولد</div>
+              ) : (
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50/90 text-slate-600 sticky top-0">
+                    <tr>
+                      <th className="p-2 text-center border-b">التصنيف</th>
+                      <th className="p-2 text-right border-b">الكود</th>
+                      <th className="p-2 text-right border-b">الصنف</th>
+                      <th className="p-2 text-center border-b">الموقع</th>
+                      <th className="p-2 text-center border-b">الكمية</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredHold.map((it) => (
+                      <tr key={`hold-${it.row}-${it.code}-${it.location}`} className="hover:bg-purple-50/40">
+                        <td className="p-2 text-center">
+                          <span className="px-2 py-0.5 rounded-full bg-purple-100 border border-purple-200 text-purple-900 font-mono text-[10px] font-extrabold">
+                            {it.category}
+                          </span>
+                        </td>
+                        <td className="p-2 font-mono font-bold text-[#2E3A87] whitespace-nowrap">
+                          <span className="ltr-code">{it.code}</span>
+                        </td>
+                        <td className="p-2 font-semibold text-slate-900">{it.name}</td>
+                        <td className="p-2 text-center font-mono font-bold text-slate-800" dir="ltr">
+                          {it.location}
+                        </td>
+                        <td className="p-2 text-center font-mono font-bold tabular-nums">{formatNum(it.qty, 0)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ))}
 
             {diagTab === 'noLocation' &&
               (filteredNoLoc.length === 0 ? (

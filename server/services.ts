@@ -65,6 +65,7 @@ export function consolidateShelfStockRows<
     qtyNum: number;
     shelfQtyNum?: number;
     stockEntries?: StockPairEntry[];
+    extraStockEntries?: StockPairEntry[];
     mergedStockNote?: string;
   }
 >(rows: T[], zones: ZoneDefinition[]): T[] {
@@ -96,28 +97,61 @@ export function consolidateShelfStockRows<
       else if (cls.kind === 'stock') stocks.push(row);
       else others.push(row);
     }
-    if (shelves.length === 0 || stocks.length === 0) {
-      out.push(...group);
+
+    // Case 1: item has both shelf & stock location(s)
+    if (shelves.length > 0 && stocks.length > 0) {
+      const primary = { ...shelves[0] };
+      const shelfOwnQty = Number.isFinite(primary.qtyNum) ? primary.qtyNum : 0;
+      const allStocks: StockPairEntry[] = stocks.map((s) => ({
+        location: String(s.location || ''),
+        qty: Math.round((Number.isFinite(s.qtyNum) ? s.qtyNum : 0) * 1000) / 1000,
+      }));
+      const firstStock = allStocks[0];
+      const extraStocks = allStocks.slice(1);
+      const totalStockQty = allStocks.reduce((sum, s) => sum + s.qty, 0);
+
+      primary.shelfQtyNum = Math.round(shelfOwnQty * 1000) / 1000;
+      // Only FIRST stock prints directly beneath the shelf item
+      primary.stockEntries = [firstStock];
+      primary.extraStockEntries = extraStocks;
+      primary.qtyNum = Math.round((shelfOwnQty + totalStockQty) * 1000) / 1000;
+      // Any additional stock locations go automatically into Notes
+      primary.mergedStockNote =
+        extraStocks.length > 0
+          ? extraStocks.map((s) => `${s.location} (${s.qty})`).join(' · ')
+          : '';
+      out.push(primary);
+      for (let i = 1; i < shelves.length; i++) out.push(shelves[i]);
+      for (const o of others) out.push(o);
       continue;
     }
-    const primary = { ...shelves[0] };
-    const shelfOwnQty = Number.isFinite(primary.qtyNum) ? primary.qtyNum : 0;
-    const stockEntries: StockPairEntry[] = stocks.map((s) => ({
-      location: String(s.location || ''),
-      qty: Math.round((Number.isFinite(s.qtyNum) ? s.qtyNum : 0) * 1000) / 1000,
-    }));
-    const extraStockQty = stockEntries.reduce((sum, s) => sum + s.qty, 0);
-    primary.shelfQtyNum = Math.round(shelfOwnQty * 1000) / 1000;
-    primary.stockEntries = stockEntries;
-    primary.qtyNum = Math.round((shelfOwnQty + extraStockQty) * 1000) / 1000;
-    // Keep mergedStockNote clean (no "Stock:" label)
-    primary.mergedStockNote = stockEntries
-      .map((s) => `${s.location} (${s.qty})`)
-      .join(' · ');
-    out.push(primary);
-    // Keep any additional distinct shelves or unclassified locations so nothing is dropped
-    for (let i = 1; i < shelves.length; i++) out.push(shelves[i]);
-    for (const o of others) out.push(o);
+
+    // Case 2: item has NO shelf, only multiple stock locations
+    if (shelves.length === 0 && stocks.length > 1) {
+      const primary = { ...stocks[0] };
+      const firstOwnQty = Number.isFinite(primary.qtyNum) ? primary.qtyNum : 0;
+      const remaining: StockPairEntry[] = stocks.slice(1).map((s) => ({
+        location: String(s.location || ''),
+        qty: Math.round((Number.isFinite(s.qtyNum) ? s.qtyNum : 0) * 1000) / 1000,
+      }));
+      const secondStock = remaining[0];
+      const extraStocks = remaining.slice(1);
+      const totalRemQty = remaining.reduce((sum, s) => sum + s.qty, 0);
+
+      primary.shelfQtyNum = Math.round(firstOwnQty * 1000) / 1000;
+      primary.stockEntries = [secondStock];
+      primary.extraStockEntries = extraStocks;
+      primary.qtyNum = Math.round((firstOwnQty + totalRemQty) * 1000) / 1000;
+      primary.mergedStockNote =
+        extraStocks.length > 0
+          ? extraStocks.map((s) => `${s.location} (${s.qty})`).join(' · ')
+          : '';
+      out.push(primary);
+      for (const o of others) out.push(o);
+      continue;
+    }
+
+    out.push(...group);
   }
   return out;
 }

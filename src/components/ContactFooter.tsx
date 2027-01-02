@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
 import { normalizeTelegramUrl, normalizeWhatsappUrl } from '../shared/types.ts';
 import { APP_VERSION, formatVersionBadge } from '../shared/version.ts';
-import { openReleaseChangelog, VERSION_UPDATED_EVENT } from './AppUpdateNotifier.tsx';
+import { openReleaseChangelog, requestManualUpdateCheck, VERSION_UPDATED_EVENT } from './AppUpdateNotifier.tsx';
 
 interface ContactFooterProps {
   contactLabel?: string;
@@ -110,28 +111,40 @@ export function ContactFooter({
       )}
 
       {showCredit && (
-        <div className="flex flex-wrap items-center justify-center gap-2">
+        <div className="flex flex-col items-center justify-center gap-1">
           <div className="text-xs font-bold text-[#2E3A87] tracking-wide" dir="ltr">
             Developed by Esmail Galhoum
           </div>
-          {isOwner ? (
+          <div className="flex items-center justify-center gap-1.5">
+            {isOwner ? (
+              <button
+                type="button"
+                onClick={() => openReleaseChangelog()}
+                title="سجل الإصدارات"
+                dir="ltr"
+                className="px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-[#2E3A87]/10 hover:border-[#2E3A87]/30 text-[11px] font-extrabold text-[#2E3A87] transition-colors cursor-pointer"
+              >
+                {versionBadge}
+              </button>
+            ) : (
+              <span
+                dir="ltr"
+                className="px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-600 select-none"
+              >
+                {versionBadge}
+              </span>
+            )}
             <button
               type="button"
-              onClick={() => openReleaseChangelog()}
-              title="عرض سجل الإصدارات والتحديثات"
-              dir="ltr"
-              className="px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-[#2E3A87]/10 hover:border-[#2E3A87]/30 text-[11px] font-extrabold text-[#2E3A87] transition-colors cursor-pointer"
+              onClick={() => requestManualUpdateCheck()}
+              title="تحديث"
+              aria-label="فحص التحديث"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-bold text-[#2E3A87] transition-colors cursor-pointer"
             >
-              {versionBadge}
+              <RefreshCw className="w-3 h-3" />
+              <span>تحديث</span>
             </button>
-          ) : (
-            <span
-              dir="ltr"
-              className="px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-500 select-none"
-            >
-              {versionBadge}
-            </span>
-          )}
+          </div>
         </div>
       )}
     </footer>

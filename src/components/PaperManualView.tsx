@@ -16,6 +16,7 @@ import {
   ZoomOut,
   SlidersHorizontal,
   X,
+  Save,
 } from 'lucide-react';
 import {
   DEFAULT_PRINT_TEMPLATE,
@@ -30,6 +31,7 @@ import {
   type ZoneDefinition,
 } from '../shared/types.ts';
 import { apiPost, apiUpload, getAuthToken } from '../lib/api.ts';
+import { printElementsFromHtml } from '../lib/print.ts';
 import { MultiLocationPicker } from './MultiLocationPicker.tsx';
 import { ManualCountView } from './ManualCountView.tsx';
 import type { Notice } from './Banner.tsx';
@@ -104,6 +106,86 @@ interface PrintSheetPayload {
   sheets: PrintSheet[];
 }
 
+const INV_STYLE_KEY = 'almohader_inv_print_style_v2';
+
+type InvColKey = 'seq' | 'code' | 'name' | 'location' | 'balance' | 'qty' | 'notes';
+const DEFAULT_INV_COL_ORDER: InvColKey[] = ['seq', 'code', 'name', 'location', 'balance', 'qty', 'notes'];
+const INV_COL_SHORT_LABELS: Record<InvColKey, string> = {
+  seq: '#',
+  code: 'الكود',
+  name: 'الاسم',
+  location: 'الموقع',
+  balance: 'الرصيد',
+  qty: 'الكمية',
+  notes: 'ملاحظات',
+};
+
+interface InvSheetStyle {
+  fontSizePx: number | null;
+  headerBg: string;
+  headerText: string;
+  textColor: string;
+  borderColor: string;
+  stockShade: string;
+  accentColor: string;
+  colOrder: InvColKey[];
+  orientation?: 'landscape' | 'portrait';
+  pageUnit?: PrintPageUnit;
+  perPage?: number;
+  splitMode?: PrintSplitMode;
+  showQty?: boolean;
+  consolidate?: boolean;
+  shadeStock?: boolean;
+}
+
+const DEFAULT_INV_STYLE: InvSheetStyle = {
+  fontSizePx: null,
+  headerBg: '#f1f5f9',
+  headerText: '#0f172a',
+  textColor: '#0f172a',
+  borderColor: '#334155',
+  stockShade: '#e2e8f0',
+  accentColor: '#2E3A87',
+  colOrder: [...DEFAULT_INV_COL_ORDER],
+};
+
+function sanitizeInvColOrder(raw: unknown): InvColKey[] {
+  if (!Array.isArray(raw)) return [...DEFAULT_INV_COL_ORDER];
+  const valid = raw.filter((k): k is InvColKey => DEFAULT_INV_COL_ORDER.includes(k as InvColKey));
+  const unique = Array.from(new Set(valid));
+  for (const k of DEFAULT_INV_COL_ORDER) {
+    if (!unique.includes(k)) unique.push(k);
+  }
+  return unique;
+}
+
+function loadInvStyle(): InvSheetStyle {
+  try {
+    const raw = window.localStorage.getItem(INV_STYLE_KEY);
+    if (!raw) return { ...DEFAULT_INV_STYLE, colOrder: [...DEFAULT_INV_COL_ORDER] };
+    const p = JSON.parse(raw) as Partial<InvSheetStyle>;
+    return {
+      fontSizePx: typeof p.fontSizePx === 'number' && Number.isFinite(p.fontSizePx) && p.fontSizePx > 0 ? p.fontSizePx : null,
+      headerBg: typeof p.headerBg === 'string' && p.headerBg ? p.headerBg : DEFAULT_INV_STYLE.headerBg,
+      headerText: typeof p.headerText === 'string' && p.headerText ? p.headerText : DEFAULT_INV_STYLE.headerText,
+      textColor: typeof p.textColor === 'string' && p.textColor ? p.textColor : DEFAULT_INV_STYLE.textColor,
+      borderColor: typeof p.borderColor === 'string' && p.borderColor ? p.borderColor : DEFAULT_INV_STYLE.borderColor,
+      stockShade: typeof p.stockShade === 'string' && p.stockShade ? p.stockShade : DEFAULT_INV_STYLE.stockShade,
+      accentColor: typeof p.accentColor === 'string' && p.accentColor ? p.accentColor : DEFAULT_INV_STYLE.accentColor,
+      colOrder: sanitizeInvColOrder(p.colOrder),
+      orientation: p.orientation === 'landscape' || p.orientation === 'portrait' ? p.orientation : undefined,
+      pageUnit: p.pageUnit === 'lines' || p.pageUnit === 'items' ? p.pageUnit : undefined,
+      perPage: typeof p.perPage === 'number' && Number.isFinite(p.perPage) ? p.perPage : undefined,
+      splitMode: p.splitMode === 'prefix5' || p.splitMode === 'exact' || p.splitMode === 'none' ? p.splitMode : undefined,
+      showQty: typeof p.showQty === 'boolean' ? p.showQty : undefined,
+      consolidate: typeof p.consolidate === 'boolean' ? p.consolidate : undefined,
+      shadeStock: typeof p.shadeStock === 'boolean' ? p.shadeStock : undefined,
+    };
+  } catch {
+    return { ...DEFAULT_INV_STYLE, colOrder: [...DEFAULT_INV_COL_ORDER] };
+  }
+}
+
 export function PaperManualView({
   user,
   cycleInfo,
@@ -113,7 +195,7 @@ export function PaperManualView({
   selectedPrefixes = [],
   onSelectedPrefixesChange,
   defaultShowQty = true,
-  defaultConsolidate = false,
+  defaultConsolidate = true,
   showSignatures = true,
   companyNameOverride = '',
   branchName = '',
@@ -127,17 +209,74 @@ export function PaperManualView({
     ...DEFAULT_PRINT_TEMPLATE,
     ...(printTemplate || {}),
   };
+  const savedStyle = useMemo(() => loadInvStyle(), []);
   const [tab, setTab] = useState<'pdf' | 'upload' | 'manual'>('pdf');
-  const [perPage, setPerPage] = useState(initialTpl.defaultPerPage ?? 30);
-  const [pageUnit, setPageUnit] = useState<PrintPageUnit>(initialTpl.defaultPageUnit || 'lines');
-  const [splitMode, setSplitMode] = useState<PrintSplitMode>(initialTpl.splitMode || 'prefix5');
-  const [showQty, setShowQty] = useState(!cycleInfo.blind && defaultShowQty);
-  const [consolidate, setConsolidate] = useState(defaultConsolidate);
-  const [orientation, setOrientation] = useState<'landscape' | 'portrait'>(initialTpl.defaultOrientation || 'portrait');
-  const [shadeStock, setShadeStock] = useState<boolean>(initialTpl.shadeStockRows !== false);
+  const [perPage, setPerPage] = useState(savedStyle.perPage ?? initialTpl.defaultPerPage ?? 30);
+  const [pageUnit, setPageUnit] = useState<PrintPageUnit>(savedStyle.pageUnit || initialTpl.defaultPageUnit || 'lines');
+  const [splitMode, setSplitMode] = useState<PrintSplitMode>(savedStyle.splitMode || initialTpl.splitMode || 'prefix5');
+  const [showQty, setShowQty] = useState(!cycleInfo.blind && (savedStyle.showQty ?? defaultShowQty));
+  const [consolidate, setConsolidate] = useState(savedStyle.consolidate ?? (defaultConsolidate !== false));
+  const [orientation, setOrientation] = useState<'landscape' | 'portrait'>(savedStyle.orientation || 'portrait');
+  const [shadeStock, setShadeStock] = useState<boolean>(savedStyle.shadeStock ?? (initialTpl.shadeStockRows !== false));
+  const [invStyle, setInvStyle] = useState<InvSheetStyle>(savedStyle);
+  const [fontInputText, setFontInputText] = useState<string>(
+    String(savedStyle.fontSizePx ?? (printTemplate?.fontSizePx || DEFAULT_PRINT_TEMPLATE.fontSizePx || 10))
+  );
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [printData, setPrintData] = useState<PrintSheetPayload | null>(null);
   const [loadingPrint, setLoadingPrint] = useState(false);
+
+  const moveInvCol = (key: InvColKey, dir: -1 | 1) => {
+    setInvStyle((prev) => {
+      const order = [...(prev.colOrder || DEFAULT_INV_COL_ORDER)];
+      const idx = order.indexOf(key);
+      if (idx === -1) return prev;
+      const target = idx + dir;
+      if (target < 0 || target >= order.length) return prev;
+      const tmp = order[idx];
+      order[idx] = order[target];
+      order[target] = tmp;
+      const next = { ...prev, colOrder: order };
+      try {
+        window.localStorage.setItem(INV_STYLE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const saveInvAsDefault = () => {
+    const next: InvSheetStyle = {
+      ...invStyle,
+      orientation,
+      pageUnit,
+      perPage,
+      splitMode,
+      showQty,
+      consolidate,
+      shadeStock,
+    };
+    setInvStyle(next);
+    try {
+      window.localStorage.setItem(INV_STYLE_KEY, JSON.stringify(next));
+      onNotice({ type: 'ok', text: 'تم حفظ الإعدادات كافتراضي' });
+    } catch {
+      onNotice({ type: 'err', text: 'تعذر الحفظ' });
+    }
+  };
+
+  const updateInvStyle = (patch: Partial<InvSheetStyle>) => {
+    setInvStyle((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        window.localStorage.setItem(INV_STYLE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   // Windowed preview & custom page range print state
   const [pageIdx, setPageIdx] = useState(0);
@@ -148,6 +287,7 @@ export function PaperManualView({
   const [printSlice, setPrintSlice] = useState<{ from: number; to: number } | null>(null);
   const previewWrapRef = useRef<HTMLDivElement>(null);
   const sheetMeasureRef = useRef<HTMLDivElement>(null);
+  const printContainerRef = useRef<HTMLDivElement>(null);
   const [fitScale, setFitScale] = useState(1);
   const [measuredH, setMeasuredH] = useState(620);
 
@@ -267,9 +407,24 @@ export function PaperManualView({
   function triggerPrint(from: number, to: number) {
     setPrintSlice({ from, to });
     window.setTimeout(() => {
-      window.print();
-      window.setTimeout(() => setPrintSlice(null), 900);
-    }, 140);
+      window.requestAnimationFrame(() => {
+        const container = printContainerRef.current;
+        const nodes = container
+          ? (Array.from(container.querySelectorAll('.print-sheet')) as HTMLElement[])
+          : [];
+        const docTitle = `Al-Mohader_${cycleInfo.cycle.ref}_${from + 1}-${to}`;
+        const ok = printElementsFromHtml(nodes, {
+          title: docTitle,
+          orientation,
+          paperSize: 'A4',
+          marginMm: 6,
+        });
+        if (!ok) {
+          onNotice({ type: 'err', text: 'تعذر تجهيز الطباعة' });
+        }
+        window.setTimeout(() => setPrintSlice(null), 1200);
+      });
+    }, 180);
   }
 
   async function handlePaperFileChange(file: File | undefined) {
@@ -335,147 +490,283 @@ export function PaperManualView({
 
   function renderSettingsModal(isInPreview: boolean) {
     if (!showSettingsModal) return null;
+    const activeOrder = invStyle.colOrder || DEFAULT_INV_COL_ORDER;
     return (
       <div
-        className="no-print fixed inset-0 z-[70] bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+        className="no-print fixed inset-0 z-[70] bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-2.5"
         onClick={() => setShowSettingsModal(false)}
       >
         <div
-          className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden"
+          className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-            <div className="flex items-center gap-2">
-              <SlidersHorizontal className="w-4 h-4 text-[#2E3A87]" />
-              <h3 className="text-sm font-bold text-slate-900">إعدادات ورق الجرد (PDF)</h3>
+          <div className="px-3.5 py-2 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+            <div className="flex items-center gap-1.5">
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[#2E3A87]" />
+              <h3 className="text-xs font-extrabold text-slate-900">إعدادات ورق الجرد</h3>
             </div>
             <button
               type="button"
               onClick={() => setShowSettingsModal(false)}
-              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/70 cursor-pointer"
+              className="p-1 rounded-lg text-slate-500 hover:bg-slate-200/70 cursor-pointer"
               aria-label="إغلاق"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          <div className="p-5 space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div className="p-2.5 space-y-2">
+            {/* Compact 2x2 selects */}
+            <div className="grid grid-cols-2 gap-1.5">
               <label className="block">
-                <span className="block text-xs font-bold text-slate-700 mb-1">اتجاه الورقة</span>
+                <span className="block text-[10px] font-bold text-slate-600 mb-0.5">الاتجاه</span>
                 <select
                   value={orientation}
                   onChange={(e) => setOrientation(e.target.value as 'landscape' | 'portrait')}
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
+                  className="w-full h-8 px-2 rounded-lg border border-slate-300 bg-white text-[11px] font-bold"
                 >
-                  <option value="portrait">بالطول (Portrait)</option>
-                  <option value="landscape">بالعرض (Landscape)</option>
+                  <option value="portrait">بالطول</option>
+                  <option value="landscape">بالعرض</option>
                 </select>
               </label>
 
               <label className="block">
-                <span className="block text-xs font-bold text-slate-700 mb-1">طريقة التقسيم</span>
+                <span className="block text-[10px] font-bold text-slate-600 mb-0.5">التقسيم</span>
                 <select
                   value={pageUnit}
                   onChange={(e) => setPageUnit(e.target.value as PrintPageUnit)}
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
+                  className="w-full h-8 px-2 rounded-lg border border-slate-300 bg-white text-[11px] font-bold"
                 >
-                  <option value="lines">حسب عدد السطور (الشلف + الاستوك)</option>
-                  <option value="items">حسب عدد الأصناف</option>
+                  <option value="lines">بالسطور</option>
+                  <option value="items">بالأصناف</option>
                 </select>
               </label>
 
               <label className="block">
-                <span className="block text-xs font-bold text-slate-700 mb-1">
-                  {pageUnit === 'lines' ? 'عدد السطور بالورقة' : 'عدد الأصناف بالورقة'}
+                <span className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                  {pageUnit === 'lines' ? 'سطور/ورقة' : 'أصناف/ورقة'}
                 </span>
                 <select
                   value={perPage}
                   onChange={(e) => setPerPage(Number(e.target.value))}
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-mono font-bold"
+                  className="w-full h-8 px-2 rounded-lg border border-slate-300 bg-white text-[11px] font-mono font-bold"
                 >
-                  <option value={15}>15 {pageUnit === 'lines' ? 'سطر' : 'صنف'}</option>
-                  <option value={20}>20 {pageUnit === 'lines' ? 'سطر' : 'صنف'}</option>
-                  <option value={25}>25 {pageUnit === 'lines' ? 'سطر' : 'صنف'}</option>
-                  <option value={30}>30 {pageUnit === 'lines' ? 'سطر' : 'صنف'}</option>
-                  <option value={35}>35 {pageUnit === 'lines' ? 'سطر' : 'صنف'}</option>
-                  <option value={40}>40 {pageUnit === 'lines' ? 'سطر' : 'صنف'}</option>
-                  <option value={50}>50 {pageUnit === 'lines' ? 'سطر' : 'صنف'}</option>
-                  <option value={0}>الكل في ورقة واحدة</option>
+                  <option value={15}>15</option>
+                  <option value={20}>20</option>
+                  <option value={25}>25</option>
+                  <option value={30}>30</option>
+                  <option value={35}>35</option>
+                  <option value={40}>40</option>
+                  <option value={50}>50</option>
+                  <option value={0}>الكل</option>
                 </select>
               </label>
 
               <label className="block">
-                <span className="block text-xs font-bold text-slate-700 mb-1">فصل المواقع في الأوراق</span>
+                <span className="block text-[10px] font-bold text-slate-600 mb-0.5">فصل المواقع</span>
                 <select
                   value={splitMode}
                   onChange={(e) => setSplitMode(e.target.value as PrintSplitMode)}
-                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
+                  className="w-full h-8 px-2 rounded-lg border border-slate-300 bg-white text-[11px] font-bold"
                 >
-                  <option value="prefix5">حسب أول 5 أحرف</option>
+                  <option value="prefix5">أول 5 أحرف</option>
                   <option value="exact">كل موقع منفصل</option>
                   <option value="none">بدون فصل</option>
                 </select>
               </label>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <label className="flex items-center gap-2 p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
+            {/* 3 compact inline toggles */}
+            <div className="grid grid-cols-3 gap-1.5">
+              <label className="flex items-center justify-center gap-1 px-1.5 h-8 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={showQty && !cycleInfo.blind}
                   disabled={cycleInfo.blind}
                   onChange={(e) => setShowQty(e.target.checked)}
-                  className="w-4 h-4 accent-[#2E3A87]"
+                  className="w-3.5 h-3.5 accent-[#2E3A87]"
                 />
-                <span className="text-xs font-bold text-slate-800">إظهار الرصيد الدفتري</span>
+                <span className="text-[10px] font-bold text-slate-800 truncate">الرصيد</span>
               </label>
 
-              <label className="flex items-center gap-2 p-3 rounded-xl border border-[#2E3A87]/30 bg-[#E8EBF7]/60 cursor-pointer">
+              <label className="flex items-center justify-center gap-1 px-1.5 h-8 rounded-lg border border-[#2E3A87]/30 bg-[#E8EBF7]/60 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={consolidate}
                   onChange={(e) => setConsolidate(e.target.checked)}
-                  className="w-4 h-4 accent-[#2E3A87]"
+                  className="w-3.5 h-3.5 accent-[#2E3A87]"
                 />
-                <span className="text-xs font-bold text-[#1E2761]">دمج الشلف + الاستوك</span>
+                <span className="text-[10px] font-bold text-[#1E2761] truncate">دمج الشلف+ستوك</span>
               </label>
 
-              <label className="flex items-center gap-2 p-3 rounded-xl border border-slate-300 bg-slate-100 cursor-pointer">
+              <label className="flex items-center justify-center gap-1 px-1.5 h-8 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={shadeStock}
                   onChange={(e) => setShadeStock(e.target.checked)}
-                  className="w-4 h-4 accent-slate-700"
+                  className="w-3.5 h-3.5 accent-slate-700"
                 />
-                <span className="text-xs font-bold text-slate-800">تظليل الاستوك رمادي فاتح</span>
+                <span className="text-[10px] font-bold text-slate-800 truncate">تظليل ستوك</span>
               </label>
+            </div>
+
+            {/* Compact Font + Tiny Color Swatches (fits without scroll!) */}
+            <div className="p-2 rounded-xl border border-slate-200 bg-slate-50/70 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10px] font-extrabold text-slate-700">الخط:</span>
+                  <div className="inline-flex items-center gap-0.5" dir="ltr">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cur = parseFloat(fontInputText) || initialTpl.fontSizePx || 10;
+                        const next = Math.max(1, Math.round((cur - 0.5) * 10) / 10);
+                        setFontInputText(String(next));
+                        updateInvStyle({ fontSizePx: next });
+                      }}
+                      className="w-6 h-6 rounded border border-slate-300 bg-white text-xs font-extrabold cursor-pointer"
+                    >
+                      -
+                    </button>
+                    <input
+                      type="number"
+                      step="any"
+                      value={fontInputText}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setFontInputText(val);
+                        const num = parseFloat(val);
+                        if (Number.isFinite(num) && num > 0) updateInvStyle({ fontSizePx: num });
+                      }}
+                      className="w-12 h-6 px-1 rounded border border-slate-300 bg-white text-center text-[11px] font-mono font-extrabold"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cur = parseFloat(fontInputText) || initialTpl.fontSizePx || 10;
+                        const next = Math.round((cur + 0.5) * 10) / 10;
+                        setFontInputText(String(next));
+                        updateInvStyle({ fontSizePx: next });
+                      }}
+                      className="w-6 h-6 rounded border border-slate-300 bg-white text-xs font-extrabold cursor-pointer"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateInvStyle({ ...DEFAULT_INV_STYLE, colOrder: [...DEFAULT_INV_COL_ORDER] });
+                    setFontInputText(String(initialTpl.fontSizePx || 10));
+                  }}
+                  className="text-[10px] font-bold text-[#2E3A87] hover:underline cursor-pointer"
+                >
+                  افتراضي الألوان
+                </button>
+              </div>
+
+              <div className="grid grid-cols-6 gap-1">
+                {([
+                  { key: 'headerBg', label: 'عناوين' },
+                  { key: 'headerText', label: 'نص رأس' },
+                  { key: 'textColor', label: 'النص' },
+                  { key: 'borderColor', label: 'حدود' },
+                  { key: 'stockShade', label: 'ستوك' },
+                  { key: 'accentColor', label: 'مميز' },
+                ] as { key: keyof Pick<InvSheetStyle, 'headerBg' | 'headerText' | 'textColor' | 'borderColor' | 'stockShade' | 'accentColor'>; label: string }[]).map((item) => (
+                  <label key={item.key} className="flex flex-col items-center gap-0.5 cursor-pointer">
+                    <input
+                      type="color"
+                      value={invStyle[item.key]}
+                      onChange={(e) => updateInvStyle({ [item.key]: e.target.value })}
+                      className="w-full h-6 rounded border border-slate-300 cursor-pointer bg-white p-0"
+                    />
+                    <span className="text-[9px] font-bold text-slate-600 leading-none truncate max-w-full">
+                      {item.label}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            {/* Compact Manual Column Reorder Strip (LTR paper order) */}
+            <div className="p-2 rounded-xl border border-slate-200 bg-slate-50/70 space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-extrabold text-slate-700">ترتيب الأعمدة (يسار ← يمين)</span>
+                <button
+                  type="button"
+                  onClick={() => updateInvStyle({ colOrder: [...DEFAULT_INV_COL_ORDER] })}
+                  className="text-[10px] font-bold text-[#2E3A87] hover:underline cursor-pointer"
+                >
+                  إعادة
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1" dir="ltr">
+                {activeOrder.map((key, idx) => (
+                  <div
+                    key={key}
+                    className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded-md border border-slate-300 bg-white text-[10px] font-bold text-slate-800"
+                  >
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => moveInvCol(key, -1)}
+                      className="px-0.5 text-[#2E3A87] disabled:opacity-25 cursor-pointer font-mono"
+                      aria-label="يسار"
+                    >
+                      ‹
+                    </button>
+                    <span>{INV_COL_SHORT_LABELS[key]}</span>
+                    <button
+                      type="button"
+                      disabled={idx === activeOrder.length - 1}
+                      onClick={() => moveInvCol(key, 1)}
+                      className="px-0.5 text-[#2E3A87] disabled:opacity-25 cursor-pointer font-mono"
+                      aria-label="يمين"
+                    >
+                      ›
+                    </button>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
 
-          <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-end gap-2">
+          <div className="px-3 py-2 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-1.5">
             <button
               type="button"
-              onClick={() => setShowSettingsModal(false)}
-              className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-700 cursor-pointer"
+              onClick={saveInvAsDefault}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
             >
-              إلغاء
+              <Save className="w-3.5 h-3.5" />
+              <span>حفظ كافتراضي</span>
             </button>
-            <button
-              type="button"
-              disabled={loadingPrint}
-              onClick={() => {
-                if (isInPreview) {
-                  void generatePreview();
-                } else {
-                  setShowSettingsModal(false);
-                }
-              }}
-              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#2E3A87] hover:bg-[#222C6B] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>{isInPreview ? (loadingPrint ? 'جارٍ التحديث...' : 'تطبيق وتحديث المعاينة') : 'حفظ الإعدادات'}</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowSettingsModal(false)}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700 cursor-pointer"
+              >
+                إغلاق
+              </button>
+              <button
+                type="button"
+                disabled={loadingPrint}
+                onClick={() => {
+                  saveInvAsDefault();
+                  if (isInPreview) {
+                    void generatePreview();
+                  } else {
+                    setShowSettingsModal(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#2E3A87] hover:bg-[#222C6B] text-white text-[11px] font-bold cursor-pointer disabled:opacity-60"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>{isInPreview ? (loadingPrint ? '...' : 'تطبيق') : 'تم'}</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -515,15 +806,17 @@ export function PaperManualView({
     const nameAlignClass =
       tpl.nameAlign === 'center' ? 'text-center' : tpl.nameAlign === 'right' ? 'text-right' : 'text-left';
 
-    const colDefs: { key: string; label: string; baseWeight: number; show: boolean }[] = [
-      { key: 'seq', label: tpl.labelSeq || '#', baseWeight: tpl.widthSeq || 4, show: tpl.showSeq },
-      { key: 'code', label: tpl.labelCode || 'Code', baseWeight: tpl.widthCode || 10, show: tpl.showCode },
-      { key: 'name', label: tpl.labelName || 'Name', baseWeight: tpl.widthName || 45, show: tpl.showName },
-      { key: 'location', label: tpl.labelLocation || 'Location', baseWeight: tpl.widthLocation || 13, show: tpl.showLocation },
-      { key: 'balance', label: tpl.labelBalance || 'Bal', baseWeight: tpl.widthBalance || 8, show: tpl.showBalance && pd.showQty },
-      { key: 'qty', label: tpl.labelQty || 'Qty', baseWeight: tpl.widthQty || 7, show: tpl.showQty },
-      { key: 'notes', label: tpl.labelNotes || 'Notes', baseWeight: tpl.widthNotes || 13, show: tpl.showNotes },
-    ].filter((c) => c.show);
+    const rawOrder = invStyle.colOrder || DEFAULT_INV_COL_ORDER;
+    const colDefMap: Record<InvColKey, { key: InvColKey; label: string; baseWeight: number; show: boolean }> = {
+      seq: { key: 'seq', label: tpl.labelSeq || '#', baseWeight: tpl.widthSeq || 4, show: tpl.showSeq },
+      code: { key: 'code', label: tpl.labelCode || 'Code', baseWeight: tpl.widthCode || 10, show: tpl.showCode },
+      name: { key: 'name', label: tpl.labelName || 'Name', baseWeight: tpl.widthName || 45, show: tpl.showName },
+      location: { key: 'location', label: tpl.labelLocation || 'Location', baseWeight: tpl.widthLocation || 13, show: tpl.showLocation },
+      balance: { key: 'balance', label: tpl.labelBalance || 'Bal', baseWeight: tpl.widthBalance || 8, show: tpl.showBalance && pd.showQty },
+      qty: { key: 'qty', label: tpl.labelQty || 'Qty', baseWeight: tpl.widthQty || 7, show: tpl.showQty },
+      notes: { key: 'notes', label: tpl.labelNotes || 'Notes', baseWeight: tpl.widthNotes || 13, show: tpl.showNotes },
+    };
+    const colDefs = rawOrder.map((k) => colDefMap[k]).filter((c) => c && c.show);
 
     const totalWeight = colDefs.reduce((s, c) => s + c.baseWeight, 0) || 1;
     const computedCols = colDefs.map((c) => ({
@@ -543,19 +836,24 @@ export function PaperManualView({
       triggerPrint(f - 1, t);
     }
 
+    const activeFontPx = invStyle.fontSizePx ?? tpl.fontSizePx ?? 10;
     const padY = Math.max(1, Math.min(12, tpl.rowPaddingY ?? 4));
-    const subLineHeight = Math.max(14, (tpl.fontSizePx || 10) + 6);
+    const subLineHeight = Math.max(14, activeFontPx + 6);
 
     function renderSheetCard(sheet: PrintSheet, idx: number, isPrint = false) {
       return (
         <article
           key={`${sheet.location}-${idx}-${isPrint ? 'p' : 'v'}`}
           dir="ltr"
-          className="print-sheet box-border w-full bg-white shadow-sm border-2 border-slate-900 p-3 sm:p-4 rounded-sm text-slate-900 flex flex-col justify-between"
+          style={{ borderColor: invStyle.borderColor, color: invStyle.textColor }}
+          className="print-sheet box-border w-full bg-white shadow-sm border-2 p-3 sm:p-4 rounded-sm flex flex-col justify-between"
         >
           <div className="w-full min-w-0">
             {/* Strict 3-Column Grid Header: Logo Far-Left, Clean Range Center, Date & Page Right */}
-            <header className="w-full border border-slate-900 bg-slate-50 px-3 py-2 mb-2.5 grid grid-cols-[auto_1fr_auto] items-center gap-3">
+            <header
+              className="w-full border px-3 py-2 mb-2.5 grid grid-cols-[auto_1fr_auto] items-center gap-3"
+              style={{ borderColor: invStyle.borderColor, backgroundColor: invStyle.headerBg }}
+            >
               {/* Far-Left: Logo strictly isolated (controlled by owner showLogo & logoSource) */}
               <div className={`justify-self-start flex flex-col items-center justify-center shrink-0 ${logoSrc || branchDisplay ? 'pr-2 border-r border-slate-300' : ''}`}>
                 {logoSrc && (
@@ -566,7 +864,7 @@ export function PaperManualView({
                   />
                 )}
                 {branchDisplay && (
-                  <div className="text-[10px] font-bold text-slate-700 mt-0.5 whitespace-nowrap" dir="rtl">
+                  <div className="text-[10px] font-bold mt-0.5 whitespace-nowrap" style={{ color: invStyle.headerText }} dir="rtl">
                     {branchDisplay}
                   </div>
                 )}
@@ -574,43 +872,43 @@ export function PaperManualView({
 
               {/* Center: Global First-to-Last Location Range */}
               <div className="text-center min-w-0 px-2 space-y-0.5">
-                <div className="text-xs sm:text-sm font-extrabold text-slate-900 leading-tight whitespace-nowrap" dir="rtl">
+                <div className="text-xs sm:text-sm font-extrabold leading-tight whitespace-nowrap" style={{ color: invStyle.headerText }} dir="rtl">
                   <span>{tpl.titlePrefix} </span>
                   {globalFrom && globalTo && globalFrom !== globalTo ? (
                     <>
                       <span>من </span>
-                      <span className="ltr-code font-mono font-extrabold text-[#2E3A87]" dir="ltr">
+                      <span className="ltr-code font-mono font-extrabold" style={{ color: invStyle.accentColor }} dir="ltr">
                         {globalFrom}
                       </span>
                       <span> إلى </span>
-                      <span className="ltr-code font-mono font-extrabold text-[#2E3A87]" dir="ltr">
+                      <span className="ltr-code font-mono font-extrabold" style={{ color: invStyle.accentColor }} dir="ltr">
                         {globalTo}
                       </span>
                     </>
                   ) : (
-                    <span className="ltr-code font-mono font-extrabold text-[#2E3A87]" dir="ltr">
+                    <span className="ltr-code font-mono font-extrabold" style={{ color: invStyle.accentColor }} dir="ltr">
                       {globalFrom || sheet.location}
                     </span>
                   )}
                 </div>
-                <div className="text-[10px] font-bold text-slate-700 tabular-nums whitespace-nowrap" dir="rtl">
-                  الموقع الحالي: <span className="ltr-code font-mono text-[#2E3A87]" dir="ltr">{sheet.location}</span>
+                <div className="text-[10px] font-bold tabular-nums whitespace-nowrap" style={{ color: invStyle.headerText }} dir="rtl">
+                  الموقع الحالي: <span className="ltr-code font-mono" style={{ color: invStyle.accentColor }} dir="ltr">{sheet.location}</span>
                   <span className="mx-1.5">·</span>
                   أصناف الورقة: <span className="ltr-code font-mono">{sheet.items.length}</span>
                 </div>
                 {tpl.headerNote && (
-                  <div className="text-[10px] font-bold text-[#2E3A87]" dir="rtl">
+                  <div className="text-[10px] font-bold" style={{ color: invStyle.accentColor }} dir="rtl">
                     {tpl.headerNote}
                   </div>
                 )}
               </div>
 
               {/* Far-Right: Date & Page Number only */}
-              <div className="justify-self-end text-right shrink-0 pl-2 border-l border-slate-300 leading-snug text-[10px] font-mono font-bold tabular-nums text-slate-900 whitespace-nowrap">
+              <div className="justify-self-end text-right shrink-0 pl-2 border-l border-slate-300 leading-snug text-[10px] font-mono font-bold tabular-nums whitespace-nowrap" style={{ color: invStyle.headerText }}>
                 <div dir="rtl">
                   التاريخ: <span className="ltr-code" dir="ltr">{sheetDate}</span>
                 </div>
-                <div className="text-xs font-extrabold text-[#2E3A87] mt-0.5">
+                <div className="text-xs font-extrabold mt-0.5" style={{ color: invStyle.accentColor }}>
                   Page {idx + 1} / {totalPages}
                 </div>
               </div>
@@ -618,7 +916,7 @@ export function PaperManualView({
 
             <table
               className={`w-full max-w-full border-collapse table-fixed mb-3 ${weightClass}`}
-              style={{ fontSize: `${tpl.fontSizePx}px` }}
+              style={{ fontSize: `${activeFontPx}px`, color: invStyle.textColor }}
             >
               <colgroup>
                 {computedCols.map((c) => (
@@ -626,11 +924,12 @@ export function PaperManualView({
                 ))}
               </colgroup>
               <thead>
-                <tr className="bg-slate-100" style={{ fontSize: `${tpl.headerFontSizePx ?? tpl.fontSizePx}px` }}>
+                <tr style={{ fontSize: `${activeFontPx}px`, backgroundColor: invStyle.headerBg }}>
                   {computedCols.map((c) => (
                     <th
                       key={c.key}
-                      className={`border border-slate-900 py-1.5 px-1.5 font-extrabold text-slate-900 whitespace-nowrap overflow-hidden ${
+                      style={{ borderColor: invStyle.borderColor, color: invStyle.headerText }}
+                      className={`border py-1.5 px-1.5 font-extrabold whitespace-nowrap overflow-hidden ${
                         c.key === 'name' ? nameAlignClass : 'text-center'
                       }`}
                     >
@@ -712,10 +1011,15 @@ export function PaperManualView({
                                 {stockList.map((st, sIdx) => (
                                   <div
                                     key={`${st.location}-${sIdx}`}
-                                    className={`px-1.5 flex items-center justify-center text-slate-900 ltr-code ${
-                                      shadeStock ? 'stock-shade-row bg-slate-200/80' : ''
+                                    className={`px-1.5 flex items-center justify-center ltr-code ${
+                                      shadeStock ? 'stock-shade-row' : ''
                                     }`}
-                                    style={{ minHeight: `${subLineHeight}px`, paddingTop: `${Math.max(1, padY - 1)}px`, paddingBottom: `${Math.max(1, padY - 1)}px` }}
+                                    style={{
+                                      minHeight: `${subLineHeight}px`,
+                                      paddingTop: `${Math.max(1, padY - 1)}px`,
+                                      paddingBottom: `${Math.max(1, padY - 1)}px`,
+                                      backgroundColor: shadeStock ? invStyle.stockShade : undefined,
+                                    }}
                                     dir="ltr"
                                   >
                                     {st.location}
@@ -730,8 +1034,8 @@ export function PaperManualView({
                             return (
                               <td
                                 key={c.key}
-                                style={{ paddingTop: `${padY}px`, paddingBottom: `${padY}px` }}
-                                className={`border border-slate-700 px-1 text-center align-middle font-mono tabular-nums whitespace-nowrap ${weightClass}`}
+                                style={{ paddingTop: `${padY}px`, paddingBottom: `${padY}px`, borderColor: invStyle.borderColor }}
+                                className={`border px-1 text-center align-middle font-mono tabular-nums whitespace-nowrap ${weightClass}`}
                               >
                                 <span className="ltr-code" dir="ltr">{shelfBalanceText}</span>
                               </td>
@@ -740,7 +1044,8 @@ export function PaperManualView({
                           return (
                             <td
                               key={c.key}
-                              className={`border border-slate-700 p-0 text-center align-middle font-mono tabular-nums whitespace-nowrap ${weightClass}`}
+                              style={{ borderColor: invStyle.borderColor }}
+                              className={`border p-0 text-center align-middle font-mono tabular-nums whitespace-nowrap ${weightClass}`}
                             >
                               <div className="flex flex-col divide-y divide-slate-400">
                                 <div
@@ -753,10 +1058,15 @@ export function PaperManualView({
                                 {stockList.map((st, sIdx) => (
                                   <div
                                     key={`bal-${st.location}-${sIdx}`}
-                                    className={`px-1 flex items-center justify-center text-slate-900 ltr-code ${
-                                      shadeStock ? 'stock-shade-row bg-slate-200/80' : ''
+                                    className={`px-1 flex items-center justify-center ltr-code ${
+                                      shadeStock ? 'stock-shade-row' : ''
                                     }`}
-                                    style={{ minHeight: `${subLineHeight}px`, paddingTop: `${Math.max(1, padY - 1)}px`, paddingBottom: `${Math.max(1, padY - 1)}px` }}
+                                    style={{
+                                      minHeight: `${subLineHeight}px`,
+                                      paddingTop: `${Math.max(1, padY - 1)}px`,
+                                      paddingBottom: `${Math.max(1, padY - 1)}px`,
+                                      backgroundColor: shadeStock ? invStyle.stockShade : undefined,
+                                    }}
                                     dir="ltr"
                                   >
                                     {st.qty}
@@ -770,16 +1080,29 @@ export function PaperManualView({
                           return (
                             <td
                               key={c.key}
-                              style={{ paddingTop: `${padY}px`, paddingBottom: `${padY}px` }}
-                              className="border border-slate-700 px-1 text-center align-middle"
+                              style={{ paddingTop: `${padY}px`, paddingBottom: `${padY}px`, borderColor: invStyle.borderColor }}
+                              className="border px-1 text-center align-middle"
                             />
+                          );
+                        }
+                        if (c.key === 'notes') {
+                          const noteText = String(it.mergedStockNote || '').trim();
+                          return (
+                            <td
+                              key={c.key}
+                              dir="ltr"
+                              style={{ paddingTop: `${padY}px`, paddingBottom: `${padY}px`, borderColor: invStyle.borderColor }}
+                              className={`border px-1.5 text-center align-middle font-mono break-words leading-tight ${weightClass}`}
+                            >
+                              {noteText}
+                            </td>
                           );
                         }
                         return (
                           <td
                             key={c.key}
-                            style={{ paddingTop: `${padY}px`, paddingBottom: `${padY}px` }}
-                            className={`border border-slate-700 px-1 text-center align-middle ${weightClass}`}
+                            style={{ paddingTop: `${padY}px`, paddingBottom: `${padY}px`, borderColor: invStyle.borderColor }}
+                            className={`border px-1 text-center align-middle ${weightClass}`}
                           />
                         );
                       })}
@@ -1047,7 +1370,7 @@ export function PaperManualView({
         </div>
 
         {/* Full Print Output */}
-        <div className="hidden print-only">
+        <div ref={printContainerRef} className="hidden print-only">
           {(sheetsToPrint.length > 0 ? sheetsToPrint : activeSheet ? [activeSheet] : []).map((s, i) =>
             renderSheetCard(s, (printSlice ? printSlice.from : safeIdx) + i, true)
           )}
@@ -1059,53 +1382,87 @@ export function PaperManualView({
   }
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl overflow-x-auto">
-          <button
-            type="button"
-            onClick={() => setTab('pdf')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
-              tab === 'pdf' ? 'bg-white text-[#2E3A87] shadow-xs' : 'text-slate-600'
-            }`}
-          >
-            <Printer className="w-4 h-4" />
-            <span>كشوف الجرد PDF</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('upload')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
-              tab === 'upload' ? 'bg-white text-[#2E3A87] shadow-xs' : 'text-slate-600'
-            }`}
-          >
-            <FileSpreadsheet className="w-4 h-4" />
-            <span>رفع Excel الكميات الفعلية</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('manual')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap ${
-              tab === 'manual' ? 'bg-white text-[#2E3A87] shadow-xs' : 'text-slate-600'
-            }`}
-          >
-            <ClipboardList className="w-4 h-4" />
-            <span>إدخال يدوي مباشر</span>
-          </button>
-        </div>
-
+    <div className="space-y-3">
+      {/* Compact 3-icon top bar (zero horizontal scroll on mobile) */}
+      <div className="grid grid-cols-4 gap-1.5">
+        <button
+          type="button"
+          onClick={() => setTab('pdf')}
+          className={`flex flex-col items-center justify-center gap-0.5 py-2 px-1 rounded-xl border text-[10px] font-bold cursor-pointer transition-colors ${
+            tab === 'pdf'
+              ? 'bg-[#2E3A87] text-white border-[#2E3A87] shadow-xs'
+              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <Printer className="w-4 h-4 shrink-0" />
+          <span className="leading-tight truncate max-w-full">كشوف PDF</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('upload')}
+          className={`flex flex-col items-center justify-center gap-0.5 py-2 px-1 rounded-xl border text-[10px] font-bold cursor-pointer transition-colors ${
+            tab === 'upload'
+              ? 'bg-[#2E3A87] text-white border-[#2E3A87] shadow-xs'
+              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <FileSpreadsheet className="w-4 h-4 shrink-0" />
+          <span className="leading-tight truncate max-w-full">رفع Excel</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('manual')}
+          className={`flex flex-col items-center justify-center gap-0.5 py-2 px-1 rounded-xl border text-[10px] font-bold cursor-pointer transition-colors ${
+            tab === 'manual'
+              ? 'bg-[#2E3A87] text-white border-[#2E3A87] shadow-xs'
+              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <ClipboardList className="w-4 h-4 shrink-0" />
+          <span className="leading-tight truncate max-w-full">إدخال يدوي</span>
+        </button>
         <button
           type="button"
           onClick={onOpenVariance}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer whitespace-nowrap"
+          className="flex flex-col items-center justify-center gap-0.5 py-2 px-1 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-[10px] font-bold text-slate-700 cursor-pointer"
         >
-          <Scale className="w-4 h-4 text-[#2E3A87]" />
-          <span>نتائج الجرد والتسويات</span>
+          <Scale className="w-4 h-4 shrink-0 text-[#2E3A87]" />
+          <span className="leading-tight truncate max-w-full">النتائج</span>
         </button>
       </div>
 
       {tab === 'pdf' && (
-        <div className="space-y-5">
+        <div className="space-y-2.5">
+          <section className="bg-white border border-slate-200 rounded-2xl p-2 grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              disabled={loadingPrint}
+              onClick={generatePreview}
+              className="inline-flex items-center justify-center gap-1 py-2 px-2 rounded-xl bg-[#2E3A87] hover:bg-[#222C6B] text-white text-[11px] font-bold cursor-pointer disabled:opacity-60"
+            >
+              <Printer className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{loadingPrint ? 'جارٍ...' : 'طباعة PDF'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowSettingsModal(true)}
+              className="inline-flex items-center justify-center gap-1 py-2 px-2 rounded-xl border border-[#2E3A87]/35 bg-[#E8EBF7] hover:bg-[#DDE3F5] text-[11px] font-bold text-[#1E2761] cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">الإعدادات</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportBlankExcel}
+              className="inline-flex items-center justify-center gap-1 py-2 px-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-bold text-slate-700 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Excel</span>
+            </button>
+          </section>
+
           <MultiLocationPicker
             locations={cycleInfo.locations}
             lines={cycleInfo.lines}
@@ -1116,44 +1473,6 @@ export function PaperManualView({
             onSelectedPrefixesChange={onSelectedPrefixesChange}
             title="اختر نطاق الجرد المطلوب طباعته"
           />
-
-          <section className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={loadingPrint}
-                onClick={generatePreview}
-                className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#2E3A87] hover:bg-[#222C6B] text-white text-sm font-bold cursor-pointer disabled:opacity-60"
-              >
-                <Printer className="w-4 h-4" />
-                <span>{loadingPrint ? 'جارٍ التجهيز...' : 'معاينة وطباعة PDF'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowSettingsModal(true)}
-                className="inline-flex items-center gap-2 px-4 py-3 rounded-xl border border-[#2E3A87]/35 bg-[#E8EBF7] hover:bg-[#DDE3F5] text-sm font-bold text-[#1E2761] cursor-pointer"
-              >
-                <SlidersHorizontal className="w-4 h-4" />
-                <span>إعدادات الورقة</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleExportBlankExcel}
-                className="inline-flex items-center gap-2 px-4 py-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-sm font-semibold text-slate-700 cursor-pointer"
-              >
-                <Download className="w-4 h-4" />
-                <span>تصدير Excel</span>
-              </button>
-            </div>
-
-            <div className="text-xs font-bold text-slate-600 tabular-nums">
-              {orientation === 'landscape' ? 'بالعرض' : 'بالطول'} ·{' '}
-              {perPage > 0 ? `${perPage} ${pageUnit === 'lines' ? 'سطر' : 'صنف'}/ورقة` : 'الكل في ورقة'} ·{' '}
-              {splitMode === 'prefix5' ? 'فصل بأول 5 أحرف' : splitMode === 'exact' ? 'فصل كل موقع' : 'بدون فصل'}
-            </div>
-          </section>
 
           {renderSettingsModal(false)}
         </div>
