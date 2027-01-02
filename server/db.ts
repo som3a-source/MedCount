@@ -229,8 +229,7 @@ export function initDatabase(): void {
     CREATE INDEX IF NOT EXISTS idx_fd_cycle ON final_decisions(cycle, row_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_cnt_op ON count_entries(cycle, client_op_id)
       WHERE client_op_id IS NOT NULL AND client_op_id <> '';
-    DROP INDEX IF EXISTS idx_audit_cycle;
-    DELETE FROM audit_log;
+    CREATE INDEX IF NOT EXISTS idx_audit_cycle ON audit_log(cycle, id DESC);
     CREATE INDEX IF NOT EXISTS idx_barcodes_item ON item_barcodes(item_code);
     CREATE INDEX IF NOT EXISTS idx_master_name ON items_master(name);
     CREATE INDEX IF NOT EXISTS idx_master_loc ON items_master(default_location);
@@ -340,66 +339,7 @@ export function initDatabase(): void {
     );
 
     CREATE INDEX IF NOT EXISTS idx_webauthn_user ON webauthn_credentials(user_id);
-
-    CREATE TABLE IF NOT EXISTS overtime_attendance (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      preparer_id INTEGER NOT NULL,
-      work_date TEXT NOT NULL,
-      check_in TEXT DEFAULT '',
-      check_out TEXT DEFAULT '',
-      status TEXT DEFAULT 'present',
-      permission_minutes INTEGER DEFAULT 0,
-      worked_minutes INTEGER DEFAULT 0,
-      overtime_minutes INTEGER DEFAULT 0,
-      deficit_minutes INTEGER DEFAULT 0,
-      day_units REAL DEFAULT 0,
-      is_day_off_work INTEGER DEFAULT 0,
-      note TEXT DEFAULT '',
-      updated_by TEXT DEFAULT '',
-      updated_at TEXT NOT NULL,
-      UNIQUE(preparer_id, work_date)
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_overtime_date ON overtime_attendance(work_date);
-    CREATE INDEX IF NOT EXISTS idx_overtime_prep_date ON overtime_attendance(preparer_id, work_date);
-
-    CREATE TABLE IF NOT EXISTS app_releases (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      version TEXT UNIQUE NOT NULL,
-      title TEXT NOT NULL DEFAULT '',
-      notes TEXT NOT NULL DEFAULT '',
-      released_at TEXT NOT NULL DEFAULT '',
-      created_by TEXT NOT NULL DEFAULT ''
-    );
   `);
-
-  // Seed baseline release history once (never overwrites user-added releases)
-  try {
-    const insertRelease = db.prepare(
-      'INSERT OR IGNORE INTO app_releases(version, title, notes, released_at, created_by) VALUES(?,?,?,?,?)'
-    );
-    for (const rel of SEED_RELEASES) {
-      insertRelease.run(
-        normalizeVersion(rel.version),
-        rel.title,
-        rel.notes,
-        rel.releasedAt || nowStr(),
-        rel.createdBy || 'النظام'
-      );
-    }
-  } catch {
-    // ignore seed error
-  }
-
-  // Ensure preparers.shift column exists for existing databases
-  try {
-    const cols = db.prepare('PRAGMA table_info(preparers)').all() as { name: string }[];
-    if (!cols.some((c) => c.name === 'shift')) {
-      db.exec("ALTER TABLE preparers ADD COLUMN shift TEXT DEFAULT 'morning'");
-    }
-  } catch {
-    // ignore if table missing or already migrated
-  }
 
   const envOwnerPass = (process.env.OWNER_PASS || '').trim();
   const existingOwner = db.prepare('SELECT id FROM users WHERE username = ?').get('owner');
@@ -508,13 +448,23 @@ export function syncItemsMasterFromCycle(cycleId: number, actor = 'system'): num
 }
 
 export function writeAudit(
-  _cycleId: number,
-  _user: { id: number; username: string } | null,
-  _action: string,
-  _target = '',
-  _details = ''
+  cycleId: number,
+  user: { id: number; username: string } | null,
+  action: string,
+  target = '',
+  details = ''
 ): void {
-  // Audit logging removed to keep database compact and fast
+  db.prepare(
+    'INSERT INTO audit_log(cycle, user_id, username, action, target, details, created) VALUES(?,?,?,?,?,?,?)'
+  ).run(
+    cycleId,
+    user ? user.id : 0,
+    user ? user.username : 'system',
+    action,
+    String(target),
+    String(details),
+    nowStr()
+  );
 }
 
 export function resolveSafeFile(fileId: string): string {
@@ -847,90 +797,6 @@ export function saveAppSettings(next: Partial<AppSettings>): AppSettings {
 
 import type { IncentiveFormula } from '../src/shared/types.ts';
 import { DEFAULT_INCENTIVE_FORMULA } from '../src/shared/types.ts';
-import type { AppRelease } from '../src/shared/version.ts';
-import { APP_VERSION, SEED_RELEASES, compareVersions, normalizeVersion } from '../src/shared/version.ts';
-
-function mapReleaseRow(row: Record<string, unknown>): AppRelease {
-  return {
-    id: Number(row.id),
-    version: String(row.version || APP_VERSION),
-    title: String(row.title || ''),
-    notes: String(row.notes || ''),
-    releasedAt: String(row.released_at || ''),
-    createdBy: String(row.created_by || ''),
-  };
-}
-
-export function getAppReleases(): AppRelease[] {
-  try {
-    const rows = db.prepare('SELECT * FROM app_releases ORDER BY id DESC').all() as Record<string, unknown>[];
-    const mapped = rows.map(mapReleaseRow);
-    mapped.sort((a, b) => {
-      const cmp = compareVersions(b.version, a.version);
-      if (cmp !== 0) return cmp;
-      return (b.id || 0) - (a.id || 0);
-    });
-    return mapped;
-  } catch {
-    return [...SEED_RELEASES].reverse();
-  }
-}
-
-export function getLatestRelease(): AppRelease {
-  const all = getAppReleases();
-  if (all.length > 0) return all[0];
-  return (
-    SEED_RELEASES[SEED_RELEASES.length - 1] || {
-      version: APP_VERSION,
-      title: 'الإصدار الحالي',
-      notes: '',
-      releasedAt: nowStr(),
-      createdBy: 'النظام',
-    }
-  );
-}
-
-export function createAppRelease(input: {
-  version: string;
-  title: string;
-  notes?: string;
-  createdBy?: string;
-}): AppRelease {
-  const version = normalizeVersion(input.version);
-  if (!version) throw new Error('رقم الإصدار غير صالح');
-  const title = String(input.title || '').trim().slice(0, 120);
-  if (!title) throw new Error('عنوان التحديث مطلوب');
-  const notes = String(input.notes || '').trim().slice(0, 1000);
-  const releasedAt = nowStr();
-  const createdBy = String(input.createdBy || 'مدير النظام').trim().slice(0, 80);
-
-  const existing = db.prepare('SELECT id FROM app_releases WHERE version = ?').get(version);
-  if (existing) {
-    throw new Error(`الإصدار ${version} مسجل بالفعل، اختر رقم إصدار جديد`);
-  }
-
-  const info = db
-    .prepare('INSERT INTO app_releases(version, title, notes, released_at, created_by) VALUES(?,?,?,?,?)')
-    .run(version, title, notes, releasedAt, createdBy);
-
-  return {
-    id: Number(info.lastInsertRowid),
-    version,
-    title,
-    notes,
-    releasedAt,
-    createdBy,
-  };
-}
-
-export function deleteAppRelease(id: number): boolean {
-  const all = db.prepare('SELECT COUNT(*) as c FROM app_releases').get() as { c: number };
-  if (Number(all?.c || 0) <= 1) {
-    throw new Error('لا يمكن حذف آخر إصدار في النظام');
-  }
-  const info = db.prepare('DELETE FROM app_releases WHERE id = ?').run(id);
-  return Number(info.changes || 0) > 0;
-}
 
 export function getIncentiveFormula(): IncentiveFormula {
   try {

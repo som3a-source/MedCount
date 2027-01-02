@@ -11,7 +11,7 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'prompt',
+        registerType: 'autoUpdate',
         devOptions: {
           enabled: false,
           type: 'module',
@@ -24,8 +24,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Almohader',
-          short_name: 'Almohader',
+          name: 'Al-Mohader',
+          short_name: 'Al-Mohader',
           description: 'Al-Mohader',
           theme_color: '#2E3A87',
           background_color: '#F4F6FA',

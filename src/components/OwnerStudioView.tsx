@@ -21,7 +21,6 @@ import {
   Check,
   Fingerprint,
   Smartphone,
-  Rocket,
 } from 'lucide-react';
 import { useEffect } from 'react';
 import type {
@@ -50,21 +49,14 @@ import {
 } from '../shared/types.ts';
 import { apiDelete, apiFetch, apiPost, apiPut, apiUploadField, downloadWithAuth } from '../lib/api.ts';
 import {
-  clearNativeBiometricToken,
   detectDefaultDeviceName,
   explainPasskeyError,
-  hasNativeAndroidBiometric,
-  isInPreviewIframe,
-  isNativeAndroidBiometricAvailable,
-  isWebAuthnSupported,
-  promptNativeAndroidBiometric,
+  isPasskeySupported,
   runPasskeyRegistration,
-  saveNativeBiometricToken,
   type ServerRegistrationOptionsJSON,
 } from '../lib/passkey.ts';
 import { FreeNumberInput } from './FreeNumberInput.tsx';
 import { TelegramIcon, WhatsAppIcon } from './ContactFooter.tsx';
-import { ReleasesManagerPanel } from './ReleasesManagerPanel.tsx';
 import type { Notice } from './Banner.tsx';
 
 interface ManagedPasswordAccount {
@@ -91,7 +83,7 @@ const THEMES: { id: AccentTheme; label: string; swatch: string }[] = [
 
 const ALIAS_FIELDS: (keyof FieldMapping)[] = ['code', 'name', 'location', 'qty', 'price', 'batch', 'expiry', 'unit'];
 
-type OwnerTab = 'brand' | 'general' | 'zones' | 'print' | 'labels' | 'columns' | 'passwords' | 'updates' | 'backup';
+type OwnerTab = 'brand' | 'general' | 'zones' | 'print' | 'labels' | 'columns' | 'passwords' | 'backup';
 
 const OWNER_TABS: { id: OwnerTab; label: string; icon: typeof Palette }[] = [
   { id: 'brand', label: 'الهوية والمظهر', icon: Palette },
@@ -101,7 +93,6 @@ const OWNER_TABS: { id: OwnerTab; label: string; icon: typeof Palette }[] = [
   { id: 'labels', label: 'كارت الليبل', icon: Tag },
   { id: 'columns', label: 'الأعمدة والروابط', icon: Columns3 },
   { id: 'passwords', label: 'كلمات المرور', icon: KeyRound },
-  { id: 'updates', label: 'التحديثات والإصدارات', icon: Rocket },
   { id: 'backup', label: 'النسخ الاحتياطي', icon: Database },
 ];
 
@@ -179,41 +170,8 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
   }, [currentUserRole]);
 
   async function handleRegisterPasskey() {
-    const cleanName = passkeyDeviceName.trim() || detectDefaultDeviceName();
-
-    // 1) Real Native Android BiometricPrompt inside the Al-Mohader APK
-    if (hasNativeAndroidBiometric()) {
-      if (!isNativeAndroidBiometricAvailable()) {
-        onNotice({ type: 'err', text: 'قم بتفعيل بصمة أو قفل الشاشة في إعدادات الهاتف أولاً.' });
-        return;
-      }
-      setRegisteringPasskey(true);
-      try {
-        await promptNativeAndroidBiometric('ربط بصمة مدير النظام', 'Al-Mohader');
-        const res = await apiPost<{ ok: boolean; id: string; token: string; device_name: string }>(
-          '/api/auth/biometric/register',
-          { deviceName: cleanName }
-        );
-        if (res?.token) {
-          saveNativeBiometricToken(res.token);
-        }
-        const list = await apiFetch<{ credentials: PasskeyDeviceItem[] }>('/api/auth/passkey/list');
-        setPasskeys(Array.isArray(list?.credentials) ? list.credentials : []);
-        onNotice({ type: 'ok', text: `تم ربط بصمة «${cleanName}» بحساب مدير النظام.` });
-      } catch (err) {
-        onNotice({ type: 'err', text: explainPasskeyError(err) });
-      } finally {
-        setRegisteringPasskey(false);
-      }
-      return;
-    }
-
-    // 2) Universal Browser WebAuthn (Chrome, Safari, iOS, Edge, Windows Hello, Mac Touch ID)
-    if (!isWebAuthnSupported()) {
-      onNotice({
-        type: 'err',
-        text: 'افتح البرنامج من متصفح الهاتف أو ثبّت تحديث تطبيق الأندرويد لربط البصمة.',
-      });
+    if (!isPasskeySupported()) {
+      onNotice({ type: 'err', text: 'هذا الجهاز أو المتصفح لا يدعم بصمة الهاتف.' });
       return;
     }
     setRegisteringPasskey(true);
@@ -223,6 +181,7 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
         {}
       );
       const attestation = await runPasskeyRegistration(start.options);
+      const cleanName = passkeyDeviceName.trim() || detectDefaultDeviceName();
       await apiPost('/api/auth/passkey/register/verify', {
         challengeId: start.challengeId,
         response: attestation,
@@ -232,12 +191,7 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
       setPasskeys(Array.isArray(list?.credentials) ? list.credentials : []);
       onNotice({ type: 'ok', text: `تم ربط بصمة «${cleanName}» بحساب مدير النظام.` });
     } catch (err) {
-      onNotice({
-        type: 'err',
-        text: isInPreviewIframe()
-          ? 'افتح البرنامج مباشرة في المتصفح أو التطبيق المثبّت لربط البصمة.'
-          : explainPasskeyError(err),
-      });
+      onNotice({ type: 'err', text: explainPasskeyError(err) });
     } finally {
       setRegisteringPasskey(false);
     }
@@ -247,9 +201,6 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
     setDeletingPasskeyId(id);
     try {
       await apiDelete(`/api/auth/passkey/${encodeURIComponent(id)}`);
-      if (id.startsWith('android-')) {
-        clearNativeBiometricToken();
-      }
       setPasskeys((prev) => prev.filter((p) => p.id !== id));
       onNotice({ type: 'ok', text: 'تم إلغاء ربط البصمة.' });
     } catch (err) {
@@ -951,7 +902,6 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
               ['showBookQtyDefault', 'إظهار الرصيد في الورق'],
               ['consolidateShelfStockDefault', 'جمع الشلف + الاستوك افتراضياً'],
               ['beepOnScan', 'صوت تنبيه عند الإدخال'],
-              ['floatingChatBubble', 'إظهار الدائرة المنبثقة للشات'],
             ] as const
           ).map(([key, label]) => (
             <label
@@ -2176,16 +2126,6 @@ export function OwnerStudioView({ settings, currentUserRole, onSaved, onNotice, 
           </button>
         </div>
       </section>
-      )}
-
-      {activeTab === 'updates' && (
-        <ReleasesManagerPanel
-          isOwner={currentUserRole === 'owner'}
-          onNotice={onNotice}
-          onVersionChanged={(version) => {
-            onSaved({ ...settings, appVersion: version });
-          }}
-        />
       )}
 
       {pendingRestore && (

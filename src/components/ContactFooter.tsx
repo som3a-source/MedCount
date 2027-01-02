@@ -1,14 +1,9 @@
-import { useEffect, useState } from 'react';
 import { normalizeTelegramUrl, normalizeWhatsappUrl } from '../shared/types.ts';
-import { APP_VERSION, formatVersionBadge } from '../shared/version.ts';
-import { openReleaseChangelog, VERSION_UPDATED_EVENT } from './AppUpdateNotifier.tsx';
 
 interface ContactFooterProps {
   contactLabel?: string;
   whatsappContact?: string;
   telegramContact?: string;
-  appVersion?: string;
-  isOwner?: boolean;
   className?: string;
   showCredit?: boolean;
 }
@@ -41,8 +36,6 @@ export function ContactFooter({
   contactLabel,
   whatsappContact,
   telegramContact,
-  appVersion,
-  isOwner = false,
   className = '',
   showCredit = true,
 }: ContactFooterProps) {
@@ -50,22 +43,6 @@ export function ContactFooter({
   const waUrl = normalizeWhatsappUrl(whatsappContact);
   const tgUrl = normalizeTelegramUrl(telegramContact);
   const hasAnyContact = Boolean(tgUrl || waUrl);
-  const [liveVersion, setLiveVersion] = useState<string>(appVersion || APP_VERSION);
-
-  useEffect(() => {
-    if (appVersion) setLiveVersion(appVersion);
-  }, [appVersion]);
-
-  useEffect(() => {
-    const onVer = (ev: Event) => {
-      const next = (ev as CustomEvent<{ version?: string }>).detail?.version;
-      if (next) setLiveVersion(next);
-    };
-    window.addEventListener(VERSION_UPDATED_EVENT, onVer);
-    return () => window.removeEventListener(VERSION_UPDATED_EVENT, onVer);
-  }, []);
-
-  const versionBadge = formatVersionBadge(liveVersion);
 
   if (!hasAnyContact && !showCredit) return null;
 
@@ -110,28 +87,8 @@ export function ContactFooter({
       )}
 
       {showCredit && (
-        <div className="flex flex-wrap items-center justify-center gap-2">
-          <div className="text-xs font-bold text-[#2E3A87] tracking-wide" dir="ltr">
-            Developed by Esmail Galhoum
-          </div>
-          {isOwner ? (
-            <button
-              type="button"
-              onClick={() => openReleaseChangelog()}
-              title="عرض سجل الإصدارات والتحديثات"
-              dir="ltr"
-              className="px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-[#2E3A87]/10 hover:border-[#2E3A87]/30 text-[11px] font-extrabold text-[#2E3A87] transition-colors cursor-pointer"
-            >
-              {versionBadge}
-            </button>
-          ) : (
-            <span
-              dir="ltr"
-              className="px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-500 select-none"
-            >
-              {versionBadge}
-            </span>
-          )}
+        <div className="text-xs font-bold text-[#2E3A87] tracking-wide" dir="ltr">
+          Developed by Esmail Galhoum
         </div>
       )}
     </footer>

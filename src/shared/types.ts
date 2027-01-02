@@ -401,7 +401,6 @@ export interface AppFeatures {
   showBookQtyDefault: boolean;
   beepOnScan: boolean;
   consolidateShelfStockDefault: boolean;
-  floatingChatBubble?: boolean;
 }
 
 export type PrintSplitMode = 'prefix5' | 'none' | 'exact';
@@ -659,7 +658,6 @@ export interface AppSettings {
   features: AppFeatures;
   printTemplate?: PrintTemplateConfig;
   labelTemplate?: LabelTemplateConfig;
-  appVersion?: string;
 }
 
 export const OFFICIAL_LOGO_PATH = '/assets/aistudio/file_0000000074309210850d204a9a493c51_1591802f.png';
@@ -772,7 +770,6 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     showBookQtyDefault: true,
     beepOnScan: true,
     consolidateShelfStockDefault: false,
-    floatingChatBubble: false,
   },
   printTemplate: DEFAULT_PRINT_TEMPLATE,
   labelTemplate: DEFAULT_LABEL_TEMPLATE,
@@ -820,7 +817,7 @@ export const PERMISSION_SCREENS: { id: PermissionScreen; label: string }[] = [
   { id: 'locations', label: 'المواقع والتوزيع' },
   { id: 'reports', label: 'التقارير' },
   { id: 'preparers', label: 'إدارة المحضرين والحوافز' },
-  { id: 'users', label: 'المستخدمون والصلاحيات' },
+  { id: 'users', label: 'المستخدمون وسجل التدقيق' },
   { id: 'permissions', label: 'إدارة الصلاحيات' },
   { id: 'backup', label: 'النسخ الاحتياطي والاستعادة' },
   { id: 'owner', label: 'إعدادات المالك والهوية' },

@@ -4,13 +4,7 @@ import { OFFICIAL_LOGO_PATH, type AuthUser } from '../shared/types.ts';
 import { apiFetch, apiPost, setAuthToken } from '../lib/api.ts';
 import {
   explainPasskeyError,
-  getSavedNativeBiometricToken,
-  hasNativeAndroidBiometric,
-  hasSavedNativeBiometricToken,
-  isInPreviewIframe,
-  isNativeAndroidBiometricAvailable,
-  isWebAuthnSupported,
-  promptNativeAndroidBiometric,
+  isPasskeySupported,
   runPasskeyAuthentication,
   type ServerAuthenticationOptionsJSON,
 } from '../lib/passkey.ts';
@@ -46,63 +40,9 @@ export function AuthScreen({
 
   const logoTapRef = useRef<{ count: number; timer: number | null }>({ count: 0, timer: null });
   const inputRef = useRef<HTMLInputElement>(null);
-  const silentCheckTimerRef = useRef<number | null>(null);
-  const silentCheckAbortRef = useRef<AbortController | null>(null);
-  const silentCheckSeqRef = useRef(0);
-
-  function cancelSilentOwnerCheck() {
-    if (silentCheckTimerRef.current !== null) {
-      window.clearTimeout(silentCheckTimerRef.current);
-      silentCheckTimerRef.current = null;
-    }
-    if (silentCheckAbortRef.current) {
-      silentCheckAbortRef.current.abort();
-      silentCheckAbortRef.current = null;
-    }
-  }
-
-  function scheduleSilentOwnerLogin(candidate: string) {
-    cancelSilentOwnerCheck();
-    if (!candidate || candidate.length < 4) return;
-    const seq = ++silentCheckSeqRef.current;
-    silentCheckTimerRef.current = window.setTimeout(async () => {
-      silentCheckTimerRef.current = null;
-      const ctrl = new AbortController();
-      silentCheckAbortRef.current = ctrl;
-      try {
-        const resp = await fetch('/api/login', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'MedCount',
-          },
-          credentials: 'include',
-          signal: ctrl.signal,
-          body: JSON.stringify({ username: 'owner', password: candidate }),
-        });
-        if (!resp.ok) return;
-        const data = (await resp.json()) as { token?: string; user?: AuthUser };
-        if (seq !== silentCheckSeqRef.current) return;
-        if (data?.token && data?.user) {
-          setAuthToken(data.token);
-          onAuthenticated(data.user);
-        }
-      } catch {
-        // Silent check ignores errors while user is still typing
-      } finally {
-        if (silentCheckAbortRef.current === ctrl) {
-          silentCheckAbortRef.current = null;
-        }
-      }
-    }, 80);
-  }
 
   useEffect(() => {
-    if (roleTab !== 'owner') {
-      return;
-    }
-    if (hasSavedNativeBiometricToken()) {
-      setPasskeyEnabled(true);
+    if (roleTab !== 'owner' || !isPasskeySupported()) {
       return;
     }
     let cancelled = false;
@@ -120,45 +60,11 @@ export function AuthScreen({
 
   async function handleFingerprintLogin() {
     if (passkeyLoading || loading) return;
+    if (!isPasskeySupported()) {
+      setError('هذا الجهاز أو المتصفح لا يدعم الدخول بالبصمة');
+      return;
+    }
     setError('');
-
-    // 1) Real Native Android BiometricPrompt (inside Al-Mohader APK)
-    if (hasNativeAndroidBiometric()) {
-      if (!isNativeAndroidBiometricAvailable()) {
-        setError('قم بتفعيل بصمة أو قفل الشاشة في إعدادات الهاتف أولاً.');
-        return;
-      }
-      const savedToken = getSavedNativeBiometricToken();
-      if (!savedToken) {
-        setError('ادخل بكلمة المرور أولاً ثم اربط بصمة هذا الهاتف من إعدادات مدير النظام ← كلمات المرور.');
-        return;
-      }
-      setPasskeyLoading(true);
-      try {
-        await promptNativeAndroidBiometric('الدخول ببصمة مدير النظام', 'Al-Mohader');
-        const verified = await apiPost<{ token: string; user: AuthUser }>(
-          '/api/auth/biometric/login',
-          { token: savedToken }
-        );
-        setAuthToken(verified.token);
-        onAuthenticated(verified.user);
-      } catch (err) {
-        setError(explainPasskeyError(err));
-      } finally {
-        setPasskeyLoading(false);
-      }
-      return;
-    }
-
-    // 2) Universal Browser WebAuthn (Chrome, Safari, iOS, Edge, Windows Hello, Mac Touch ID)
-    if (!isWebAuthnSupported()) {
-      setError('افتح البرنامج في متصفح الهاتف أو ثبّت تحديث تطبيق الأندرويد لاستخدام البصمة.');
-      return;
-    }
-    if (!passkeyEnabled) {
-      setError('ادخل بكلمة المرور أولاً ثم اربط بصمة هذا الجهاز من إعدادات مدير النظام ← كلمات المرور.');
-      return;
-    }
     setPasskeyLoading(true);
     try {
       const start = await apiPost<{ challengeId: string; options: ServerAuthenticationOptionsJSON }>(
@@ -173,11 +79,7 @@ export function AuthScreen({
       setAuthToken(verified.token);
       onAuthenticated(verified.user);
     } catch (err) {
-      setError(
-        isInPreviewIframe()
-          ? 'افتح البرنامج مباشرة في المتصفح أو التطبيق المثبّت لاستخدام البصمة.'
-          : explainPasskeyError(err)
-      );
+      setError(explainPasskeyError(err));
     } finally {
       setPasskeyLoading(false);
     }
@@ -185,7 +87,6 @@ export function AuthScreen({
 
   useEffect(() => {
     return () => {
-      cancelSilentOwnerCheck();
       if (logoTapRef.current.timer !== null) {
         window.clearTimeout(logoTapRef.current.timer);
       }
@@ -208,13 +109,11 @@ export function AuthScreen({
       }
       if (e.key === 'Backspace') {
         e.preventDefault();
-        cancelSilentOwnerCheck();
         setPin((p) => p.slice(0, -1));
         setError('');
         return;
       }
       if (e.key === 'Escape') {
-        cancelSilentOwnerCheck();
         setPin('');
         setError('');
         return;
@@ -229,8 +128,6 @@ export function AuthScreen({
           const next = prev + e.key;
           if (roleTab !== 'owner' && next.length === 4) {
             window.setTimeout(() => void submitLogin(roleTab, next), 0);
-          } else if (roleTab === 'owner' && next.length >= 4) {
-            scheduleSilentOwnerLogin(next);
           }
           return next;
         });
@@ -267,7 +164,6 @@ export function AuthScreen({
 
   async function submitLogin(username: string, code: string) {
     if (!username || !code || loading) return;
-    cancelSilentOwnerCheck();
     setError('');
     setLoading(true);
     try {
@@ -291,10 +187,9 @@ export function AuthScreen({
     const next = pin + d;
     setPin(next);
     setError('');
+    // Auto-submit on 4 digits only for admin/prep PINs (owner uses longer password + Enter/button)
     if (roleTab !== 'owner' && next.length === 4) {
       void submitLogin(roleTab, next);
-    } else if (roleTab === 'owner' && next.length >= 4) {
-      scheduleSilentOwnerLogin(next);
     }
   }
 
@@ -412,7 +307,6 @@ export function AuthScreen({
             <button
               type="button"
               onClick={() => {
-                cancelSilentOwnerCheck();
                 setPin('');
                 setError('');
               }}
@@ -430,10 +324,7 @@ export function AuthScreen({
             </button>
             <button
               type="button"
-              onClick={() => {
-                cancelSilentOwnerCheck();
-                setPin((p) => p.slice(0, -1));
-              }}
+              onClick={() => setPin((p) => p.slice(0, -1))}
               aria-label="حذف"
               className="h-14 rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-700 cursor-pointer"
             >
@@ -441,7 +332,7 @@ export function AuthScreen({
             </button>
           </div>
 
-          {isOwnerMode && (
+          {isOwnerMode && passkeyEnabled && isPasskeySupported() && (
             <button
               type="button"
               disabled={passkeyLoading || loading}

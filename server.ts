@@ -32,15 +32,11 @@ import {
   ROLE_LABELS,
 } from './src/shared/types.ts';
 import {
-  createAppRelease,
   db,
-  deleteAppRelease,
   extractLine,
   FILES_DIR,
-  getAppReleases,
   getAppSettings,
   getIncentiveFormula,
-  getLatestRelease,
   hashPassword,
   initDatabase,
   nowStr,
@@ -54,29 +50,9 @@ import {
   verifyPassword,
   writeAudit,
 } from './server/db.ts';
-import { APP_VERSION, isValidVersion, normalizeVersion } from './src/shared/version.ts';
-import {
-  computeDayAttendance,
-  formatMinutesDecimal,
-  formatMinutesHM,
-  formatPeriodLabel,
-  getArabicDayInfo,
-  getCompanyPeriodForDate,
-  getCurrentCompanyPeriod,
-  getPeriodDateRange,
-  getTodayISO,
-  isShiftDayOff,
-  MONTHLY_PERMISSION_MINUTES,
-  normalizeShift,
-  normalizeStatus,
-  SHIFT_POLICIES,
-  STATUS_LABELS,
-  type ShiftType,
-} from './src/shared/overtime.ts';
 import {
   buildDiagnosticsExcelBuffer,
   buildExcelReportBuffer,
-  buildOvertimeExcelBuffer,
   buildTemplateWorkbook,
   computeDiagnosticsFromItems,
   FIELD_KEYS,
@@ -544,8 +520,9 @@ app.post('/api/auth/passkey/register/options', requireAuth, async (req: AuthedRe
         return { id: String(c.id), transports };
       }),
       authenticatorSelection: {
+        authenticatorAttachment: 'platform',
         residentKey: 'preferred',
-        userVerification: 'preferred',
+        userVerification: 'required',
       },
     });
 
@@ -586,7 +563,7 @@ app.post('/api/auth/passkey/register/verify', requireAuth, async (req: AuthedReq
       expectedChallenge: entry.challenge,
       expectedOrigin: entry.origin,
       expectedRPID: entry.rpID,
-      requireUserVerification: false,
+      requireUserVerification: true,
     });
 
     if (!verification.verified || !verification.registrationInfo) {
@@ -625,10 +602,10 @@ app.post('/api/auth/passkey/login/options', async (req, res) => {
       return;
     }
     const creds = db
-      .prepare("SELECT id, transports FROM webauthn_credentials WHERE user_id = ? AND id NOT LIKE 'android-%'")
+      .prepare('SELECT id, transports FROM webauthn_credentials WHERE user_id = ?')
       .all(Number(owner.id)) as { id: string; transports?: string }[];
     if (creds.length === 0) {
-      res.status(400).json({ error: 'لم يتم ربط بصمة جهاز بعد — ادخل بكلمة المرور ثم اربط البصمة من إعدادات مدير النظام' });
+      res.status(400).json({ error: 'لم يتم ربط بصمة هاتف بعد — ادخل بكلمة المرور ثم اربط البصمة من إعدادات المدير' });
       return;
     }
 
@@ -636,7 +613,7 @@ app.post('/api/auth/passkey/login/options', async (req, res) => {
     const options = await generateAuthenticationOptions({
       rpID,
       timeout: 60000,
-      userVerification: 'preferred',
+      userVerification: 'required',
       allowCredentials: creds.map((c) => {
         let transports: string[] = [];
         try {
@@ -707,7 +684,7 @@ app.post('/api/auth/passkey/login/verify', async (req, res) => {
       expectedChallenge: entry.challenge,
       expectedOrigin: entry.origin,
       expectedRPID: entry.rpID,
-      requireUserVerification: false,
+      requireUserVerification: true,
       credential: {
         id: String(credRow.id),
         publicKey: new Uint8Array(pubKeyBuf.buffer, pubKeyBuf.byteOffset, pubKeyBuf.byteLength),
@@ -741,88 +718,6 @@ app.post('/api/auth/passkey/login/verify', async (req, res) => {
     const token = createSession(user.id);
     setSessionCookie(req, res, token);
     writeAudit(0, user, 'تسجيل دخول بالبصمة', String(credRow.device_name || user.username));
-    res.json({ user, token });
-  } catch (err) {
-    handleErr(res, err, 401);
-  }
-});
-
-// Native Android APK BiometricPrompt endpoints (owner-only, SHA-256 hashed random secret stored server-side)
-app.post('/api/auth/biometric/register', requireAuth, (req: AuthedRequest, res) => {
-  try {
-    if (req.user!.role !== 'owner') {
-      res.status(403).json({ error: 'ربط بصمة الهاتف متاح لمدير النظام فقط' });
-      return;
-    }
-    const deviceName = String(req.body?.deviceName || 'هاتف Android').trim().slice(0, 60) || 'هاتف Android';
-    const rawToken = crypto.randomBytes(32).toString('base64url');
-    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
-    const credId = `android-${tokenHash.slice(0, 24)}`;
-
-    db.prepare(`
-      INSERT INTO webauthn_credentials(id, user_id, public_key, counter, transports, device_name, created_at, last_used_at)
-      VALUES(?,?,?,?,?,?,?,?)
-      ON CONFLICT(id) DO UPDATE SET
-        public_key = excluded.public_key,
-        transports = excluded.transports,
-        device_name = excluded.device_name
-    `).run(credId, req.user!.id, tokenHash, 0, JSON.stringify(['native-android']), deviceName, nowStr(), '');
-
-    writeAudit(0, req.user!, 'ربط بصمة هاتف (Android)', deviceName);
-    res.json({ ok: true, id: credId, token: rawToken, device_name: deviceName });
-  } catch (err) {
-    handleErr(res, err, 400);
-  }
-});
-
-app.post('/api/auth/biometric/login', (req, res) => {
-  try {
-    const rawToken = String(req.body?.token || '').trim();
-    if (!rawToken || rawToken.length < 20) {
-      res.status(401).json({ error: 'لم يتم العثور على بصمة مرتبطة بهذا الجهاز' });
-      return;
-    }
-    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
-    const credId = `android-${tokenHash.slice(0, 24)}`;
-    const credRow = db
-      .prepare('SELECT * FROM webauthn_credentials WHERE id = ?')
-      .get(credId) as Record<string, unknown> | undefined;
-    if (!credRow) {
-      res.status(401).json({ error: 'البصمة غير مرتبطة أو تم حذفها من إعدادات مدير النظام' });
-      return;
-    }
-
-    const storedBuf = Buffer.from(String(credRow.public_key || ''), 'hex');
-    const incomingBuf = Buffer.from(tokenHash, 'hex');
-    if (storedBuf.length !== incomingBuf.length || !crypto.timingSafeEqual(storedBuf, incomingBuf)) {
-      res.status(401).json({ error: 'فشل التحقق من بصمة الجهاز' });
-      return;
-    }
-
-    const owner = db
-      .prepare("SELECT * FROM users WHERE id = ? AND role = 'owner' AND active = 1")
-      .get(Number(credRow.user_id)) as Record<string, unknown> | undefined;
-    if (!owner) {
-      res.status(401).json({ error: 'حساب مدير النظام غير نشط' });
-      return;
-    }
-
-    db.prepare('UPDATE webauthn_credentials SET last_used_at = ? WHERE id = ?').run(nowStr(), credId);
-
-    const role = String(owner.role) as UserRole;
-    const permissionsJson = String(owner.permissions_json || '');
-    const user: AuthUser = {
-      id: Number(owner.id),
-      username: String(owner.username),
-      name: String(owner.name),
-      role,
-      can_see_sys_qty: Number(owner.can_see_sys_qty ?? 1),
-      permissions_json: permissionsJson,
-      permissions: mergePermissions(role, permissionsJson),
-    };
-    const token = createSession(user.id);
-    setSessionCookie(req, res, token);
-    writeAudit(0, user, 'تسجيل دخول بالبصمة (Android)', String(credRow.device_name || user.username));
     res.json({ user, token });
   } catch (err) {
     handleErr(res, err, 401);
@@ -1420,130 +1315,9 @@ app.post('/api/items/query', requireAuth, (req: AuthedRequest, res) => {
   }
 });
 
-function computeServerBuildId(): string {
-  const hash = crypto.createHash('sha1');
-  try {
-    const distHtml = path.resolve(process.cwd(), 'dist', 'index.html');
-    if (fs.existsSync(distHtml)) {
-      const stat = fs.statSync(distHtml);
-      hash.update(fs.readFileSync(distHtml));
-      hash.update(String(Math.round(stat.mtimeMs)));
-      return hash.digest('hex').slice(0, 12);
-    }
-  } catch {
-    // fallback to source mtimes
-  }
-  const files = ['src/App.tsx', 'src/shared/version.ts', 'package.json'];
-  for (const f of files) {
-    try {
-      const p = path.resolve(process.cwd(), f);
-      if (fs.existsSync(p)) {
-        hash.update(f + ':' + Math.round(fs.statSync(p).mtimeMs));
-      }
-    } catch {
-      // ignore
-    }
-  }
-  hash.update(APP_VERSION);
-  return hash.digest('hex').slice(0, 12);
-}
-
-const SERVER_BUILD_ID = computeServerBuildId();
-
-app.get('/api/app/version', (_req, res) => {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-  const latest = getLatestRelease();
-  res.json({
-    version: latest.version,
-    title: latest.title,
-    notes: latest.notes,
-    releasedAt: latest.releasedAt,
-    buildId: SERVER_BUILD_ID,
-  });
-});
-
-app.get('/api/app/releases', requireAuth, (req: AuthedRequest, res) => {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-  if (req.user!.role !== 'owner') {
-    res.status(403).json({ error: 'سجل الإصدارات متاح لمدير النظام فقط' });
-    return;
-  }
-  const releases = getAppReleases();
-  const current = releases[0] || getLatestRelease();
-  res.json({
-    current,
-    releases,
-    buildId: SERVER_BUILD_ID,
-  });
-});
-
-app.post('/api/app/releases', requireAuth, (req: AuthedRequest, res) => {
-  try {
-    if (req.user!.role !== 'owner') {
-      res.status(403).json({ error: 'نشر إصدار جديد متاح لمدير النظام فقط' });
-      return;
-    }
-    const rawVersion = String(req.body?.version || '').trim();
-    if (!isValidVersion(rawVersion)) {
-      res.status(400).json({ error: 'صيغة رقم الإصدار غير صحيحة (مثال: 2.4.1)' });
-      return;
-    }
-    const created = createAppRelease({
-      version: normalizeVersion(rawVersion),
-      title: String(req.body?.title || ''),
-      notes: String(req.body?.notes || ''),
-      createdBy: req.user!.name || req.user!.username || 'مدير النظام',
-    });
-    writeAudit(
-      0,
-      req.user!,
-      'نشر إصدار جديد',
-      `v${created.version}`,
-      `${created.title}${created.notes ? ' — ' + created.notes.slice(0, 120) : ''}`
-    );
-    res.json({
-      release: created,
-      current: getLatestRelease(),
-      releases: getAppReleases(),
-      buildId: SERVER_BUILD_ID,
-    });
-  } catch (err) {
-    handleErr(res, err, 400);
-  }
-});
-
-app.delete('/api/app/releases/:id', requireAuth, (req: AuthedRequest, res) => {
-  try {
-    if (req.user!.role !== 'owner') {
-      res.status(403).json({ error: 'حذف الإصدار متاح لمدير النظام فقط' });
-      return;
-    }
-    const id = Number(req.params.id);
-    if (!Number.isFinite(id) || id <= 0) {
-      res.status(400).json({ error: 'معرف الإصدار غير صالح' });
-      return;
-    }
-    const ok = deleteAppRelease(id);
-    if (!ok) {
-      res.status(404).json({ error: 'الإصدار غير موجود' });
-      return;
-    }
-    writeAudit(0, req.user!, 'حذف إصدار', `release#${id}`, '');
-    res.json({
-      ok: true,
-      current: getLatestRelease(),
-      releases: getAppReleases(),
-      buildId: SERVER_BUILD_ID,
-    });
-  } catch (err) {
-    handleErr(res, err, 400);
-  }
-});
-
 app.get('/api/settings/public', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const s = getAppSettings();
-  const latest = getLatestRelease();
   res.json({
     brandName: s.brandName || 'Al-Mohader',
     brandNameEn: s.brandNameEn || 'Al-Mohader',
@@ -1554,7 +1328,6 @@ app.get('/api/settings/public', (_req, res) => {
     whatsappContact: s.whatsappContact || '',
     telegramContact: s.telegramContact || '',
     accentTheme: s.accentTheme || 'indigo',
-    appVersion: latest.version,
   });
 });
 
@@ -1567,8 +1340,8 @@ function sendDynamicManifest(_req: Request, res: Response) {
   res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
   res.json({
     id: '/',
-    name: 'Almohader',
-    short_name: 'Almohader',
+    name: displayName,
+    short_name: arName.slice(0, 20),
     description: displayName,
     theme_color: '#2E3A87',
     background_color: '#F4F6FA',
@@ -1797,16 +1570,9 @@ app.get('/api/ai/drug-image', async (req: Request, res: Response) => {
 app.post('/api/ai/chat/stream', requireAuth, async (req: AuthedRequest, res: Response) => {
   const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
   const attachments = Array.isArray(req.body?.attachments) ? req.body.attachments : [];
-  const gender = req.body?.gender === 'male' ? 'male' : 'female';
-  const accent =
-    req.body?.accent === 'arabic'
-      ? 'arabic'
-      : req.body?.accent === 'auto'
-        ? 'auto'
-        : 'egyptian';
+  const accent = req.body?.accent === 'egyptian' ? 'egyptian' : 'arabic';
   const systemContext =
     typeof req.body?.systemContext === 'string' ? req.body.systemContext.slice(0, 400) : '';
-  const voiceMode = Boolean(req.body?.voiceMode);
 
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -1822,7 +1588,7 @@ app.post('/api/ai/chat/stream', requireAuth, async (req: AuthedRequest, res: Res
 
   try {
     const result = await streamGeneralAIChat(
-      { messages, attachments, accent, gender, systemContext, voiceMode },
+      { messages, attachments, accent, systemContext },
       (delta) => sendEvent('delta', { text: delta })
     );
     sendEvent('done', { reply: result.reply, model: result.model });
@@ -1841,17 +1607,10 @@ app.post('/api/ai/chat', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
     const attachments = Array.isArray(req.body?.attachments) ? req.body.attachments : [];
-    const gender = req.body?.gender === 'male' ? 'male' : 'female';
-    const accent =
-      req.body?.accent === 'arabic'
-        ? 'arabic'
-        : req.body?.accent === 'auto'
-          ? 'auto'
-          : 'egyptian';
+    const accent = req.body?.accent === 'egyptian' ? 'egyptian' : 'arabic';
     const systemContext =
       typeof req.body?.systemContext === 'string' ? req.body.systemContext.slice(0, 500) : '';
-    const voiceMode = Boolean(req.body?.voiceMode);
-    const result = await runGeneralAIChat({ messages, attachments, accent, gender, systemContext, voiceMode });
+    const result = await runGeneralAIChat({ messages, attachments, accent, systemContext });
     res.json(result);
   } catch (err) {
     if (err instanceof AIServiceError) {
@@ -1865,15 +1624,9 @@ app.post('/api/ai/chat', requireAuth, async (req: AuthedRequest, res) => {
 app.post('/api/ai/tts', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const text = String(req.body?.text || '');
-    const gender = req.body?.gender === 'male' ? 'male' : 'female';
-    const lang = typeof req.body?.lang === 'string' ? req.body.lang : undefined;
-    const accent =
-      req.body?.accent === 'arabic'
-        ? 'arabic'
-        : req.body?.accent === 'auto'
-          ? 'auto'
-          : 'egyptian';
-    const result = await synthesizeAISpeech({ text, gender, accent, lang });
+    const gender = req.body?.gender === 'female' ? 'female' : 'male';
+    const accent = req.body?.accent === 'egyptian' ? 'egyptian' : 'arabic';
+    const result = await synthesizeAISpeech({ text, gender, accent });
     res.json(result);
   } catch (err) {
     if (err instanceof AIServiceError) {
@@ -1888,12 +1641,7 @@ app.post('/api/ai/transcribe', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const dataBase64 = String(req.body?.dataBase64 || '');
     const mimeType = String(req.body?.mimeType || 'audio/webm');
-    const accent =
-      req.body?.accent === 'arabic'
-        ? 'arabic'
-        : req.body?.accent === 'auto'
-          ? 'auto'
-          : 'egyptian';
+    const accent = req.body?.accent === 'egyptian' ? 'egyptian' : 'arabic';
     const result = await transcribeAIAudio({ dataBase64, mimeType, accent });
     res.json(result);
   } catch (err) {
@@ -4176,13 +3924,11 @@ app.get('/api/preparers', requireAuth, (req: AuthedRequest, res) => {
 });
 
 app.post('/api/preparers', requireAuth, (req: AuthedRequest, res) => {
-  if (!requirePreparersAccess(req, res, 'add') && req.user!.role !== 'admin') return;
+  if (!requirePreparersAccess(req, res, 'add')) return;
   try {
-    const rawCode = String(req.body?.code || '').trim();
+    const code = String(req.body?.code || '').trim();
     const name = String(req.body?.name || '').trim();
-    if (!name) throw new Error('اسم المحضر مطلوب');
-    const code = rawCode || `P${Date.now().toString().slice(-6)}`;
-    const shift = normalizeShift(req.body?.shift);
+    if (!code || !name) throw new Error('كود المحضر والاسم مطلوبان');
     const hireDate = String(req.body?.hire_date || '').trim();
     const status = req.body?.status === 'inactive' ? 'inactive' : 'active';
     const phone = String(req.body?.phone || '').trim();
@@ -4191,18 +3937,18 @@ app.post('/api/preparers', requireAuth, (req: AuthedRequest, res) => {
     const ts = nowStr();
     const result = db
       .prepare(
-        'INSERT INTO preparers(code, name, hire_date, status, phone, base_incentive, notes, shift, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)'
+        'INSERT INTO preparers(code, name, hire_date, status, phone, base_incentive, notes, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)'
       )
-      .run(code, name, hireDate, status, phone, baseIncentive, notes, shift, ts, ts);
-    writeAudit(0, req.user!, 'إضافة محضر', code, `${name} (${SHIFT_POLICIES[shift].label})`);
-    res.json({ ok: true, id: Number(result.lastInsertRowid), code, shift });
+      .run(code, name, hireDate, status, phone, baseIncentive, notes, ts, ts);
+    writeAudit(0, req.user!, 'إضافة محضر', code, name);
+    res.json({ ok: true, id: Number(result.lastInsertRowid) });
   } catch (err) {
     handleErr(res, err, 400);
   }
 });
 
 app.put('/api/preparers/:id', requireAuth, (req: AuthedRequest, res) => {
-  if (!requirePreparersAccess(req, res, 'edit') && req.user!.role !== 'admin') return;
+  if (!requirePreparersAccess(req, res, 'edit')) return;
   try {
     const id = Number(req.params.id);
     const existing = db.prepare('SELECT * FROM preparers WHERE id = ?').get(id);
@@ -4210,17 +3956,16 @@ app.put('/api/preparers/:id', requireAuth, (req: AuthedRequest, res) => {
     const code = String(req.body?.code ?? existing.code).trim();
     const name = String(req.body?.name ?? existing.name).trim();
     if (!code || !name) throw new Error('كود المحضر والاسم مطلوبان');
-    const shift = normalizeShift(req.body?.shift ?? existing.shift ?? 'morning');
     const hireDate = String(req.body?.hire_date ?? existing.hire_date).trim();
     const status = (req.body?.status ?? existing.status) === 'inactive' ? 'inactive' : 'active';
     const phone = String(req.body?.phone ?? existing.phone).trim();
     const baseIncentive = Math.max(0, Number(req.body?.base_incentive ?? existing.base_incentive ?? 0));
     const notes = String(req.body?.notes ?? existing.notes).trim();
     db.prepare(
-      'UPDATE preparers SET code = ?, name = ?, hire_date = ?, status = ?, phone = ?, base_incentive = ?, notes = ?, shift = ?, updated_at = ? WHERE id = ?'
-    ).run(code, name, hireDate, status, phone, baseIncentive, notes, shift, nowStr(), id);
-    writeAudit(0, req.user!, 'تعديل بيانات محضر', code, `${name} (${SHIFT_POLICIES[shift].label})`);
-    res.json({ ok: true, shift });
+      'UPDATE preparers SET code = ?, name = ?, hire_date = ?, status = ?, phone = ?, base_incentive = ?, notes = ?, updated_at = ? WHERE id = ?'
+    ).run(code, name, hireDate, status, phone, baseIncentive, notes, nowStr(), id);
+    writeAudit(0, req.user!, 'تعديل بيانات محضر', code, name);
+    res.json({ ok: true });
   } catch (err) {
     handleErr(res, err, 400);
   }
@@ -4238,7 +3983,6 @@ app.delete('/api/preparers/:id', requireAuth, (req: AuthedRequest, res) => {
     if (hard) {
       runTransaction(() => {
         db.prepare('DELETE FROM preparer_monthly_records WHERE preparer_id = ?').run(id);
-        db.prepare('DELETE FROM overtime_attendance WHERE preparer_id = ?').run(id);
         db.prepare('DELETE FROM preparers WHERE id = ?').run(id);
       });
       writeAudit(0, req.user!, 'حذف محضر نهائياً', existing.code, existing.name);
@@ -4579,504 +4323,6 @@ app.get('/api/preparers/export', requireAuth, (req: AuthedRequest, res) => {
   }
 });
 
-// --- Preparers Overtime & Attendance (Company Month: 19 -> 18) ---
-function requireOvertimeAccess(req: AuthedRequest, res: Response, action: PermissionAction = 'view'): boolean {
-  if (req.user!.role === 'owner' || req.user!.role === 'admin' || hasPerm(req.user!, 'preparers', action)) {
-    return true;
-  }
-  res.status(403).json({ error: 'قسم الأوفر تايم متاح لمدير النظام وأمين المخزن فقط' });
-  return false;
-}
-
-function getActivePreparersForOvertime(shiftFilter = 'all') {
-  const rows = db
-    .prepare("SELECT id, code, name, phone, status, COALESCE(shift, 'morning') AS shift FROM preparers WHERE status = 'active' ORDER BY shift ASC, name ASC, id ASC")
-    .all() as { id: number; code: string; name: string; phone: string; status: string; shift: string }[];
-  const mapped = rows.map((r) => ({
-    id: Number(r.id),
-    code: String(r.code || ''),
-    name: String(r.name || ''),
-    phone: String(r.phone || ''),
-    status: String(r.status || 'active'),
-    shift: normalizeShift(r.shift),
-  }));
-  if (shiftFilter === 'morning' || shiftFilter === 'evening') {
-    return mapped.filter((r) => r.shift === shiftFilter);
-  }
-  return mapped;
-}
-
-function buildOvertimeSummaryData(period: string, shiftFilter = 'all') {
-  const range = getPeriodDateRange(period);
-  const preparers = getActivePreparersForOvertime(shiftFilter);
-  const attRows = db
-    .prepare('SELECT * FROM overtime_attendance WHERE work_date >= ? AND work_date <= ?')
-    .all(range.start, range.end) as Record<string, unknown>[];
-
-  const byPrep = new Map<number, Record<string, unknown>[]>();
-  for (const row of attRows) {
-    const pid = Number(row.preparer_id);
-    if (!byPrep.has(pid)) byPrep.set(pid, []);
-    byPrep.get(pid)!.push(row);
-  }
-
-  const rows = preparers.map((p) => {
-    const records = byPrep.get(p.id) || [];
-    let presentDays = 0;
-    let dayOffWorkedDays = 0;
-    let totalDayUnits = 0;
-    let absentDays = 0;
-    let leaveDays = 0;
-    let totalWorkedMinutes = 0;
-    let totalOvertimeMinutes = 0;
-    let totalDeficitMinutes = 0;
-    let permUsed = 0;
-
-    for (const r of records) {
-      const checkIn = String(r.check_in || '');
-      const checkOut = String(r.check_out || '');
-      const status = normalizeStatus(r.status);
-      const permMin = Math.max(0, Math.round(Number(r.permission_minutes || 0)));
-      const computed = computeDayAttendance({
-        shift: p.shift,
-        workDate: String(r.work_date),
-        checkIn,
-        checkOut,
-        status,
-        permissionMinutes: permMin,
-      });
-      permUsed += permMin;
-      totalWorkedMinutes += computed.workedMinutes;
-      totalOvertimeMinutes += computed.overtimeMinutes;
-      totalDeficitMinutes += computed.deficitMinutes;
-      totalDayUnits += computed.dayUnits;
-
-      if (computed.effectiveStatus === 'present' && (checkIn && checkOut)) {
-        if (computed.isDayOffWork) {
-          dayOffWorkedDays += 1;
-        } else {
-          presentDays += 1;
-        }
-      } else if (computed.effectiveStatus === 'absent') {
-        absentDays += 1;
-      } else if (computed.effectiveStatus === 'holiday' || computed.effectiveStatus === 'leave') {
-        leaveDays += 1;
-      }
-    }
-
-    return {
-      preparer_id: p.id,
-      code: p.code,
-      name: p.name,
-      shift: p.shift,
-      present_days: presentDays,
-      day_off_worked_days: dayOffWorkedDays,
-      total_day_units: totalDayUnits,
-      absent_days: absentDays,
-      leave_days: leaveDays,
-      total_worked_minutes: totalWorkedMinutes,
-      total_overtime_minutes: totalOvertimeMinutes,
-      total_deficit_minutes: totalDeficitMinutes,
-      permission_used_minutes: permUsed,
-      permission_remaining_minutes: Math.max(0, MONTHLY_PERMISSION_MINUTES - permUsed),
-      permission_excess_minutes: Math.max(0, permUsed - MONTHLY_PERMISSION_MINUTES),
-    };
-  });
-
-  return { period, start: range.start, end: range.end, dates: range.dates, label: formatPeriodLabel(period), rows, attRows };
-}
-
-app.get('/api/overtime/preparers', requireAuth, (req: AuthedRequest, res) => {
-  if (!requireOvertimeAccess(req, res, 'view')) return;
-  try {
-    const shift = String(req.query.shift || 'all');
-    res.json({ preparers: getActivePreparersForOvertime(shift) });
-  } catch (err) {
-    handleErr(res, err, 400);
-  }
-});
-
-app.get('/api/overtime/daily', requireAuth, (req: AuthedRequest, res) => {
-  if (!requireOvertimeAccess(req, res, 'view')) return;
-  try {
-    const rawDate = String(req.query.date || getTodayISO()).trim();
-    const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : getTodayISO();
-    const shift = String(req.query.shift || 'all');
-    const period = getCompanyPeriodForDate(date);
-    const range = getPeriodDateRange(period);
-    const preparers = getActivePreparersForOvertime(shift);
-
-    const dayRecords = db
-      .prepare('SELECT * FROM overtime_attendance WHERE work_date = ?')
-      .all(date) as Record<string, unknown>[];
-    const dayMap = new Map<number, Record<string, unknown>>();
-    for (const r of dayRecords) dayMap.set(Number(r.preparer_id), r);
-
-    const permRows = db
-      .prepare('SELECT preparer_id, SUM(permission_minutes) AS used FROM overtime_attendance WHERE work_date >= ? AND work_date <= ? GROUP BY preparer_id')
-      .all(range.start, range.end) as { preparer_id: number; used: number }[];
-    const permMap = new Map<number, number>();
-    for (const pr of permRows) permMap.set(Number(pr.preparer_id), Math.max(0, Number(pr.used || 0)));
-
-    const rows = preparers.map((p) => {
-      const rec = dayMap.get(p.id);
-      const checkIn = rec ? String(rec.check_in || '') : '';
-      const checkOut = rec ? String(rec.check_out || '') : '';
-      const permMin = rec ? Math.max(0, Math.round(Number(rec.permission_minutes || 0))) : 0;
-      const isOff = isShiftDayOff(date, p.shift);
-      const status = rec ? normalizeStatus(rec.status) : isOff ? 'day_off' : 'present';
-      const computed = computeDayAttendance({
-        shift: p.shift,
-        workDate: date,
-        checkIn,
-        checkOut,
-        status,
-        permissionMinutes: permMin,
-      });
-      const used = permMap.get(p.id) || 0;
-      return {
-        preparer_id: p.id,
-        code: p.code,
-        name: p.name,
-        shift: p.shift,
-        work_date: date,
-        check_in: checkIn,
-        check_out: checkOut,
-        status: computed.effectiveStatus,
-        permission_minutes: permMin,
-        worked_minutes: computed.workedMinutes,
-        overtime_minutes: computed.overtimeMinutes,
-        deficit_minutes: computed.deficitMinutes,
-        day_units: computed.dayUnits,
-        is_day_off: isOff,
-        is_day_off_work: computed.isDayOffWork,
-        note: rec ? String(rec.note || '') : '',
-        has_record: Boolean(rec),
-        month_permission_used: used,
-        month_permission_remaining: Math.max(0, MONTHLY_PERMISSION_MINUTES - used),
-      };
-    });
-
-    res.json({
-      date,
-      dayName: getArabicDayInfo(date).name,
-      period,
-      periodStart: range.start,
-      periodEnd: range.end,
-      periodLabel: formatPeriodLabel(period),
-      rows,
-    });
-  } catch (err) {
-    handleErr(res, err, 400);
-  }
-});
-
-app.post('/api/overtime/save', requireAuth, (req: AuthedRequest, res) => {
-  if (!requireOvertimeAccess(req, res, 'edit')) return;
-  try {
-    const entries = Array.isArray(req.body?.entries)
-      ? req.body.entries
-      : req.body?.preparer_id
-        ? [req.body]
-        : [];
-    if (entries.length === 0) {
-      res.status(400).json({ error: 'لا توجد سجلات للحفظ' });
-      return;
-    }
-
-    const prepLookup = db.prepare("SELECT id, COALESCE(shift, 'morning') AS shift FROM preparers WHERE id = ?");
-    const upsert = db.prepare(`
-      INSERT INTO overtime_attendance(
-        preparer_id, work_date, check_in, check_out, status,
-        permission_minutes, worked_minutes, overtime_minutes, deficit_minutes,
-        day_units, is_day_off_work, note, updated_by, updated_at
-      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(preparer_id, work_date) DO UPDATE SET
-        check_in = excluded.check_in,
-        check_out = excluded.check_out,
-        status = excluded.status,
-        permission_minutes = excluded.permission_minutes,
-        worked_minutes = excluded.worked_minutes,
-        overtime_minutes = excluded.overtime_minutes,
-        deficit_minutes = excluded.deficit_minutes,
-        day_units = excluded.day_units,
-        is_day_off_work = excluded.is_day_off_work,
-        note = excluded.note,
-        updated_by = excluded.updated_by,
-        updated_at = excluded.updated_at
-    `);
-    const delStmt = db.prepare('DELETE FROM overtime_attendance WHERE preparer_id = ? AND work_date = ?');
-
-    const ts = nowStr();
-    const actor = req.user!.username;
-    let savedCount = 0;
-
-    runTransaction(() => {
-      for (const raw of entries) {
-        const pid = Number(raw?.preparer_id);
-        const workDate = String(raw?.work_date || '').trim();
-        if (!Number.isFinite(pid) || pid <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(workDate)) continue;
-        const prep = prepLookup.get(pid) as { id: number; shift: string } | undefined;
-        if (!prep) continue;
-        const shift: ShiftType = normalizeShift(prep.shift);
-        const checkIn = String(raw?.check_in || '').trim();
-        const checkOut = String(raw?.check_out || '').trim();
-        const status = normalizeStatus(raw?.status);
-        const permMin = Math.max(0, Math.min(720, Math.round(Number(raw?.permission_minutes || 0))));
-        const note = String(raw?.note || '').trim().slice(0, 200);
-
-        const isBlankDefault =
-          !checkIn && !checkOut && permMin === 0 && !note && (status === 'present' || status === 'day_off');
-        if (isBlankDefault && raw?.clearIfEmpty) {
-          delStmt.run(pid, workDate);
-          continue;
-        }
-
-        const computed = computeDayAttendance({
-          shift,
-          workDate,
-          checkIn,
-          checkOut,
-          status,
-          permissionMinutes: permMin,
-        });
-
-        upsert.run(
-          pid,
-          workDate,
-          checkIn,
-          checkOut,
-          computed.effectiveStatus,
-          permMin,
-          computed.workedMinutes,
-          computed.overtimeMinutes,
-          computed.deficitMinutes,
-          computed.dayUnits,
-          computed.isDayOffWork ? 1 : 0,
-          note,
-          actor,
-          ts
-        );
-        savedCount += 1;
-      }
-    });
-
-    writeAudit(0, req.user!, 'حفظ حضور وأوفر تايم', `${savedCount} سجل`);
-    res.json({ ok: true, saved: savedCount });
-  } catch (err) {
-    handleErr(res, err, 400);
-  }
-});
-
-app.delete('/api/overtime/entry', requireAuth, (req: AuthedRequest, res) => {
-  if (!requireOvertimeAccess(req, res, 'delete')) return;
-  try {
-    const pid = Number(req.query.preparer_id);
-    const workDate = String(req.query.work_date || '').trim();
-    if (!Number.isFinite(pid) || pid <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(workDate)) {
-      res.status(400).json({ error: 'بيانات السجل غير صحيحة' });
-      return;
-    }
-    db.prepare('DELETE FROM overtime_attendance WHERE preparer_id = ? AND work_date = ?').run(pid, workDate);
-    res.json({ ok: true });
-  } catch (err) {
-    handleErr(res, err, 400);
-  }
-});
-
-app.get('/api/overtime/summary', requireAuth, (req: AuthedRequest, res) => {
-  if (!requireOvertimeAccess(req, res, 'view')) return;
-  try {
-    const rawPeriod = String(req.query.period || getCurrentCompanyPeriod()).trim();
-    const period = /^\d{4}-\d{2}$/.test(rawPeriod) ? rawPeriod : getCurrentCompanyPeriod();
-    const shift = String(req.query.shift || 'all');
-    const summary = buildOvertimeSummaryData(period, shift);
-    res.json({
-      period: summary.period,
-      start: summary.start,
-      end: summary.end,
-      label: summary.label,
-      rows: summary.rows,
-    });
-  } catch (err) {
-    handleErr(res, err, 400);
-  }
-});
-
-app.get('/api/overtime/preparer', requireAuth, (req: AuthedRequest, res) => {
-  if (!requireOvertimeAccess(req, res, 'view')) return;
-  try {
-    const pid = Number(req.query.preparer_id);
-    if (!Number.isFinite(pid) || pid <= 0) throw new Error('اختر المحضر أولاً');
-    const prep = db
-      .prepare("SELECT id, code, name, phone, status, COALESCE(shift, 'morning') AS shift FROM preparers WHERE id = ?")
-      .get(pid) as Record<string, unknown> | undefined;
-    if (!prep) throw new Error('المحضر غير موجود');
-    const shift = normalizeShift(prep.shift);
-    const rawPeriod = String(req.query.period || getCurrentCompanyPeriod()).trim();
-    const period = /^\d{4}-\d{2}$/.test(rawPeriod) ? rawPeriod : getCurrentCompanyPeriod();
-    const range = getPeriodDateRange(period);
-
-    const records = db
-      .prepare('SELECT * FROM overtime_attendance WHERE preparer_id = ? AND work_date >= ? AND work_date <= ?')
-      .all(pid, range.start, range.end) as Record<string, unknown>[];
-    const byDate = new Map<string, Record<string, unknown>>();
-    for (const r of records) byDate.set(String(r.work_date), r);
-
-    let totalWorked = 0;
-    let totalOvertime = 0;
-    let totalDeficit = 0;
-    let totalPerm = 0;
-    let totalDayUnits = 0;
-    let presentDays = 0;
-    let dayOffWorked = 0;
-    let absentDays = 0;
-
-    const days = range.dates.map((d) => {
-      const rec = byDate.get(d);
-      const isOff = isShiftDayOff(d, shift);
-      const checkIn = rec ? String(rec.check_in || '') : '';
-      const checkOut = rec ? String(rec.check_out || '') : '';
-      const permMin = rec ? Math.max(0, Math.round(Number(rec.permission_minutes || 0))) : 0;
-      const status = rec ? normalizeStatus(rec.status) : isOff ? 'day_off' : 'present';
-      const computed = computeDayAttendance({
-        shift,
-        workDate: d,
-        checkIn,
-        checkOut,
-        status,
-        permissionMinutes: permMin,
-      });
-
-      totalWorked += computed.workedMinutes;
-      totalOvertime += computed.overtimeMinutes;
-      totalDeficit += computed.deficitMinutes;
-      totalPerm += permMin;
-      totalDayUnits += computed.dayUnits;
-      if (checkIn && checkOut) {
-        if (computed.isDayOffWork) dayOffWorked += 1;
-        else presentDays += 1;
-      } else if (computed.effectiveStatus === 'absent') {
-        absentDays += 1;
-      }
-
-      return {
-        work_date: d,
-        day_name: getArabicDayInfo(d).name,
-        check_in: checkIn,
-        check_out: checkOut,
-        status: computed.effectiveStatus,
-        permission_minutes: permMin,
-        worked_minutes: computed.workedMinutes,
-        overtime_minutes: computed.overtimeMinutes,
-        deficit_minutes: computed.deficitMinutes,
-        day_units: computed.dayUnits,
-        is_day_off: isOff,
-        is_day_off_work: computed.isDayOffWork,
-        note: rec ? String(rec.note || '') : '',
-        has_record: Boolean(rec),
-      };
-    });
-
-    res.json({
-      preparer: {
-        id: Number(prep.id),
-        code: String(prep.code || ''),
-        name: String(prep.name || ''),
-        phone: String(prep.phone || ''),
-        shift,
-      },
-      period,
-      start: range.start,
-      end: range.end,
-      label: formatPeriodLabel(period),
-      totals: {
-        present_days: presentDays,
-        day_off_worked_days: dayOffWorked,
-        total_day_units: totalDayUnits,
-        absent_days: absentDays,
-        total_worked_minutes: totalWorked,
-        total_overtime_minutes: totalOvertime,
-        total_deficit_minutes: totalDeficit,
-        permission_used_minutes: totalPerm,
-        permission_remaining_minutes: Math.max(0, MONTHLY_PERMISSION_MINUTES - totalPerm),
-        permission_excess_minutes: Math.max(0, totalPerm - MONTHLY_PERMISSION_MINUTES),
-      },
-      days,
-    });
-  } catch (err) {
-    handleErr(res, err, 400);
-  }
-});
-
-app.get('/api/overtime/export', requireAuth, (req: AuthedRequest, res) => {
-  if (!requireOvertimeAccess(req, res, 'view')) return;
-  try {
-    const rawPeriod = String(req.query.period || getCurrentCompanyPeriod()).trim();
-    const period = /^\d{4}-\d{2}$/.test(rawPeriod) ? rawPeriod : getCurrentCompanyPeriod();
-    const shift = String(req.query.shift || 'all');
-    const summary = buildOvertimeSummaryData(period, shift);
-    const prepMap = new Map(getActivePreparersForOvertime(shift).map((p) => [p.id, p]));
-
-    const sumExport = summary.rows.map((r) => ({
-      code: r.code,
-      name: r.name,
-      shiftLabel: SHIFT_POLICIES[r.shift].label,
-      presentDays: r.present_days,
-      dayOffWorkedDays: r.day_off_worked_days,
-      totalDayUnits: r.total_day_units,
-      absentDays: r.absent_days,
-      leaveDays: r.leave_days,
-      totalWorkedHM: formatMinutesHM(r.total_worked_minutes),
-      totalOvertimeHM: formatMinutesHM(r.total_overtime_minutes),
-      totalOvertimeDecimal: formatMinutesDecimal(r.total_overtime_minutes),
-      totalDeficitHM: formatMinutesHM(r.total_deficit_minutes),
-      permissionUsedHM: formatMinutesHM(r.permission_used_minutes),
-      permissionRemainingHM: formatMinutesHM(r.permission_remaining_minutes),
-      permissionExcessHM: formatMinutesHM(r.permission_excess_minutes),
-    }));
-
-    const detExport = summary.attRows
-      .filter((r) => prepMap.has(Number(r.preparer_id)))
-      .sort((a, b) => String(a.work_date).localeCompare(String(b.work_date)))
-      .map((r) => {
-        const p = prepMap.get(Number(r.preparer_id))!;
-        const computed = computeDayAttendance({
-          shift: p.shift,
-          workDate: String(r.work_date),
-          checkIn: String(r.check_in || ''),
-          checkOut: String(r.check_out || ''),
-          status: normalizeStatus(r.status),
-          permissionMinutes: Number(r.permission_minutes || 0),
-        });
-        return {
-          workDate: String(r.work_date),
-          dayName: getArabicDayInfo(String(r.work_date)).name,
-          code: p.code,
-          name: p.name,
-          shiftLabel: SHIFT_POLICIES[p.shift].label,
-          statusLabel: STATUS_LABELS[computed.effectiveStatus],
-          checkIn: String(r.check_in || ''),
-          checkOut: String(r.check_out || ''),
-          workedHM: computed.workedMinutes > 0 ? formatMinutesHM(computed.workedMinutes) : '—',
-          overtimeHM: computed.overtimeMinutes > 0 ? formatMinutesHM(computed.overtimeMinutes) : '—',
-          permissionMin: Math.max(0, Math.round(Number(r.permission_minutes || 0))),
-          deficitHM: computed.deficitMinutes > 0 ? formatMinutesHM(computed.deficitMinutes) : '—',
-          dayUnits: computed.dayUnits,
-          isDayOffWork: computed.isDayOffWork ? 'نعم (×2)' : 'لا',
-          note: String(r.note || ''),
-        };
-      });
-
-    const buf = buildOvertimeExcelBuffer(period, summary.label, sumExport, detExport);
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="AlMohader_Overtime_${period}.xlsx"`);
-    res.send(buf);
-  } catch (err) {
-    handleErr(res, err, 400);
-  }
-});
-
 app.get('/api/audit', requireAuth, (req: AuthedRequest, res) => {
   try {
     if (!MANAGE_ROLES.has(req.user!.role) && !DECIDE_ROLES.has(req.user!.role) && !hasPerm(req.user!, 'users', 'view')) {
@@ -5154,17 +4400,8 @@ export class ErrorOverlay extends HTMLElement {}
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(
-      express.static(distDir, {
-        setHeaders(res, filePath) {
-          if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
-            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-          }
-        },
-      })
-    );
+    app.use(express.static(distDir));
     app.get('*', (_req, res) => {
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
