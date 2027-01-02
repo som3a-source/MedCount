@@ -19,12 +19,11 @@ import {
   Minimize2,
   FileSpreadsheet,
   GripHorizontal,
+  PhoneCall,
+  PhoneOff,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { apiPost, getAuthToken } from '../lib/api.ts';
-
-type VoiceGender = 'male' | 'female';
-type VoiceAccent = 'egyptian' | 'arabic';
 
 interface ChatAttachment {
   id: string;
@@ -47,7 +46,6 @@ interface ChatMessage {
 }
 
 const STORAGE_MESSAGES_KEY = 'almohader_ai_chat_messages_v2';
-const STORAGE_PREFS_KEY = 'almohader_ai_chat_prefs_v2';
 const STORAGE_LAUNCHER_POS_KEY = 'almohader_ai_launcher_pos_v1';
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
@@ -66,18 +64,77 @@ function loadSavedMessages(): ChatMessage[] {
   return [];
 }
 
-function loadSavedPrefs(): { gender: VoiceGender; accent: VoiceAccent; autoSpeak: boolean } {
+const STORAGE_PREFS_KEY = 'almohader_ai_chat_prefs_v3';
+
+type ChatVoiceGender = 'female' | 'male';
+type ChatVoiceAccent = 'egyptian' | 'arabic' | 'auto';
+
+interface ChatPrefs {
+  autoSpeak: boolean;
+  gender: ChatVoiceGender;
+  accent: ChatVoiceAccent;
+}
+
+function detectMessageLang(text: string, accent: ChatVoiceAccent = 'egyptian'): 'en-US' | 'ar-EG' | 'ar-SA' {
+  const s = String(text || '');
+  const ar = (s.match(/[\u0600-\u06FF]/g) || []).length;
+  const lat = (s.match(/[A-Za-z]/g) || []).length;
+  if (lat > ar * 1.3 && lat >= 4) return 'en-US';
+  if (accent === 'arabic') return 'ar-SA';
+  return 'ar-EG';
+}
+
+function detectVoicePrefChange(text: string): Partial<ChatPrefs> | null {
+  const s = String(text || '').toLowerCase();
+  const patch: Partial<ChatPrefs> = {};
+  if (/(صوت\s*(راجل|رجل|ذكر|شاب|ولد)|تتكلم\s*بصوت\s*(راجل|رجل)|male\s*voice|man\s*voice)/.test(s)) {
+    patch.gender = 'male';
+  } else if (/(صوت\s*(انث|أنث|بنت|ست|امرأ|امرا|سيده|سيدة|حريم)|تتكلمي\s*بصوت\s*(بنت|ست|انث|أنث)|female\s*voice|woman\s*voice)/.test(s)) {
+    patch.gender = 'female';
+  }
+  if (/(فصحى|عربي\s*فصيح|العربية\s*الفصحى|standard\s*arabic|formal\s*arabic)/.test(s)) {
+    patch.accent = 'arabic';
+  } else if (/(مصري|عامي[ةه]\s*مصري|اللهج[ةه]\s*المصري|بالمصري|egyptian)/.test(s)) {
+    patch.accent = 'egyptian';
+  }
+  return Object.keys(patch).length > 0 ? patch : null;
+}
+
+function pickPreferredBrowserVoice(
+  voices: SpeechSynthesisVoice[],
+  targetLang: 'en-US' | 'ar-EG' | 'ar-SA',
+  gender: ChatVoiceGender
+): SpeechSynthesisVoice | null {
+  if (!voices.length) return null;
+  const prefix = targetLang.slice(0, 2).toLowerCase();
+  const langMatches = voices.filter((v) => v.lang.toLowerCase().startsWith(prefix));
+  const pool = langMatches.length > 0 ? langMatches : voices;
+  const exactPool = pool.filter((v) => v.lang.toLowerCase().startsWith(targetLang.toLowerCase()));
+  const femaleRe = /(salma|hoda|laila|fatima|zariyah|amira|noura|amina|sana|reem|zira|samantha|aria|jenny|karen|susan|female|woman|kore|aoede)/i;
+  const maleRe = /(shakir|maged|tarik|hamdan|omar|bassel|hamed|naayf|david|mark|george|male|man|charon|fenrir|puck)/i;
+
+  const findByGender = (list: SpeechSynthesisVoice[]) => {
+    if (gender === 'female') {
+      return list.find((v) => femaleRe.test(v.name)) || list.find((v) => !maleRe.test(v.name)) || null;
+    }
+    return list.find((v) => maleRe.test(v.name)) || list.find((v) => !femaleRe.test(v.name)) || null;
+  };
+
+  return findByGender(exactPool) || findByGender(pool) || exactPool[0] || pool[0] || null;
+}
+
+function loadSavedPrefs(): ChatPrefs {
   try {
     const raw = localStorage.getItem(STORAGE_PREFS_KEY);
-    if (!raw) return { gender: 'male', accent: 'egyptian', autoSpeak: false };
+    if (!raw) return { autoSpeak: false, gender: 'female', accent: 'egyptian' };
     const p = JSON.parse(raw);
     return {
-      gender: p?.gender === 'female' ? 'female' : 'male',
-      accent: p?.accent === 'arabic' ? 'arabic' : 'egyptian',
       autoSpeak: Boolean(p?.autoSpeak),
+      gender: p?.gender === 'male' ? 'male' : 'female',
+      accent: p?.accent === 'arabic' ? 'arabic' : p?.accent === 'auto' ? 'auto' : 'egyptian',
     };
   } catch {
-    return { gender: 'male', accent: 'egyptian', autoSpeak: false };
+    return { autoSpeak: false, gender: 'female', accent: 'egyptian' };
   }
 }
 
@@ -222,6 +279,15 @@ export function AIChatPanel({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [voiceNotice, setVoiceNotice] = useState('');
 
+  // Live Voice Call mode state
+  const [callActive, setCallActive] = useState(false);
+  const [callStatus, setCallStatus] = useState<'listening' | 'thinking' | 'speaking' | 'muted'>('speaking');
+  const [callMuted, setCallMuted] = useState(false);
+  const [callSeconds, setCallSeconds] = useState(0);
+  const [callTranscript, setCallTranscript] = useState('');
+  const [callReplyText, setCallReplyText] = useState('');
+  const [callUsingFallbackMic, setCallUsingFallbackMic] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -232,6 +298,24 @@ export function AIChatPanel({
   const prefsRef = useRef(prefs);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const speechRecRef = useRef<any>(null);
+
+  const messagesRef = useRef<ChatMessage[]>(messages);
+  const callActiveRef = useRef(false);
+  const callMutedRef = useRef(false);
+  const callAbortRef = useRef<AbortController | null>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const callRecRef = useRef<any>(null);
+  const callMediaRef = useRef<MediaRecorder | null>(null);
+  const callMediaStreamRef = useRef<MediaStream | null>(null);
+  const callTimerRef = useRef<number | null>(null);
+  const callRestartTimerRef = useRef<number | null>(null);
+  const callMediaChunksRef = useRef<Blob[]>([]);
+  const callFallbackCancelRef = useRef(false);
+  const callSpeakDoneRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   useEffect(() => {
     prefsRef.current = prefs;
@@ -254,6 +338,7 @@ export function AIChatPanel({
 
   useEffect(() => {
     return () => {
+      endVoiceCall();
       if (streamAbortRef.current) {
         streamAbortRef.current.abort();
         streamAbortRef.current = null;
@@ -274,7 +359,45 @@ export function AIChatPanel({
         }
       }
     };
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function formatCallDuration(totalSec: number): string {
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+
+  function stopCallListeners() {
+    if (callRestartTimerRef.current) {
+      window.clearTimeout(callRestartTimerRef.current);
+      callRestartTimerRef.current = null;
+    }
+    if (callRecRef.current) {
+      try {
+        callRecRef.current.onend = null;
+        callRecRef.current.onerror = null;
+        callRecRef.current.onresult = null;
+        callRecRef.current.abort?.();
+        callRecRef.current.stop?.();
+      } catch {
+        // ignore
+      }
+      callRecRef.current = null;
+    }
+    if (callMediaRef.current && callMediaRef.current.state !== 'inactive') {
+      try {
+        callMediaRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+    callMediaRef.current = null;
+    if (callMediaStreamRef.current) {
+      callMediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      callMediaStreamRef.current = null;
+    }
+    setCallUsingFallbackMic(false);
+  }
 
   function stopSpeaking() {
     if (ttsAbortRef.current) {
@@ -289,6 +412,478 @@ export function AIChatPanel({
       window.speechSynthesis.cancel();
     }
     setSpeakingId(null);
+    if (callSpeakDoneRef.current) {
+      const done = callSpeakDoneRef.current;
+      callSpeakDoneRef.current = null;
+      done();
+    }
+  }
+
+  function speakForCall(text: string): Promise<void> {
+    stopSpeaking();
+    return new Promise((resolve) => {
+      let finished = false;
+      const done = () => {
+        if (finished) return;
+        finished = true;
+        if (callSpeakDoneRef.current === done) callSpeakDoneRef.current = null;
+        resolve();
+      };
+      callSpeakDoneRef.current = done;
+
+      const browserSpeak = () => {
+        if (!callActiveRef.current || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+          done();
+          return;
+        }
+        const curPrefs = prefsRef.current;
+        const targetLang = detectMessageLang(text, curPrefs.accent);
+        const clean = text.replace(/```[\s\S]*?```/g, '').replace(/[*`#]/g, '').trim().slice(0, 700);
+        if (!clean) {
+          done();
+          return;
+        }
+        const runUtter = () => {
+          if (!callActiveRef.current) {
+            done();
+            return;
+          }
+          const utter = new SpeechSynthesisUtterance(clean);
+          utter.lang = targetLang;
+          utter.voice = pickPreferredBrowserVoice(window.speechSynthesis.getVoices(), targetLang, curPrefs.gender);
+          utter.rate = 1.04;
+          utter.pitch = curPrefs.gender === 'female' ? 1.08 : 0.96;
+          utter.onend = done;
+          utter.onerror = done;
+          window.speechSynthesis.cancel();
+          window.speechSynthesis.speak(utter);
+        };
+        if (window.speechSynthesis.getVoices().length > 0) {
+          runUtter();
+        } else {
+          let fired = false;
+          const onVoices = () => {
+            if (fired) return;
+            fired = true;
+            window.speechSynthesis.removeEventListener('voiceschanged', onVoices);
+            runUtter();
+          };
+          window.speechSynthesis.addEventListener('voiceschanged', onVoices);
+          window.setTimeout(onVoices, 240);
+        }
+      };
+
+      const curPrefs = prefsRef.current;
+      const detectedLang = detectMessageLang(text, curPrefs.accent);
+      const ctrl = new AbortController();
+      ttsAbortRef.current = ctrl;
+      const timer = window.setTimeout(() => ctrl.abort(), 8500);
+      const token = getAuthToken();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'MedCount',
+      };
+      if (token) headers.Authorization = `Bearer ${token}`;
+
+      fetch('/api/ai/tts', {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          text,
+          gender: curPrefs.gender,
+          accent: curPrefs.accent,
+          lang: detectedLang,
+        }),
+      })
+        .then(async (resp) => {
+          window.clearTimeout(timer);
+          if (!resp.ok) throw new Error('tts_failed');
+          const res = (await resp.json()) as { audioBase64?: string; mimeType?: string };
+          if (!res?.audioBase64 || !callActiveRef.current) throw new Error('no_audio');
+          const audio = new Audio(`data:${res.mimeType || 'audio/wav'};base64,${res.audioBase64}`);
+          audioRef.current = audio;
+          audio.onended = () => {
+            if (audioRef.current === audio) audioRef.current = null;
+            done();
+          };
+          audio.onerror = () => {
+            if (audioRef.current === audio) audioRef.current = null;
+            browserSpeak();
+          };
+          await audio.play();
+        })
+        .catch(() => {
+          window.clearTimeout(timer);
+          if (!callActiveRef.current) {
+            done();
+            return;
+          }
+          browserSpeak();
+        })
+        .finally(() => {
+          if (ttsAbortRef.current === ctrl) ttsAbortRef.current = null;
+        });
+    });
+  }
+
+  function scheduleCallListen(delayMs = 260) {
+    if (!callActiveRef.current) return;
+    if (callMutedRef.current) {
+      setCallStatus('muted');
+      return;
+    }
+    if (callRestartTimerRef.current) {
+      window.clearTimeout(callRestartTimerRef.current);
+    }
+    callRestartTimerRef.current = window.setTimeout(() => {
+      callRestartTimerRef.current = null;
+      if (callActiveRef.current && !callMutedRef.current) {
+        void listenInCall();
+      }
+    }, delayMs);
+  }
+
+  async function processCallUtterance(spokenText: string) {
+    const clean = spokenText.trim();
+    if (!clean || !callActiveRef.current) {
+      scheduleCallListen(300);
+      return;
+    }
+    stopCallListeners();
+    setCallTranscript(clean);
+    setCallReplyText('');
+    setCallStatus('thinking');
+
+    const userMsg: ChatMessage = {
+      id: `u-${Date.now()}`,
+      role: 'user',
+      text: clean,
+      createdAt: new Date().toISOString(),
+    };
+    const replyMsgId = `a-${Date.now() + 1}`;
+    const placeholderMsg: ChatMessage = {
+      id: replyMsgId,
+      role: 'assistant',
+      text: '',
+      createdAt: new Date().toISOString(),
+    };
+    const historyForApi = [...messagesRef.current, userMsg].slice(-10).map((m) => ({
+      role: m.role,
+      text: m.text,
+    }));
+    setMessages((prev) => [...prev, userMsg, placeholderMsg]);
+
+    const prefPatch = detectVoicePrefChange(clean);
+    let activePrefs = prefsRef.current;
+    if (prefPatch) {
+      activePrefs = { ...activePrefs, ...prefPatch };
+      prefsRef.current = activePrefs;
+      setPrefs(activePrefs);
+    }
+
+    let accumulated = '';
+    try {
+      const token = getAuthToken();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'MedCount',
+      };
+      if (token) headers.Authorization = `Bearer ${token}`;
+
+      const ctrl = new AbortController();
+      if (callAbortRef.current) callAbortRef.current.abort();
+      callAbortRef.current = ctrl;
+
+      const resp = await fetch('/api/ai/chat/stream', {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          messages: historyForApi,
+          attachments: [],
+          gender: activePrefs.gender,
+          accent: activePrefs.accent,
+          systemContext,
+          voiceMode: true,
+        }),
+      });
+      if (!resp.ok || !resp.body) throw new Error('chat_failed');
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split('\n\n');
+        buffer = events.pop() || '';
+        for (const rawEv of events) {
+          const lines = rawEv.split('\n');
+          let evName = 'message';
+          let dataLine = '';
+          for (const ln of lines) {
+            if (ln.startsWith('event:')) evName = ln.slice(6).trim();
+            if (ln.startsWith('data:')) dataLine += ln.slice(5).trim();
+          }
+          if (!dataLine) continue;
+          try {
+            const payload = JSON.parse(dataLine) as { text?: string; reply?: string };
+            if (evName === 'delta' && payload.text) {
+              accumulated += payload.text;
+              setCallReplyText(accumulated);
+              setMessages((prev) =>
+                prev.map((m) => (m.id === replyMsgId ? { ...m, text: accumulated } : m))
+              );
+            } else if (evName === 'done' && payload.reply) {
+              accumulated = payload.reply;
+              setCallReplyText(accumulated);
+              setMessages((prev) =>
+                prev.map((m) => (m.id === replyMsgId ? { ...m, text: accumulated } : m))
+              );
+            }
+          } catch {
+            // ignore chunk parse error
+          }
+        }
+      }
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError' || !callActiveRef.current) return;
+      accumulated = 'عذراً، حصل مشكلة مؤقتة. ممكن تقولها تاني؟';
+      setCallReplyText(accumulated);
+      setMessages((prev) =>
+        prev.map((m) => (m.id === replyMsgId ? { ...m, text: accumulated, error: true } : m))
+      );
+    } finally {
+      callAbortRef.current = null;
+    }
+
+    if (!callActiveRef.current) return;
+    if (accumulated.trim()) {
+      setCallStatus('speaking');
+      await speakForCall(accumulated.trim());
+    }
+    scheduleCallListen(260);
+  }
+
+  async function listenInCall() {
+    if (!callActiveRef.current || callMutedRef.current) return;
+    stopCallListeners();
+    setCallTranscript('');
+    setCallStatus('listening');
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const win = window as any;
+    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
+
+    if (SpeechRec) {
+      try {
+        const rec = new SpeechRec();
+        rec.lang = navigator.language?.startsWith('en') ? 'en-US' : 'ar-EG';
+        rec.continuous = false;
+        rec.interimResults = true;
+        let captured = '';
+        let hadFatalErr = false;
+
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        rec.onresult = (event: any) => {
+          let str = '';
+          for (let i = 0; i < event.results.length; i++) {
+            str += event.results[i][0].transcript + ' ';
+          }
+          captured = str.trim();
+          setCallTranscript(captured);
+        };
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        rec.onerror = (event: any) => {
+          const code = String(event?.error || '');
+          if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') {
+            hadFatalErr = true;
+            setVoiceNotice('اسمح بصلاحية الميكروفون');
+            endVoiceCall();
+          }
+        };
+        rec.onend = () => {
+          callRecRef.current = null;
+          if (!callActiveRef.current || hadFatalErr) return;
+          if (callMutedRef.current) {
+            setCallStatus('muted');
+            return;
+          }
+          if (captured.trim()) {
+            void processCallUtterance(captured.trim());
+          } else {
+            scheduleCallListen(420);
+          }
+        };
+        callRecRef.current = rec;
+        rec.start();
+        return;
+      } catch {
+        // fallback below
+      }
+    }
+
+    // Fallback: MediaRecorder + /api/ai/transcribe
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setVoiceNotice('الميكروفون غير مدعوم');
+      endVoiceCall();
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!callActiveRef.current || callMutedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      callMediaStreamRef.current = stream;
+      callFallbackCancelRef.current = false;
+      const mr = new MediaRecorder(stream);
+      callMediaChunksRef.current = [];
+      setCallUsingFallbackMic(true);
+
+      mr.ondataavailable = (ev) => {
+        if (ev.data.size > 0) callMediaChunksRef.current.push(ev.data);
+      };
+      mr.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        if (callMediaStreamRef.current === stream) callMediaStreamRef.current = null;
+        callMediaRef.current = null;
+        setCallUsingFallbackMic(false);
+        if (!callActiveRef.current || callFallbackCancelRef.current || callMutedRef.current) return;
+
+        const blob = new Blob(callMediaChunksRef.current, { type: mr.mimeType || 'audio/webm' });
+        if (blob.size < 400) {
+          scheduleCallListen(400);
+          return;
+        }
+        setCallStatus('thinking');
+        try {
+          const dataUrl = await new Promise<string>((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.readAsDataURL(blob);
+          });
+          const res = await apiPost<{ text: string }>('/api/ai/transcribe', {
+            dataBase64: dataUrl,
+            mimeType: blob.type || 'audio/webm',
+            accent: 'auto',
+          });
+          if (res.text?.trim()) {
+            void processCallUtterance(res.text.trim());
+          } else {
+            scheduleCallListen(350);
+          }
+        } catch {
+          scheduleCallListen(500);
+        }
+      };
+      callMediaRef.current = mr;
+      mr.start();
+    } catch {
+      setVoiceNotice('اسمح بصلاحية الميكروفون');
+      endVoiceCall();
+    }
+  }
+
+  function finishFallbackUtterance() {
+    if (callMediaRef.current && callMediaRef.current.state !== 'inactive') {
+      callFallbackCancelRef.current = false;
+      callMediaRef.current.stop();
+    }
+  }
+
+  async function startVoiceCall() {
+    if (callActiveRef.current) return;
+    stopSpeaking();
+    if (recording) {
+      if (speechRecRef.current) {
+        try {
+          speechRecRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      setRecording(false);
+    }
+
+    callActiveRef.current = true;
+    callMutedRef.current = false;
+    setCallMuted(false);
+    setCallSeconds(0);
+    setCallTranscript('');
+    setCallActive(true);
+    setCallStatus('speaking');
+    setVoiceNotice('');
+
+    if (callTimerRef.current) window.clearInterval(callTimerRef.current);
+    callTimerRef.current = window.setInterval(() => {
+      setCallSeconds((s) => s + 1);
+    }, 1000);
+
+    const greeting =
+      prefsRef.current.gender === 'male'
+        ? 'أهلاً بيك، أنا مساعدك الشخصي، أقدر أساعدك إزاي؟'
+        : 'أهلاً بيك، أنا مساعدتك الشخصية، أقدر أساعدك إزاي؟';
+    setCallReplyText(greeting);
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `a-greet-${Date.now()}`,
+        role: 'assistant',
+        text: greeting,
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+
+    await speakForCall(greeting);
+    if (callActiveRef.current) {
+      scheduleCallListen(220);
+    }
+  }
+
+  function toggleCallMute() {
+    const nextMuted = !callMutedRef.current;
+    callMutedRef.current = nextMuted;
+    setCallMuted(nextMuted);
+    if (nextMuted) {
+      callFallbackCancelRef.current = true;
+      stopCallListeners();
+      setCallStatus('muted');
+    } else if (callActiveRef.current) {
+      scheduleCallListen(150);
+    }
+  }
+
+  function endVoiceCall() {
+    callActiveRef.current = false;
+    callMutedRef.current = false;
+    callFallbackCancelRef.current = true;
+    if (callTimerRef.current) {
+      window.clearInterval(callTimerRef.current);
+      callTimerRef.current = null;
+    }
+    if (callAbortRef.current) {
+      callAbortRef.current.abort();
+      callAbortRef.current = null;
+    }
+    stopCallListeners();
+    stopSpeaking();
+    setCallActive(false);
+    setCallMuted(false);
+    setCallSeconds(0);
+    setCallTranscript('');
+    setCallReplyText('');
   }
 
   function speakWithBrowserFallback(text: string, msgId: string) {
@@ -296,32 +891,19 @@ export function AIChatPanel({
       setSpeakingId(null);
       return;
     }
-    const activePrefs = prefsRef.current;
+    const curPrefs = prefsRef.current;
+    const targetLang = detectMessageLang(text, curPrefs.accent);
     const clean = text
-      .replace(/```[\s\S]*?```/g, ' تم عرض الكود على الشاشة. ')
+      .replace(/```[\s\S]*?```/g, targetLang.startsWith('en') ? ' Code is shown on screen. ' : ' تم عرض الكود على الشاشة. ')
       .replace(/[*`#]/g, '')
       .slice(0, 1200);
 
     const runSpeak = () => {
       const utter = new SpeechSynthesisUtterance(clean);
-      const targetLang = activePrefs.accent === 'egyptian' ? 'ar-EG' : 'ar-SA';
       utter.lang = targetLang;
-      const voices = window.speechSynthesis.getVoices();
-      const arVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('ar'));
-      if (arVoices.length > 0) {
-        const isFemale = activePrefs.gender === 'female';
-        const genderRegex = isFemale
-          ? /female|hoda|salma|laila|zeina|fatima|sara|woman|amira|mariam|noura|rana/i
-          : /male|naayf|shakir|hamed|tarik|omar|maged|man|ali|ahmed|karim|youssef/i;
-        const langExact = arVoices.filter((v) => v.lang.toLowerCase().startsWith(targetLang.toLowerCase()));
-        utter.voice =
-          langExact.find((v) => genderRegex.test(v.name)) ||
-          arVoices.find((v) => genderRegex.test(v.name)) ||
-          langExact[0] ||
-          arVoices[0];
-      }
-      utter.pitch = activePrefs.gender === 'female' ? 1.14 : 0.9;
-      utter.rate = 1.08;
+      utter.voice = pickPreferredBrowserVoice(window.speechSynthesis.getVoices(), targetLang, curPrefs.gender);
+      utter.rate = 1.04;
+      utter.pitch = curPrefs.gender === 'female' ? 1.08 : 0.96;
       utter.onend = () => setSpeakingId(null);
       utter.onerror = () => setSpeakingId(null);
       setSpeakingId(msgId);
@@ -353,11 +935,11 @@ export function AIChatPanel({
     stopSpeaking();
     setSpeakingId(msg.id);
 
-    const activePrefs = prefsRef.current;
-    // Fast server TTS with 4.5s timeout -> seamless instant browser fallback if slow/unavailable
+    const curPrefs = prefsRef.current;
+    const detectedLang = detectMessageLang(msg.text, curPrefs.accent);
     const ctrl = new AbortController();
     ttsAbortRef.current = ctrl;
-    const timer = setTimeout(() => ctrl.abort(), 4500);
+    const timer = setTimeout(() => ctrl.abort(), 8500);
     try {
       const token = getAuthToken();
       const headers: Record<string, string> = {
@@ -373,8 +955,9 @@ export function AIChatPanel({
         signal: ctrl.signal,
         body: JSON.stringify({
           text: msg.text,
-          gender: activePrefs.gender,
-          accent: activePrefs.accent,
+          gender: curPrefs.gender,
+          accent: curPrefs.accent,
+          lang: detectedLang,
         }),
       });
       clearTimeout(timer);
@@ -497,7 +1080,8 @@ export function AIChatPanel({
     if (SpeechRec) {
       try {
         const rec = new SpeechRec();
-        rec.lang = prefs.accent === 'egyptian' ? 'ar-EG' : 'ar-SA';
+        const hintFromInput = input.trim();
+        rec.lang = hintFromInput ? detectMessageLang(hintFromInput) : navigator.language?.startsWith('en') ? 'en-US' : 'ar-EG';
         rec.continuous = false;
         rec.interimResults = true;
         const baseText = input;
@@ -551,7 +1135,7 @@ export function AIChatPanel({
           const res = await apiPost<{ text: string }>('/api/ai/transcribe', {
             dataBase64: dataUrl,
             mimeType: blob.type || 'audio/webm',
-            accent: prefs.accent,
+            accent: prefsRef.current.accent,
           });
           if (res.text) {
             setInput((prev) => `${prev ? prev.trim() + ' ' : ''}${res.text.trim()}`);
@@ -601,6 +1185,14 @@ export function AIChatPanel({
     setSending(true);
     setVoiceNotice('');
 
+    const prefPatch = detectVoicePrefChange(text);
+    let activePrefs = prefsRef.current;
+    if (prefPatch) {
+      activePrefs = { ...activePrefs, ...prefPatch };
+      prefsRef.current = activePrefs;
+      setPrefs(activePrefs);
+    }
+
     try {
       const token = getAuthToken();
       const headers: Record<string, string> = {
@@ -626,13 +1218,14 @@ export function AIChatPanel({
             dataBase64: a.dataBase64,
             textContent: a.textContent,
           })),
-          accent: prefs.accent,
+          gender: activePrefs.gender,
+          accent: activePrefs.accent,
           systemContext,
         }),
       });
 
       if (!resp.ok || !resp.body) {
-        throw new Error('تعذر الاتصال بمساعد المحضر.');
+        throw new Error('تعذر الاتصال حالياً.');
       }
 
       const reader = resp.body.getReader();
@@ -697,6 +1290,7 @@ export function AIChatPanel({
   }
 
   function clearConversation() {
+    endVoiceCall();
     if (streamAbortRef.current) {
       streamAbortRef.current.abort();
       streamAbortRef.current = null;
@@ -716,12 +1310,122 @@ export function AIChatPanel({
 
   return (
     <div
-      className={`flex flex-col bg-white overflow-hidden ${
+      className={`relative flex flex-col bg-white overflow-hidden ${
         compact
           ? 'h-full rounded-2xl border border-[#CBD5E1] shadow-2xl'
           : 'rounded-2xl border border-[#E2E8F0] shadow-xs h-[calc(100vh-175px)] min-h-[520px]'
       }`}
     >
+      {/* Live Voice Call Overlay */}
+      {callActive && (
+        <div className="absolute inset-0 z-30 bg-gradient-to-b from-[#0F172A] via-[#1B2560] to-[#0F172A] text-white flex flex-col items-center justify-between p-6 select-none">
+          <div className="flex flex-col items-center gap-1.5 text-center">
+            <span className="text-base font-bold">المساعد الشخصي</span>
+            <span className="font-mono text-xs text-white/75 tracking-wider">
+              {formatCallDuration(callSeconds)}
+            </span>
+          </div>
+
+          <div className="flex flex-col items-center gap-5 w-full max-w-xs text-center">
+            <button
+              type="button"
+              onClick={() => {
+                if (callStatus === 'speaking') {
+                  stopSpeaking();
+                  scheduleCallListen(150);
+                } else if (callUsingFallbackMic && callStatus === 'listening') {
+                  finishFallbackUtterance();
+                }
+              }}
+              aria-label="تفاعل صوتي"
+              className="relative flex items-center justify-center w-36 h-36 cursor-pointer"
+            >
+              <span
+                className={`absolute inset-0 rounded-full transition-all duration-500 ${
+                  callStatus === 'speaking'
+                    ? 'bg-emerald-400/25 animate-ping'
+                    : callStatus === 'listening'
+                      ? 'bg-sky-400/25 animate-pulse scale-110'
+                      : callStatus === 'thinking'
+                        ? 'bg-indigo-400/25 animate-pulse'
+                        : 'bg-white/10'
+                }`}
+              />
+              <span
+                className={`relative w-28 h-28 rounded-full flex items-center justify-center shadow-2xl transition-colors ${
+                  callStatus === 'speaking'
+                    ? 'bg-gradient-to-tr from-emerald-500 to-teal-300'
+                    : callStatus === 'listening'
+                      ? 'bg-gradient-to-tr from-sky-500 to-indigo-400'
+                      : callStatus === 'thinking'
+                        ? 'bg-gradient-to-tr from-indigo-500 to-purple-400'
+                        : 'bg-slate-600'
+                }`}
+              >
+                {callStatus === 'thinking' ? (
+                  <Loader2 className="w-10 h-10 text-white animate-spin" />
+                ) : callStatus === 'muted' ? (
+                  <MicOff className="w-10 h-10 text-white" />
+                ) : callStatus === 'speaking' ? (
+                  <Volume2 className="w-10 h-10 text-white" />
+                ) : (
+                  <Mic className="w-10 h-10 text-white" />
+                )}
+              </span>
+            </button>
+
+            <div className="text-sm font-bold text-white/95">
+              {callStatus === 'listening'
+                ? 'يستمع...'
+                : callStatus === 'thinking'
+                  ? 'يفكر...'
+                  : callStatus === 'speaking'
+                    ? 'يتحدث...'
+                    : 'مكتوم'}
+            </div>
+
+            {callUsingFallbackMic && callStatus === 'listening' && (
+              <button
+                type="button"
+                onClick={finishFallbackUtterance}
+                className="px-4 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-xs font-bold cursor-pointer"
+              >
+                إرسال الآن
+              </button>
+            )}
+
+            <div className="min-h-[44px] w-full text-xs leading-relaxed text-white/80 line-clamp-3">
+              {callStatus === 'listening'
+                ? callTranscript
+                : callReplyText || callTranscript}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-center gap-6">
+            <button
+              type="button"
+              onClick={toggleCallMute}
+              title={callMuted ? 'إلغاء الكتم' : 'كتم الميكروفون'}
+              className={`w-14 h-14 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                callMuted
+                  ? 'bg-amber-500 hover:bg-amber-600 text-white'
+                  : 'bg-white/15 hover:bg-white/25 text-white'
+              }`}
+            >
+              {callMuted ? <MicOff className="w-6 h-6" /> : <Mic className="w-6 h-6" />}
+            </button>
+            <button
+              type="button"
+              onClick={endVoiceCall}
+              title="إنهاء المكالمة"
+              className="w-14 h-14 rounded-full bg-rose-600 hover:bg-rose-700 text-white flex items-center justify-center shadow-lg cursor-pointer"
+            >
+              <PhoneOff className="w-6 h-6" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Header (draggable handle when floating!) */}
       <div
         onPointerDown={onHeaderPointerDown}
@@ -733,11 +1437,35 @@ export function AIChatPanel({
           <div className="w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
             <Bot className="w-5 h-5 text-white" />
           </div>
-          <div className="text-sm font-bold leading-none truncate">مساعد المحضر</div>
+          <div className="text-sm font-bold leading-none truncate">المساعد الشخصي</div>
           {onHeaderPointerDown && <GripHorizontal className="w-4 h-4 text-white/50 shrink-0 hidden sm:inline" />}
         </div>
 
         <div className="flex items-center gap-1 shrink-0" onPointerDown={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            onClick={() => void startVoiceCall()}
+            title="اتصال صوتي"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white text-[11px] font-bold cursor-pointer transition-colors"
+          >
+            <PhoneCall className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">اتصال</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (prefs.autoSpeak) stopSpeaking();
+              setPrefs((p) => ({ ...p, autoSpeak: !p.autoSpeak }));
+            }}
+            title={prefs.autoSpeak ? 'إيقاف الصوت التلقائي' : 'تشغيل الصوت التلقائي'}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+              prefs.autoSpeak
+                ? 'bg-sky-500 text-white'
+                : 'hover:bg-white/15 text-white/90'
+            }`}
+          >
+            {prefs.autoSpeak ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+          </button>
           {messages.length > 0 && (
             <button
               type="button"
@@ -771,80 +1499,6 @@ export function AIChatPanel({
         </div>
       </div>
 
-      {/* Compact Voice Bar */}
-      <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-xs shrink-0">
-        <div className="flex items-center gap-1.5">
-          <div className="inline-flex rounded-lg bg-white border border-slate-200 p-0.5 shadow-2xs">
-            <button
-              type="button"
-              onClick={() => {
-                stopSpeaking();
-                setPrefs((p) => ({ ...p, gender: 'male' }));
-              }}
-              className={`px-2.5 py-1 rounded-md font-bold cursor-pointer transition-colors ${
-                prefs.gender === 'male' ? 'bg-[#2E3A87] text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              رجل
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                stopSpeaking();
-                setPrefs((p) => ({ ...p, gender: 'female' }));
-              }}
-              className={`px-2.5 py-1 rounded-md font-bold cursor-pointer transition-colors ${
-                prefs.gender === 'female' ? 'bg-[#2E3A87] text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              أنثى
-            </button>
-          </div>
-          <div className="inline-flex rounded-lg bg-white border border-slate-200 p-0.5 shadow-2xs">
-            <button
-              type="button"
-              onClick={() => {
-                stopSpeaking();
-                setPrefs((p) => ({ ...p, accent: 'egyptian' }));
-              }}
-              className={`px-2.5 py-1 rounded-md font-bold cursor-pointer transition-colors ${
-                prefs.accent === 'egyptian' ? 'bg-[#0E7CC4] text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              مصري
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                stopSpeaking();
-                setPrefs((p) => ({ ...p, accent: 'arabic' }));
-              }}
-              className={`px-2.5 py-1 rounded-md font-bold cursor-pointer transition-colors ${
-                prefs.accent === 'arabic' ? 'bg-[#0E7CC4] text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              عربي
-            </button>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => {
-            if (prefs.autoSpeak) stopSpeaking();
-            setPrefs((p) => ({ ...p, autoSpeak: !p.autoSpeak }));
-          }}
-          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-bold cursor-pointer transition-colors ${
-            prefs.autoSpeak
-              ? 'bg-emerald-600 border-emerald-600 text-white'
-              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-          }`}
-        >
-          {prefs.autoSpeak ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-          <span>{prefs.autoSpeak ? 'تلقائي' : 'صامت'}</span>
-        </button>
-      </div>
-
       {/* Messages */}
       <div className="flex-1 overflow-y-auto p-3 space-y-2.5 bg-[#F8FAFC]">
         {messages.length === 0 ? (
@@ -852,7 +1506,7 @@ export function AIChatPanel({
             <div className="w-12 h-12 rounded-2xl bg-[#E8EBF7] text-[#2E3A87] flex items-center justify-center">
               <Bot className="w-6 h-6" />
             </div>
-            <div className="text-sm font-bold text-slate-800">مساعد المحضر</div>
+            <div className="text-sm font-bold text-slate-800">المساعد الشخصي</div>
           </div>
         ) : (
           messages.map((m) => (

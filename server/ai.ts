@@ -710,7 +710,7 @@ export async function lookupEgyptDrugWithAI(
 
 // --- General Multimodal AI Assistant (Chat, Image/File Understanding, TTS, Transcribe) ---
 
-export type AIAccent = 'egyptian' | 'arabic';
+export type AIAccent = 'auto' | 'egyptian' | 'arabic';
 export type AIVoiceGender = 'male' | 'female';
 
 export interface AIChatAttachmentInput {
@@ -773,7 +773,9 @@ function buildGeneralChatPayload(params: {
   messages: AIChatMessageInput[];
   attachments?: AIChatAttachmentInput[];
   accent?: AIAccent;
+  gender?: AIVoiceGender;
   systemContext?: string;
+  voiceMode?: boolean;
 }): {
   contentBlocks: Array<Record<string, unknown>>;
   systemInstruction: string;
@@ -801,19 +803,36 @@ function buildGeneralChatPayload(params: {
     throw new AIServiceError('يرجى كتابة سؤال أو إرفاق ملف أو صورة أولاً.', 400, 'BAD_INPUT');
   }
 
-  const accent: AIAccent = params.accent === 'egyptian' ? 'egyptian' : 'arabic';
+  const gender: AIVoiceGender = params.gender === 'male' ? 'male' : 'female';
+  const accent: AIAccent =
+    params.accent === 'arabic'
+      ? 'arabic'
+      : params.accent === 'auto'
+        ? 'auto'
+        : 'egyptian';
+
   const dialectRule =
-    accent === 'egyptian'
-      ? 'رد بالعامية المصرية المهذبة والسريعة والمباشرة مع إبقاء المعادلات والأكواد وأسماء الأدوية بالإنجليزية الدقيقة.'
-      : 'رد بالعربية الفصحى السريعة والواضحة والمباشرة مع إبقاء المعادلات والأكواد وأسماء الأدوية بالإنجليزية الدقيقة.';
+    accent === 'arabic'
+      ? 'رد بالعربية الفصحى السهلة والمباشرة مع إبقاء المعادلات والأكواد وأسماء الأدوية بالإنجليزية الدقيقة.'
+      : accent === 'auto'
+        ? 'لو المستخدم كتب أو اتكلم بالإنجليزية رد بالإنجليزية، لو بالفصحى رد بالفصحى، غير كده رد دايماً بالعامية المصرية الطبيعية والمهذبة. حافظ على المعادلات والأكواد وأسماء الأدوية بالإنجليزية الدقيقة.'
+        : 'رد دايماً بالعامية المصرية الطبيعية والودودة زي أي شخص مصري بيكلمك (مثل: حاضر، أكيد، أقدر أساعدك، خليني أقولك، إزاي). ولو المستخدم كتب رسالة كلها بالإنجليزية رد بالإنجليزية. حافظ على المعادلات والأكواد وأسماء الأدوية بالإنجليزية الدقيقة.';
+
+  const identityLine =
+    gender === 'male'
+      ? 'أنت مساعد ذكي شخصي ودود وبسيط. إذا سألك المستخدم "انت مين" أو "من أنت" أو "who are you"، رد بشكل بسيط فقط مثل: "أنا مساعدك الشخصي، أقدر أساعدك في أي حاجة." (أو بالإنجليزية: "I\'m your personal assistant. How can I help?").'
+      : 'أنتِ مساعدة ذكية شخصية ودودة وبسيطة تتكلمين بصيغة المؤنث بالعامية المصرية الطبيعية. إذا سألك المستخدم "انت مين" أو "من أنت" أو "انتي مين" أو "who are you"، ردي بشكل بسيط فقط مثل: "أنا مساعدتك الشخصية، أقدر أساعدك في أي حاجة." (أو بالإنجليزية: "I\'m your personal assistant. How can I help?").';
+
+  const voiceRule = params.voiceMode
+    ? 'أنت الآن في مكالمة صوتية مباشرة مع المستخدم. رد بجمل قصيرة وطبيعية ومباشرة جداً (جملة إلى 3 جمل بالكثير) مناسبة للنطق الصوتي، وبدون أي تنسيق Markdown أو نجوم أو قوائم أو أكواد أو إيموجي.'
+    : 'أجب بأسلوب طبيعي وسلس وبسيط ومباشر مثل ChatGPT وCopilot بدون مقدمات أو شرح زائد. استخدم مربعات كود ``` فقط عند وجود كود أو معادلة.';
 
   const extraCtx = String(params.systemContext || '').trim().slice(0, 400);
   const systemInstruction = [
-    'اسمك: مساعد المحضر.',
-    'إذا سألك المستخدم "انت مين" أو "من أنت" أو "عرفني بنفسك" أو ما يشبه ذلك، قل له بوضوح: "أنا مساعد المحضر وأقدر أجاوب على أي استفسار وأساعدك في أي حاجة."',
-    'أنت مساعد فائق السرعة والدقة تجيب عن أي سؤال في العالم: المعادلات، Excel، البرمجة، الرياضيات، العلوم، الأدوية والصيدلة، الجرد والمخازن، تحليل الصور وPDF وExcel، الترجمة، وحل أي مشكلة.',
+    identityLine,
+    'لا تذكر أبداً قوائم طويلة بقدراتك أو أي تعريف رسمي طويل.',
     dialectRule,
-    'ادخل في الإجابة فوراً باختصار ووضوح بدون مقدمات طويلة. استخدم مربعات كود ``` للمعادلات أو الأكواد.',
+    voiceRule,
     extraCtx ? `السياق: ${extraCtx}` : '',
   ]
     .filter(Boolean)
@@ -824,7 +843,7 @@ function buildGeneralChatPayload(params: {
   if (trimmedMsgs.length > 1) {
     const historyLines = trimmedMsgs
       .slice(0, -1)
-      .map((m) => `${m.role === 'user' ? 'المستخدم' : 'مساعد المحضر'}: ${m.text}`)
+      .map((m) => `${m.role === 'user' ? 'المستخدم' : 'المساعد'}: ${m.text}`)
       .join('\n\n');
     contentBlocks.push({
       type: 'text',
@@ -873,7 +892,9 @@ export async function runGeneralAIChat(params: {
   messages: AIChatMessageInput[];
   attachments?: AIChatAttachmentInput[];
   accent?: AIAccent;
+  gender?: AIVoiceGender;
   systemContext?: string;
+  voiceMode?: boolean;
 }): Promise<{ reply: string; model: string }> {
   const { contentBlocks, systemInstruction, model } = buildGeneralChatPayload(params);
   try {
@@ -887,7 +908,7 @@ export async function runGeneralAIChat(params: {
     });
     const reply = (interaction.output_text || '').trim();
     if (!reply) {
-      throw new AIServiceError('لم يصل رد نصي من مساعد المحضر.', 502, 'UPSTREAM');
+      throw new AIServiceError('لم يصل رد حالياً.', 502, 'UPSTREAM');
     }
     return { reply, model };
   } catch (err) {
@@ -901,7 +922,9 @@ export async function streamGeneralAIChat(
     messages: AIChatMessageInput[];
     attachments?: AIChatAttachmentInput[];
     accent?: AIAccent;
+    gender?: AIVoiceGender;
     systemContext?: string;
+    voiceMode?: boolean;
   },
   onDelta: (chunk: string) => void
 ): Promise<{ reply: string; model: string }> {
@@ -926,7 +949,7 @@ export async function streamGeneralAIChat(
     return { reply: fullReply.trim(), model };
   } catch (err) {
     if (err instanceof AIServiceError) throw err;
-    throw classifyGeminiError(err, 'تعذر الاتصال بمساعد المحضر حالياً.');
+    throw classifyGeminiError(err, 'تعذر الاتصال حالياً.');
   }
 }
 
@@ -934,6 +957,7 @@ export async function synthesizeAISpeech(params: {
   text: string;
   gender?: AIVoiceGender;
   accent?: AIAccent;
+  lang?: string;
 }): Promise<{ audioBase64: string; mimeType: string }> {
   if (!getGeminiApiKey()) {
     throw new AIServiceError(
@@ -959,18 +983,44 @@ export async function synthesizeAISpeech(params: {
     throw new AIServiceError('لا يوجد نص لتحويله إلى صوت.', 400, 'BAD_INPUT');
   }
 
-  const gender: AIVoiceGender = params.gender === 'female' ? 'female' : 'male';
-  const accent: AIAccent = params.accent === 'egyptian' ? 'egyptian' : 'arabic';
-  const voice = gender === 'male' ? 'Charon' : 'Kore';
-  const language = accent === 'egyptian' ? 'ar-EG' : 'ar-XA';
-  const style =
-    accent === 'egyptian'
-      ? gender === 'male'
-        ? 'Natural, friendly, clear Egyptian Arabic male assistant voice'
-        : 'Natural, warm, clear Egyptian Arabic female assistant voice'
-      : gender === 'male'
-        ? 'Clear, articulate Modern Standard Arabic male assistant voice'
-        : 'Clear, articulate Modern Standard Arabic female assistant voice';
+  const gender: AIVoiceGender = params.gender === 'male' ? 'male' : 'female';
+  const voice = gender === 'female' ? 'Kore' : 'Charon';
+
+  const arabicCount = (cleanText.match(/[\u0600-\u06FF]/g) || []).length;
+  const latinCount = (cleanText.match(/[A-Za-z]/g) || []).length;
+
+  let language = 'ar-EG';
+  let style =
+    gender === 'female'
+      ? 'Warm, natural, friendly Egyptian Arabic female voice speaking natural colloquial Egyptian Arabic'
+      : 'Warm, natural, friendly Egyptian Arabic male voice speaking natural colloquial Egyptian Arabic';
+  const requestedLang = String(params.lang || '').toLowerCase();
+
+  if (requestedLang.startsWith('en') && latinCount >= arabicCount) {
+    language = 'en-US';
+    style =
+      gender === 'female'
+        ? 'Natural, warm, friendly English female voice'
+        : 'Natural, clear, friendly English male voice';
+  } else if (latinCount > arabicCount * 1.5 && latinCount >= 6) {
+    language = 'en-US';
+    style =
+      gender === 'female'
+        ? 'Natural, warm, friendly English female voice'
+        : 'Natural, clear, friendly English male voice';
+  } else if (params.accent === 'arabic') {
+    language = 'ar-XA';
+    style =
+      gender === 'female'
+        ? 'Clear, warm, articulate Modern Standard Arabic female voice'
+        : 'Clear, articulate Modern Standard Arabic male voice';
+  } else {
+    language = 'ar-EG';
+    style =
+      gender === 'female'
+        ? 'Warm, natural, friendly Egyptian Arabic female voice speaking colloquial Egyptian Arabic'
+        : 'Warm, natural, friendly Egyptian Arabic male voice speaking colloquial Egyptian Arabic';
+  }
 
   try {
     const interaction = await audioAi.interactions.create({
@@ -1033,9 +1083,9 @@ export async function transcribeAIAudio(params: {
   }
 
   const hint =
-    params.accent === 'egyptian'
-      ? 'Transcribe this Egyptian Arabic (with any English technical/medical words) audio accurately into plain text only.'
-      : 'Transcribe this Arabic (with any English technical/medical words) audio accurately into plain text only.';
+    params.accent === 'arabic'
+      ? 'Transcribe this Arabic (with any English technical/medical words) audio accurately into plain text only.'
+      : 'Transcribe this Egyptian Arabic (with any English technical/medical words) audio accurately into plain text only.';
 
   try {
     const interaction = await audioAi.interactions.create({

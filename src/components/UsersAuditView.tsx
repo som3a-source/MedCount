@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { UserPlus, Shield, KeyRound, Save, CheckSquare } from 'lucide-react';
+import { UserPlus, KeyRound, Save, CheckSquare } from 'lucide-react';
 import type {
-  AuditLogEntry,
   AuthUser,
   PermissionAction,
   PermissionScreen,
@@ -32,7 +31,6 @@ export function UsersAuditView({
   onNotice,
 }: UsersAuditViewProps) {
   const [users, setUsers] = useState<AuthUser[]>([]);
-  const [logs, setLogs] = useState<AuditLogEntry[]>([]);
   const [username, setUsername] = useState('');
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
@@ -45,21 +43,16 @@ export function UsersAuditView({
   const [permDraft, setPermDraft] = useState<UserPermissions | null>(null);
   const [savingPerms, setSavingPerms] = useState(false);
 
-  const canAudit = ['owner', 'admin', 'supervisor', 'reviewer', 'approver'].includes(user.role);
   const showUserMgmt = user.role === 'owner' || user.role === 'admin' || canManagePermissions;
 
   const loadData = useCallback(async () => {
     try {
       const u = await apiFetch<AuthUser[]>('/api/users');
       setUsers(u);
-      if (canAudit) {
-        const l = await apiFetch<AuditLogEntry[]>(`/api/audit?cycle=${cycleId || 0}`);
-        setLogs(l);
-      }
     } catch (err) {
       onNotice({ type: 'err', text: err instanceof Error ? err.message : 'تعذر تحميل البيانات' });
     }
-  }, [cycleId, canAudit, onNotice]);
+  }, [onNotice]);
 
   useEffect(() => {
     loadData();
@@ -420,44 +413,6 @@ export function UsersAuditView({
           )}
         </section>
       )}
-
-      <section className="bg-white border border-[#E2E8F0] rounded-2xl p-5 sm:p-6 space-y-4">
-        <div className="flex items-center gap-2">
-          <Shield className="w-5 h-5 text-[#2E3A87]" />
-          <h2 className="text-lg font-bold text-[#1E2761]">سجل التدقيق</h2>
-        </div>
-
-        {!canAudit ? (
-          <p className="text-xs text-slate-500">عرض سجل التدقيق متاح للمشرف والمراجع والمعتمد ومدير النظام فقط.</p>
-        ) : logs.length === 0 ? (
-          <p className="text-xs text-slate-500">لا توجد عمليات مسجلة بعد.</p>
-        ) : (
-          <div className="overflow-x-auto border border-slate-200 rounded-xl">
-            <table className="w-full text-xs">
-              <thead className="bg-slate-50 text-slate-600">
-                <tr>
-                  <th className="p-2.5 text-right border-b">التوقيت</th>
-                  <th className="p-2.5 text-right border-b">المستخدم</th>
-                  <th className="p-2.5 text-right border-b">الإجراء</th>
-                  <th className="p-2.5 text-right border-b">الهدف</th>
-                  <th className="p-2.5 text-right border-b">التفاصيل</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {logs.map((l) => (
-                  <tr key={l.id} className="hover:bg-slate-50">
-                    <td className="p-2.5 font-mono text-slate-500 whitespace-nowrap ltr-code">{l.created}</td>
-                    <td className="p-2.5 font-mono font-semibold ltr-code">{l.username}</td>
-                    <td className="p-2.5 font-bold text-[#1E2761]">{l.action}</td>
-                    <td className="p-2.5 font-mono text-slate-600 ltr-code">{l.target || '—'}</td>
-                    <td className="p-2.5 text-slate-500 font-mono text-[11px]">{l.details || '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
     </div>
   );
 }

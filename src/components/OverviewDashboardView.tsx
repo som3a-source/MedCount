@@ -144,12 +144,7 @@ export function OverviewDashboardView({
     <div className="space-y-5">
       {/* Executive Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900">لوحة المتابعة والتحكم</h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            ملخص دقيق لدورات الجرد ونسب الإنجاز والفروقات الحالية
-          </p>
-        </div>
+        <h1 className="text-xl font-bold text-slate-900">لوحة المتابعة والتحكم</h1>
 
         <div className="flex flex-wrap items-center gap-2">
           {cycleInfo && (

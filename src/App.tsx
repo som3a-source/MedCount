@@ -28,6 +28,7 @@ import {
   Bot,
   FileSearch,
   Loader2,
+  Clock,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -54,6 +55,7 @@ import { AIChatPanel, AIChatWidget } from './components/AIChatAssistant.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { ContactFooter } from './components/ContactFooter.tsx';
+import { notifyOwnerState } from './components/AppUpdateNotifier.tsx';
 
 // Lazy-loaded heavy views for much faster initial boot & mobile performance
 const HoneywellView = lazy(() => import('./components/HoneywellView.tsx').then((m) => ({ default: m.HoneywellView })));
@@ -68,6 +70,7 @@ const VarianceReviewView = lazy(() => import('./components/VarianceReviewView.ts
 const ReportsView = lazy(() => import('./components/ReportsView.tsx').then((m) => ({ default: m.ReportsView })));
 const UsersAuditView = lazy(() => import('./components/UsersAuditView.tsx').then((m) => ({ default: m.UsersAuditView })));
 const OwnerStudioView = lazy(() => import('./components/OwnerStudioView.tsx').then((m) => ({ default: m.OwnerStudioView })));
+const OvertimeView = lazy(() => import('./components/OvertimeView.tsx').then((m) => ({ default: m.OvertimeView })));
 const PreparersView = lazy(() => import('./components/PreparersView.tsx').then((m) => ({ default: m.PreparersView })));
 const FileDiagnosticsView = lazy(() => import('./components/FileDiagnosticsView.tsx').then((m) => ({ default: m.FileDiagnosticsView })));
 
@@ -95,6 +98,7 @@ type ViewId =
   | 'manual'
   | 'reports'
   | 'preparers'
+  | 'overtime'
   | 'users'
   | 'owner';
 
@@ -178,6 +182,10 @@ export default function App() {
     document.documentElement.setAttribute('data-accent', settings.accentTheme || 'indigo');
   }, [settings.accentTheme]);
 
+  useEffect(() => {
+    notifyOwnerState(user?.role === 'owner');
+  }, [user?.role]);
+
   // Sync document title & Apple PWA title whenever brandName / brandNameEn change
   useEffect(() => {
     const ar = (settings.brandName || 'Al-Mohader').trim();
@@ -185,7 +193,7 @@ export default function App() {
     const fullTitle = en && en.toLowerCase() !== ar.toLowerCase() ? `${ar} — ${en}` : ar;
     document.title = fullTitle;
     const appleTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]');
-    if (appleTitle) appleTitle.setAttribute('content', ar);
+    if (appleTitle) appleTitle.setAttribute('content', 'Almohader');
     const ogTitle = document.querySelector('meta[property="og:title"]');
     if (ogTitle) ogTitle.setAttribute('content', fullTitle);
   }, [settings.brandName, settings.brandNameEn]);
@@ -208,6 +216,7 @@ export default function App() {
             whatsappContact: pub.whatsappContact ?? prev.whatsappContact,
             telegramContact: pub.telegramContact ?? prev.telegramContact,
             accentTheme: pub.accentTheme || prev.accentTheme,
+            appVersion: pub.appVersion || prev.appVersion,
           }));
         }
       } catch {
@@ -485,6 +494,7 @@ export default function App() {
         { id: 'lookup', label: 'بحث الصنف والموقع', shortLabel: 'بحث', icon: Search, screen: 'lookup', show: features.lookup && can('lookup', 'view'), needsCycle: true },
         { id: 'drug-ai', label: 'السعر والبدائل (AI)', shortLabel: 'أسعار', icon: Sparkles, screen: 'lookup', show: features.lookup || can('lookup', 'view') || can('overview', 'view') },
         { id: 'ai-chat', label: 'مساعد المحضر', shortLabel: 'المساعد', icon: Bot, screen: 'overview', show: true },
+        { id: 'overtime', label: 'الأوفر تايم والحضور', shortLabel: 'أوفر تايم', icon: Clock, screen: 'preparers', show: user.role === 'owner' || user.role === 'admin' || can('preparers', 'view') },
         { id: 'more', label: 'المزيد', shortLabel: 'المزيد', icon: LayoutGrid, screen: 'overview', show: true },
       ],
     },
@@ -525,21 +535,21 @@ export default function App() {
     {
       id: 'barcodes',
       label: 'إدارة الباركود',
-      description: 'ربط الباركود و QR بالأصناف الدائمة',
+      description: '',
       icon: QrCode,
       accent: 'bg-indigo-50 text-[#2E3A87]',
     },
     {
       id: 'labels',
       label: 'ليبل وكروت الأصناف',
-      description: 'طباعة 14 ليبل بالصفحة (باركود الكود واللوكيشن)',
+      description: '',
       icon: Tag,
       accent: 'bg-violet-50 text-violet-700',
     },
     {
       id: 'variance',
       label: 'نتائج الجرد والتسويات',
-      description: 'مراجعة الفروقات واعتماد التسويات النهائية',
+      description: '',
       icon: Scale,
       disabled: !cycleInfo,
       accent: 'bg-amber-50 text-amber-700',
@@ -547,29 +557,36 @@ export default function App() {
     {
       id: 'reports',
       label: 'التقارير والتصدير',
-      description: 'تصدير التقارير الرسمية وملفات Excel',
+      description: '',
       icon: FileText,
       disabled: !cycleInfo,
       accent: 'bg-emerald-50 text-emerald-700',
     },
     {
+      id: 'overtime',
+      label: 'الأوفر تايم والحضور',
+      description: '',
+      icon: Clock,
+      accent: 'bg-emerald-50 text-emerald-700',
+    },
+    {
       id: 'preparers',
       label: 'المحضرين والحوافز',
-      description: 'متابعة أداء المحضرين وحساب الحوافز',
+      description: '',
       icon: UserCog,
       accent: 'bg-cyan-50 text-cyan-700',
     },
     {
       id: 'users',
       label: 'المستخدمون والصلاحيات',
-      description: 'إدارة الحسابات والصلاحيات وسجل التدقيق',
+      description: '',
       icon: Users,
       accent: 'bg-slate-100 text-slate-700',
     },
     {
       id: 'owner',
       label: 'إعدادات المالك والنسخ',
-      description: 'الشعار، نموذج الطباعة، كارت الليبل، والنسخ الاحتياطي',
+      description: '',
       icon: Settings,
       accent: 'bg-[#E8EBF7] text-[#2E3A87]',
     },
@@ -582,6 +599,7 @@ export default function App() {
     if (it.id === 'labels') return can('barcodes', 'view') || can('paper', 'view') || can('lookup', 'view');
     if (it.id === 'variance') return can('results', 'view');
     if (it.id === 'reports') return can('reports', 'view');
+    if (it.id === 'overtime') return user.role === 'owner' || user.role === 'admin' || can('preparers', 'view');
     if (it.id === 'preparers') return can('preparers', 'view');
     if (it.id === 'users') return can('users', 'view') || can('permissions', 'view');
     if (it.id === 'owner') return isOwner || can('owner', 'view');
@@ -1049,6 +1067,15 @@ export default function App() {
             />
           )}
 
+          {view === 'overtime' && (isOwner || user.role === 'admin' || can('preparers', 'view')) && (
+            <OvertimeView
+              canEdit={isOwner || user.role === 'admin' || can('preparers', 'edit')}
+              logoUrl={activeLogo}
+              companyName={settings.companyName || activeBrand}
+              onNotice={showNotice}
+            />
+          )}
+
           {view === 'preparers' && can('preparers', 'view') && (
             <PreparersView
               user={user}
@@ -1085,12 +1112,14 @@ export default function App() {
             contactLabel={settings.contactLabel}
             whatsappContact={settings.whatsappContact}
             telegramContact={settings.telegramContact}
+            appVersion={settings.appVersion}
+            isOwner={isOwner}
           />
         </main>
 
         <OfflineIndicator />
 
-        {view !== 'ai-chat' && (
+        {view !== 'ai-chat' && Boolean(features.floatingChatBubble) && (
           <AIChatWidget
             key={`ai-widget-${user.id}-${chatEpoch}`}
             sessionKey={`${user.id}-${chatEpoch}`}
@@ -1132,16 +1161,6 @@ export default function App() {
               </button>
             );
           })}
-          {isPreparerOnly && (
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="flex-1 min-h-[70px] flex flex-col items-center justify-center py-2 px-1 rounded-xl text-xs font-bold text-rose-600 cursor-pointer whitespace-nowrap"
-            >
-              <LogOut className="w-6 h-6 mb-1 shrink-0" />
-              <span>خروج</span>
-            </button>
-          )}
         </nav>
       </div>
     </div>
